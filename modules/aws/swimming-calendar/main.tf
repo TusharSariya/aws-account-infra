@@ -282,34 +282,6 @@ resource "aws_lambda_permission" "api" {
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_apigatewayv2_api.feed.execution_arn}/*/GET${var.route}"
 }
-resource "aws_cloudwatch_metric_alarm" "errors" {
-  for_each            = local.functions
-  alarm_name          = "${var.service_name}-${each.key}-errors"
-  alarm_description   = var.calendar_source == "zwift" ? "Zwift calendar ${each.key} failed; health threshold is ${var.health_threshold_seconds} seconds" : var.calendar_source == "iracing" ? "iRacing calendar ${each.key} failed; health threshold is ${var.health_threshold_seconds} seconds" : each.key == "feed" ? "Feed failure or hourly check found snapshot older than 36 hours" : "Daily swimming refresh failed; previous snapshot retained"
-  namespace           = "AWS/Lambda"
-  metric_name         = "Errors"
-  dimensions          = { FunctionName = aws_lambda_function.app[each.key].function_name }
-  period              = 300
-  evaluation_periods  = 1
-  statistic           = "Sum"
-  threshold           = 0
-  comparison_operator = "GreaterThanThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = [data.aws_sns_topic.alerts.arn]
-}
-resource "aws_cloudwatch_metric_alarm" "delivery" {
-  alarm_name          = "${var.service_name}-failed-delivery"
-  namespace           = "AWS/SQS"
-  metric_name         = "ApproximateNumberOfMessagesVisible"
-  dimensions          = { QueueName = aws_sqs_queue.failures.name }
-  period              = 300
-  evaluation_periods  = 1
-  statistic           = "Maximum"
-  threshold           = 0
-  comparison_operator = "GreaterThanThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = [data.aws_sns_topic.alerts.arn]
-}
 output "calendar_url" { value = "${aws_apigatewayv2_api.feed.api_endpoint}${var.route}" }
 output "sync_function" { value = aws_lambda_function.app["sync"].function_name }
 

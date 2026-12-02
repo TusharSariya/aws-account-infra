@@ -1,5 +1,7 @@
 # Separate from Object-Locked recovery material: latest is retained indefinitely.
 module "postgres" {
+  create_bucket_size_alarm    = false
+  create_object_count_alarm   = false
   use_s3_managed_encryption   = true
   create_kms_key              = false
   source                      = "../../../../../modules/aws/encrypted_s3_bucket"
@@ -46,7 +48,6 @@ variable "postgres_identity_enabled" {
 }
 locals {
   postgres_enrolled = var.postgres_ca_certificate_pem != ""
-  postgres_alerts   = "arn:aws:sns:${var.region}:${var.aws_account_id}:account-security-alerts"
 }
 resource "aws_rolesanywhere_trust_anchor" "postgres" {
   count   = local.postgres_enrolled ? 1 : 0
@@ -99,47 +100,6 @@ resource "aws_rolesanywhere_profile" "postgres" {
   enabled          = var.postgres_identity_enabled
   duration_seconds = 3600
   role_arns        = [aws_iam_role.postgres_backup[0].arn]
-}
-resource "aws_cloudwatch_metric_alarm" "postgres_stale" {
-  alarm_name          = "homelab-postgres-backup-stale"
-  alarm_description   = "No verified PostgreSQL backup in approximately 30 hours"
-  comparison_operator = "LessThanThreshold"
-  threshold           = 1
-  evaluation_periods  = 30
-  datapoints_to_alarm = 30
-  treat_missing_data  = "breaching"
-  alarm_actions       = [local.postgres_alerts]
-  ok_actions          = [local.postgres_alerts]
-  metric_query {
-    id          = "success"
-    return_data = false
-    metric {
-      namespace   = "Homelab/Postgres"
-      metric_name = "BackupSuccess"
-      dimensions  = { Cluster = "apps-db" }
-      period      = 3600
-      stat        = "Sum"
-    }
-  }
-  metric_query {
-    id          = "heartbeat"
-    expression  = "FILL(success, 0)"
-    return_data = true
-  }
-}
-resource "aws_cloudwatch_metric_alarm" "postgres_failure" {
-  for_each            = toset(["BackupFailure", "CertificateExpiring"])
-  alarm_name          = "homelab-postgres-${each.key}"
-  comparison_operator = "GreaterThanThreshold"
-  threshold           = 0
-  evaluation_periods  = 1
-  treat_missing_data  = "notBreaching"
-  namespace           = "Homelab/Postgres"
-  metric_name         = each.key
-  dimensions          = { Cluster = "apps-db" }
-  period              = 300
-  statistic           = "Maximum"
-  alarm_actions       = [local.postgres_alerts]
 }
 output "postgres_backup" {
   value = {

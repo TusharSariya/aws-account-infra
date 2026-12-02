@@ -16,19 +16,5 @@ module "calendar" {
   memory_sizes                 = { sync = 512, feed = 256 }
 }
 
-resource "aws_cloudwatch_metric_alarm" "enrichment" {
-  alarm_name          = "squash-calendar-enrichment-failure"
-  alarm_description   = "Club Locker enrichment failed; PDF fixtures remain available"
-  namespace           = "SquashCalendar"
-  metric_name         = "EnrichmentFailure"
-  dimensions          = { Service = "squash-calendar" }
-  period              = 300
-  evaluation_periods  = 1
-  statistic           = "Maximum"
-  threshold           = 0
-  comparison_operator = "GreaterThanThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = [module.calendar.background_worker.alerts_topic]
-}
 output "calendar_url" { value = module.calendar.calendar_url }
 output "sync_function" { value = module.calendar.sync_function }

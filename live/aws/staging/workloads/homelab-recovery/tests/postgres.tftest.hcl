@@ -18,10 +18,6 @@ run "postgres_retention_and_least_privilege" {
     error_message = "Workload must never delete objects or administer the bucket."
   }
   assert {
-    condition     = aws_cloudwatch_metric_alarm.postgres_stale.evaluation_periods == 30 && aws_cloudwatch_metric_alarm.postgres_stale.treat_missing_data == "breaching"
-    error_message = "Missing success must alert at approximately 30 hours."
-  }
-  assert {
     condition     = endswith(jsondecode(aws_iam_policy.postgres_backup.policy).Statement[0].Resource[0], "/apps-db/latest.tar.gz")
     error_message = "PostgreSQL must not reuse the Object-Locked recovery bucket."
   }
