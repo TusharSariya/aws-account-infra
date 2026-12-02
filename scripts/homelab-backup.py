@@ -179,12 +179,6 @@ def upload_verified(aws, encrypted, key, metadata):
     return {'bucket': BUCKET, 'key': key, 'version_id': version, 'ciphertext_sha256': digest.hex()}
 
 
-def heartbeat(aws):
-    run(aws + ['cloudwatch', 'put-metric-data', '--namespace', 'Homelab/Recovery',
-               '--metric-data', json.dumps([{'MetricName': 'EtcdBackupSuccess',
-               'Dimensions': [{'Name': 'Cluster', 'Value': 'homelab'}], 'Value': 1, 'Unit': 'Count'}])])
-
-
 def interactive_age(command):
     if not sys.stdin.isatty():
         raise BackupError('Run manual passphrase operations in an interactive terminal; never source the script')
@@ -248,8 +242,6 @@ def backup(mode):
         if metadata:
             receipt.update({'snapshot_created_at': metadata['created_at'], 'snapshot_status': metadata['snapshot_status']})
         if daily:
-            # Publication follows complete capture, encryption, exact-version upload/readback only.
-            heartbeat(aws)
             receipt['verified'] = 'embedded snapshot hash and exact-version encrypted readback'
         else:
             # Retain the exact uploaded version even if the decrypt rehearsal fails.

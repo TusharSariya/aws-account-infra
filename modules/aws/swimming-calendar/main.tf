@@ -269,7 +269,7 @@ resource "aws_apigatewayv2_stage" "feed" {
   default_route_settings {
     throttling_burst_limit   = 10
     throttling_rate_limit    = 5
-    detailed_metrics_enabled = true
+    detailed_metrics_enabled = false
   }
   access_log_settings {
     destination_arn = aws_cloudwatch_log_group.api.arn

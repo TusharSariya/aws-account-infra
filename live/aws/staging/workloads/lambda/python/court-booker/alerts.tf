@@ -229,18 +229,6 @@ resource "aws_cloudwatch_metric_alarm" "calendar_errors" {
   alarm_actions       = [aws_sns_topic.alerts.arn]
 }
 
-resource "aws_cloudwatch_log_metric_filter" "calendar_refresh" {
-  count          = local.zip_ready ? 1 : 0
-  name           = "calendar-refresh-invocation-errors"
-  pattern        = "\"Calendar refresh invocation failed\""
-  log_group_name = aws_cloudwatch_log_group.calendar["feed"].name
-  metric_transformation {
-    name      = "RefreshInvocationErrors"
-    namespace = "CourtBooker/Calendar"
-    value     = "1"
-  }
-}
-
 resource "aws_cloudwatch_metric_alarm" "calendar_refresh" {
   alarm_name          = "court-booker-api-calendar-refresh-errors"
   comparison_operator = "GreaterThanOrEqualToThreshold"
