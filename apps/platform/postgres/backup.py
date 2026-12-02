@@ -177,12 +177,7 @@ def publish(s3, bucket, path, check_lock):
     return dict(key=KEY, version_id=current, sha256=checksum, staging_version_id=version)
 
 
-def metric(cloudwatch, name, value=1):
-    cloudwatch.put_metric_data(Namespace='Homelab/Postgres', MetricData=[dict(
-        MetricName=name, Value=value, Unit='Count', Dimensions=[dict(Name='Cluster', Value='apps-db')])])
-
-
-def backup(s3, cw, scratch):
+def backup(s3, scratch):
     scratch = Path(scratch)
     # Kernel lock on shared disk covers scheduled/manual jobs on the one worker,
     # even if the database connection dies. No expiring lease split-brain.
@@ -202,7 +197,6 @@ def backup(s3, cw, scratch):
                 path = archive(connection, work)
                 result = publish(s3, os.environ['BACKUP_BUCKET'],
                                  path, lambda: connection.execute('SELECT 1'))
-                metric(cw, 'BackupSuccess')
                 print(json.dumps(result))
         finally:
             shutil.rmtree(work)
@@ -211,21 +205,13 @@ def backup(s3, cw, scratch):
 def main():
     os.umask(0o077)
     session = boto3.Session(region_name='us-east-1')
-    cw = session.client('cloudwatch', config=AWS_CONFIG)
     try:
-        expiry = subprocess.run(['openssl', 'x509', '-in', '/identity/client.crt', '-noout',
-                                 '-checkend', '2592000'], capture_output=True, timeout=15)
-        metric(cw, 'CertificateExpiring', int(expiry.returncode != 0))
-        backup(session.client('s3', config=AWS_CONFIG), cw, '/scratch')
+        backup(session.client('s3', config=AWS_CONFIG), '/scratch')
         return 0
     except Exception as error:
         # Top-level suppression prevents SDK/database diagnostics leaking credentials.
-        try:
-            metric(cw, 'BackupFailure')
-        except Exception:
-            pass  # Independent missing-heartbeat alarm still covers credential failure.
         reason = str(error) if isinstance(error, BackupError) else type(error).__name__
-        print('Backup failed; no success heartbeat: ' + reason)
+        print('Backup failed: ' + reason)
         return 1
 
 

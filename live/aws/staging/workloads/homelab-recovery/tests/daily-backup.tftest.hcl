@@ -25,10 +25,6 @@ run "backup_role_cannot_delete" {
     error_message = "Backup access must target only the fixed etcd object key."
   }
   assert {
-    condition     = aws_cloudwatch_metric_alarm.etcd_backup_stale.treat_missing_data == "breaching" && aws_cloudwatch_metric_alarm.etcd_backup_stale.evaluation_periods == 30
-    error_message = "A missing daily heartbeat must not silently pass."
-  }
-  assert {
     condition = (
       module.recovery.kms_key_arn == null && module.postgres.kms_key_arn == null &&
       !strcontains(aws_iam_role_policy.daily_backup.policy, "kms:") &&

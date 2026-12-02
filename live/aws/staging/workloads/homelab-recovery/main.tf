@@ -1,6 +1,8 @@
 # Bootstrap recovery inputs have no automatic expiry. Routine/monthly backups
 # use distinct prefixes; retain noncurrent versions for the same retention window.
 module "recovery" {
+  create_bucket_size_alarm    = false
+  create_object_count_alarm   = false
   use_s3_managed_encryption   = true
   create_kms_key              = false
   source                      = "../../../../../modules/aws/encrypted_s3_bucket"

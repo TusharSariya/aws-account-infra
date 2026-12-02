@@ -5,8 +5,6 @@ from pathlib import Path
 import ssl
 import subprocess
 import urllib.request
-import boto3
-from backup import AWS_CONFIG, metric
 
 
 def recent_failure(jobs, now):
@@ -22,14 +20,15 @@ def main():
             headers={'Authorization':'Bearer '+(sa/'token').read_text().strip()})
         with urllib.request.urlopen(request, context=ssl.create_default_context(cafile=str(sa/'ca.crt')), timeout=20) as response:
             jobs=json.load(response)['items']
-        cw=boto3.Session(region_name='us-east-1').client('cloudwatch',config=AWS_CONFIG)
-        metric(cw,'BackupFailure',int(recent_failure(jobs,datetime.now(timezone.utc))))
+        failed = recent_failure(jobs, datetime.now(timezone.utc))
         expiry=subprocess.run(['openssl','x509','-in','/identity/client.crt','-noout','-checkend','2592000'],capture_output=True,timeout=15)
-        metric(cw,'CertificateExpiring',int(expiry.returncode!=0))
-        print('Backup Job and certificate monitoring completed')
-        return 0
+        if failed:
+            print('A recent PostgreSQL backup Job failed')
+        if expiry.returncode:
+            print('Backup certificate failed its 30-day validity check')
+        return int(failed or expiry.returncode != 0)
     except Exception:
-        print('Backup monitoring failed; independent missing-success alarm remains active')
+        print('Backup monitoring failed')
         return 1
 
 
