@@ -1,0 +1,80 @@
+name: homelab-coordinator-image
+on:
+  pull_request:
+    paths:
+      - 'apps/containers/homelab-coordinator/**'
+      - 'controllers/homelab-capacity/**'
+      - '.github/workflows/homelab-coordinator-image.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: homelab-coordinator-image-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Builds the control-plane power coordinator that wakes the hosts running ARC.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: prod
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          docker: 'true'
+          packages: gh
+      - uses: ./.github/actions/talos-build-cache
+        id: cache
+        with:
+          platform: linux/amd64
+          scope: homelab-coordinator-image
+          password: ${{ secrets.NEXUS_BUILD_CACHE_PASSWORD }}
+      - uses: docker/setup-buildx-action@v3
+        with:
+          cache-binary: false
+          buildkitd-config: ${{ steps.cache.outputs.config }}
+          driver-opts: ${{ steps.cache.outputs.driver-opts }}
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: image
+        with:
+          context: .
+          file: apps/containers/homelab-coordinator/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/tusharsariyaorg/homelab-coordinator:${{ github.event.pull_request.head.sha || github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/TusharSariyaOrg/aws-account-infra
+            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha || github.sha }}
+          provenance: mode=max
+          sbom: true
+          cache-from: ${{ steps.cache.outputs.cache-from }}
+          cache-to: ${{ steps.cache.outputs.cache-to }}
+          secret-files: ${{ steps.cache.outputs.secret-files }}
+      - name: Verify runtime binaries and controller imports
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          docker run --rm --entrypoint python "ghcr.io/tusharsariyaorg/homelab-coordinator@$DIGEST" -c '
+          import shutil, homelab_capacity.coordinator, homelab_capacity.tinytuya_plugs, pyghmi, paramiko, tinytuya
+          for tool in ("kubectl", "talosctl", "ssh", "homelab-coordinator", "powerctl"):
+              assert shutil.which(tool), f"missing {tool}"
+          '
+      - name: Report private immutable reference
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          test "$(gh api /orgs/TusharSariyaOrg/packages/container/homelab-coordinator --jq .visibility)" = private
+          echo "Pin ghcr.io/tusharsariyaorg/homelab-coordinator@$DIGEST in coordinator.image after verification." >> "$GITHUB_STEP_SUMMARY"

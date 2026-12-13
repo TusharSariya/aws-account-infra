@@ -881,6 +881,7 @@ def main():
     coordinator = Coordinator(load(args.config))
     with coordinator.journal.locked():
         while True:
+            started = time.monotonic()
             try:
                 coordinator.reconfigure(load(args.config))
                 coordinator.tick()
@@ -897,7 +898,8 @@ def main():
                 )
             if args.once:
                 break
-            time.sleep(coordinator.poll_interval())
+            elapsed = time.monotonic() - started
+            time.sleep(max(1.0, coordinator.poll_interval() - elapsed))
 
 
 if __name__ == "__main__":

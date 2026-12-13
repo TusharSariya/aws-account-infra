@@ -1,0 +1,30 @@
+coordinator:
+  enabled: false
+  image: ''
+  imagePullSecrets:
+    - name: ghcr-read
+  secretName: retained-host-coordinator-secrets
+  immUsername: capacity
+  immAddresses:
+    primary: 10.0.0.202
+    secondary: 10.0.0.4
+  modes:
+    primary: automatic
+    secondary: automatic
+  mains:
+    primary:
+      enabled: true
+      mode: automatic
+      provider: tinytuya
+      address: 10.0.0.235
+      outlets:
+        - device_id: eb218c2ded42441f17gez8
+          component_id: main
+    secondary:
+      enabled: true
+      mode: automatic
+      provider: tinytuya
+      address: 10.0.0.90
+      outlets:
+        - device_id: eb152e9f5e60a96ed6b2vc
+          component_id: main
