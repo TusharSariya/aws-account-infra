@@ -41,6 +41,11 @@ jobs:
           cache-binary: false
           buildkitd-config: ${{ steps.cache.outputs.config }}
           driver-opts: ${{ steps.cache.outputs.driver-opts }}
+      - name: Resolve GHCR owner
+        id: owner
+        run: |
+          owner_lc="$(printf '%s' '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          echo "name=${owner_lc}" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -53,9 +58,9 @@ jobs:
           file: apps/containers/homelab-coordinator/Dockerfile
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/tusharsariyaorg/homelab-coordinator:${{ github.event.pull_request.head.sha || github.sha }}
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/homelab-coordinator:${{ github.event.pull_request.head.sha || github.sha }}
           labels: |
-            org.opencontainers.image.source=https://github.com/TusharSariyaOrg/aws-account-infra
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.event.pull_request.head.sha || github.sha }}
           provenance: mode=max
           sbom: true
@@ -65,8 +70,9 @@ jobs:
       - name: Verify runtime binaries and controller imports
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
+          IMAGE_OWNER: ${{ steps.owner.outputs.name }}
         run: |
-          docker run --rm --entrypoint python "ghcr.io/tusharsariyaorg/homelab-coordinator@$DIGEST" -c '
+          docker run --rm --entrypoint python "ghcr.io/${IMAGE_OWNER}/homelab-coordinator@$DIGEST" -c '
           import shutil, homelab_capacity.coordinator, homelab_capacity.tinytuya_plugs, pyghmi, paramiko, tinytuya
           for tool in ("kubectl", "talosctl", "ssh", "homelab-coordinator", "powerctl"):
               assert shutil.which(tool), f"missing {tool}"
@@ -74,7 +80,10 @@ jobs:
       - name: Report private immutable reference
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
+          IMAGE_OWNER: ${{ steps.owner.outputs.name }}
+          REPO_OWNER: ${{ github.repository_owner }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          test "$(gh api /orgs/TusharSariyaOrg/packages/container/homelab-coordinator --jq .visibility)" = private
-          echo "Pin ghcr.io/tusharsariyaorg/homelab-coordinator@$DIGEST in coordinator.image after verification." >> "$GITHUB_STEP_SUMMARY"
+          vis="$(gh api "/users/${REPO_OWNER}/packages/container/homelab-coordinator" --jq .visibility 2>/dev/null || gh api "/orgs/${REPO_OWNER}/packages/container/homelab-coordinator" --jq .visibility)"
+          test "$vis" = private
+          echo "Pin ghcr.io/${IMAGE_OWNER}/homelab-coordinator@$DIGEST in coordinator.image after verification." >> "$GITHUB_STEP_SUMMARY"
