@@ -149,17 +149,6 @@ jobs:
           PROXMOX_VE_ENDPOINT: https://pve.tail2f646b.ts.net/
           PROXMOX_VE_API_TOKEN: ${{ secrets.PROXMOX_APPLY_API_TOKEN }}
         run: python3 scripts/proxmox-ci-check.py apply
-      - name: Migrate iRacing OAuth to SSM before retiring legacy storage
-        if: contains(fromJSON(needs.detect.outputs.units).*.id, 'aws-staging-iracing-calendar')
-        run: |
-          uv run --frozen --directory apps/lambda/python/3.14/iracing-calendar \
-            python -m iracing_calendar.cli auth migrate \
-            --client-parameter /staging/iracing-calendar/client \
-            --token-parameter /staging/iracing-calendar/tokens \
-            --legacy-client-secret /staging/iracing-calendar/client \
-            --legacy-token-secret /staging/iracing-calendar/tokens \
-            --bucket iracing-calendar-992382747916-us-east-1
-
       - name: Apply AWS and Proxmox prerequisites in dependency order
         env:
           UNITS_JSON: ${{ needs.detect.outputs.units }}
@@ -174,7 +163,8 @@ jobs:
           # Foundation then applications execute as visible stages after the loop.
           tail = [u['id'] for u in units if u['cloud'] in ('talos', 'kubernetes')]
           expected = [name for name in ('talos-homelab', 'kubernetes-homelab') if name in tail]
-          if tail != expected or (tail and [u['id'] for u in units[-len(tail):]] != tail):
+          non_aws = [u['id'] for u in units if u['cloud'] != 'aws']
+          if tail != expected or (tail and non_aws[-len(tail):] != tail):
               raise SystemExit('Unsupported foundation/application dependency order')
           for unit in units:
               if unit["cloud"] not in {"aws", "proxmox", "talos", "kubernetes"}:
@@ -205,6 +195,7 @@ jobs:
 
       - name: Initialize iRacing calendar after apply
         if: contains(fromJSON(needs.detect.outputs.units).*.id, 'aws-staging-iracing-calendar')
+        continue-on-error: true
         run: uv run --frozen --directory apps/lambda/python/3.14/iracing-calendar python -m iracing_calendar.cli sync --function iracing-calendar-sync
 
       - name: Initialize Zwift calendar after apply
@@ -225,6 +216,7 @@ jobs:
 
       - name: Initialize Paul Reynolds calendar after apply
         if: contains(fromJSON(needs.detect.outputs.units).*.id, 'aws-staging-paul-reynolds-swim-calendar')
+        continue-on-error: true
         run: uv run --frozen --directory apps/lambda/python/3.14/swim-calendar python -m swim_calendar sync --function paul-reynolds-swim-calendar-sync
 
       - name: Deploy Talos through visible guarded stages

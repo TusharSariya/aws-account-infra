@@ -123,7 +123,7 @@ jobs:
           enable-cache: false
           cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
       - uses: azure/setup-helm@v4.3.1
-        if: contains(fromJSON(inputs.checks), 'apps-charts') || contains(fromJSON(inputs.checks), 'apps-lifecycle')
+        if: contains(fromJSON(inputs.checks), 'apps-charts') || contains(fromJSON(inputs.checks), 'apps-lifecycle') || contains(fromJSON(inputs.checks), 'apps-postgres-chart')
         with:
           version: v3.19.0
       - uses: ./.github/actions/setup-opentofu

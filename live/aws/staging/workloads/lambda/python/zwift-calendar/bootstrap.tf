@@ -39,7 +39,7 @@ resource "aws_iam_role_policy" "bootstrap" {
   ] })
 }
 resource "aws_sfn_state_machine" "bootstrap" {
-  # checkov:skip=CKV_AWS_284:Execution history, encrypted logs, and failure alarms cover this serial batch workflow without X-Ray.
+  # checkov:skip=CKV_AWS_284:Execution history, and encrypted logs cover this serial batch workflow without X-Ray.
   name     = local.bootstrap_name
   role_arn = aws_iam_role.bootstrap.arn
   type     = "STANDARD"
@@ -53,20 +53,5 @@ resource "aws_sfn_state_machine" "bootstrap" {
     sync_arn    = local.sync_arn
   })
   depends_on = [aws_iam_role_policy.bootstrap]
-}
-resource "aws_cloudwatch_metric_alarm" "bootstrap_failed" {
-  for_each            = toset(["ExecutionsFailed", "ExecutionsTimedOut", "ExecutionsAborted"])
-  alarm_name          = "${local.bootstrap_name}-${each.key}"
-  alarm_description   = "Historical bootstrap stopped unexpectedly; inspect execution and resume saved progress"
-  namespace           = "AWS/States"
-  metric_name         = each.key
-  dimensions          = { StateMachineArn = aws_sfn_state_machine.bootstrap.arn }
-  statistic           = "Sum"
-  period              = 300
-  evaluation_periods  = 1
-  threshold           = 0
-  comparison_operator = "GreaterThanThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = [local.history.alerts_topic]
 }
 output "history_bootstrap_state_machine" { value = aws_sfn_state_machine.bootstrap.arn }

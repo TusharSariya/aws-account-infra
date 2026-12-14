@@ -117,18 +117,4 @@ resource "aws_scheduler_schedule" "history" {
     dead_letter_config { arn = local.history.failure_queue }
   }
 }
-resource "aws_cloudwatch_metric_alarm" "history_errors" {
-  alarm_name          = "${local.history_name}-errors"
-  alarm_description   = "Historical backfill failed; published calendars remain available"
-  namespace           = "AWS/Lambda"
-  metric_name         = "Errors"
-  dimensions          = { FunctionName = aws_lambda_function.history.function_name }
-  statistic           = "Sum"
-  period              = 300
-  evaluation_periods  = 1
-  threshold           = 0
-  comparison_operator = "GreaterThanThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = [local.history.alerts_topic]
-}
 output "history_function" { value = aws_lambda_function.history.function_name }

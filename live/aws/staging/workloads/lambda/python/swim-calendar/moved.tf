@@ -91,11 +91,3 @@ moved {
   from = aws_lambda_permission.api
   to   = module.calendar.aws_lambda_permission.api
 }
-moved {
-  from = aws_cloudwatch_metric_alarm.errors
-  to   = module.calendar.aws_cloudwatch_metric_alarm.errors
-}
-moved {
-  from = aws_cloudwatch_metric_alarm.delivery
-  to   = module.calendar.aws_cloudwatch_metric_alarm.delivery
-}

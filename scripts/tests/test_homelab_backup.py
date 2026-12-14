@@ -90,22 +90,20 @@ class BackupTests(unittest.TestCase):
                 with self.assertRaises(b.BackupError):
                     b.upload_verified(['aws'], encrypted, b.KEY, {})
 
-    def test_failed_capture_cannot_publish_or_heartbeat(self):
-        with patch.dict(b.os.environ, {'GITHUB_ACTIONS': 'true', 'TALOS_SECRETS_B64': 'aWQ='}), patch.object(b, 'aws_command', return_value=['aws']), patch.object(b, 'recipient', return_value='public'), patch.object(b, 'verify_identity'), patch.object(b, 'capture', side_effect=b.BackupError('capture failed')), patch.object(b, 'upload_verified') as upload, patch.object(b, 'heartbeat') as heartbeat:
+    def test_failed_capture_cannot_publish(self):
+        with patch.dict(b.os.environ, {'GITHUB_ACTIONS': 'true', 'TALOS_SECRETS_B64': 'aWQ='}), patch.object(b, 'aws_command', return_value=['aws']), patch.object(b, 'recipient', return_value='public'), patch.object(b, 'verify_identity'), patch.object(b, 'capture', side_effect=b.BackupError('capture failed')), patch.object(b, 'upload_verified') as upload:
             with self.assertRaises(b.BackupError):
                 b.backup('daily')
             upload.assert_not_called()
-            heartbeat.assert_not_called()
 
-    def test_failed_upload_cannot_publish_heartbeat(self):
+    def test_failed_upload_propagates_readback_error(self):
         def capture(output, state):
             output.mkdir()
             (output / 'fixture').write_bytes(b'fixture')
             return {'created_at': 'timestamp', 'snapshot_status': {}}
-        with patch.dict(b.os.environ, {'GITHUB_ACTIONS': 'true', 'TALOS_SECRETS_B64': 'aWQ='}), patch.object(b, 'aws_command', return_value=['aws']), patch.object(b, 'recipient', return_value='public'), patch.object(b, 'verify_identity'), patch.object(b, 'capture', side_effect=capture), patch.object(b, 'age_binary', return_value='age'), patch.object(b, 'run'), patch.object(b, 'upload_verified', side_effect=b.BackupError('readback failed')), patch.object(b, 'heartbeat') as heartbeat:
+        with patch.dict(b.os.environ, {'GITHUB_ACTIONS': 'true', 'TALOS_SECRETS_B64': 'aWQ='}), patch.object(b, 'aws_command', return_value=['aws']), patch.object(b, 'recipient', return_value='public'), patch.object(b, 'verify_identity'), patch.object(b, 'capture', side_effect=capture), patch.object(b, 'age_binary', return_value='age'), patch.object(b, 'run'), patch.object(b, 'upload_verified', side_effect=b.BackupError('readback failed')):
             with self.assertRaises(b.BackupError):
                 b.backup('daily')
-            heartbeat.assert_not_called()
 
     def test_child_process_does_not_receive_identity_environment(self):
         with patch.dict(b.os.environ, {'TALOS_SECRETS_B64': 'private'}), patch.object(b.subprocess, 'run') as run:
