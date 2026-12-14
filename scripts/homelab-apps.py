@@ -29,9 +29,10 @@ class AppError(ValueError):
 
 # Always-on releases are owned and guarded by homelab-management after migration.
 ADDRESSES = {'helm_release.postgres_operator', 'helm_release.postgres',
-             'helm_release.ollama', 'helm_release.odysseus',
-             'helm_release.capacity', 'helm_release.ai', 'helm_release.playground',
-             'helm_release.playground_desktop'}
+             'helm_release.capacity'}
+RETIRED_ADDRESSES = {'helm_release.ollama', 'helm_release.odysseus',
+                     'helm_release.ai', 'helm_release.playground',
+                     'helm_release.playground_desktop'}
 
 
 def run(command, data=None, *, timeout=2400):
@@ -275,10 +276,13 @@ def guard_plan(plan):
     summary = []
     for resource in plan.get('resource_changes', []):
         actions = resource['change']['actions']
+        if resource['address'] in RETIRED_ADDRESSES and actions == ['delete']:
+            summary.append({'resource': resource['address'], 'actions': actions})
+            continue
         if resource['address'] not in ADDRESSES or actions not in (['no-op'], ['create'], ['update']):
             raise AppError('Unexpected application resource or destructive action')
         summary.append({'resource': resource['address'], 'actions': actions})
-    if {item['resource'] for item in summary} != ADDRESSES:
+    if {item['resource'] for item in summary if item['actions'] != ['delete']} != ADDRESSES:
         raise AppError('Plan must retain all application releases')
     return summary
 
@@ -374,10 +378,6 @@ def execute(operation, private):
             except Exception:
                 print('Capacity release state unavailable', file=sys.stderr)
             raise
-        lifecycle = lifecycle_credentials()
-        reconcile_credential_object(Path.home() / '.cache/aws-account-infra/talos/kubectl-v1.36.3', {
-            'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'ai-lifecycle-operator', 'namespace': 'homelab-jobs'},
-            'type': 'Opaque', 'data': {'operator': base64.b64encode(lifecycle['operator'].encode()).decode()}})
         check_secrets(run(command + ['state', 'pull']), private)
         print('PASS: exact saved plan applied; application state excludes supplied credentials')
 
@@ -433,29 +433,8 @@ def verify_lifecycle(kubectl):
 
 
 def endpoints(kubectl):
-    run([kubectl, '-n', 'homelab-services', 'rollout', 'status', 'deployment/pihole', '--timeout=600s'])
     run([kubectl, '-n', 'tailscale', 'rollout', 'status', 'deployment/operator', '--timeout=600s'])
-    # Annotated ClusterIP Services expose a proxy condition, not LoadBalancer status.
-    run([kubectl, '-n', 'homelab-services', 'wait', 'service/pihole-dns',
-         '--for=condition=TailscaleProxyReady=true', '--timeout=600s'])
-    run([kubectl, '-n', 'homelab-services', 'wait', 'ingress/pihole',
-         '--for=jsonpath={.status.loadBalancer.ingress}', '--timeout=600s'])
-    ip = tailnet_ip('pihole-dns.tail2f646b.ts.net')
-    for transport in ['+notcp', '+tcp']:
-        allowed = run(['dig', '@' + ip, 'example.com', 'A', '+short', '+time=5', '+tries=2', transport]).decode()
-        if not allowed.strip() or '0.0.0.0' in allowed:
-            raise AppError('Allowed DNS query failed')
-        blocked = run(['dig', '@' + ip, 'doubleclick.net', 'A', '+short', '+time=5', '+tries=2', transport]).decode()
-        if blocked.strip() != '0.0.0.0':
-            raise AppError('Standard blocklist DNS query did not return the configured block response')
-    url = 'https://pihole-admin.tail2f646b.ts.net'
-    tailnet_https('pihole-admin.tail2f646b.ts.net', '/admin/', ['--fail'])
-    status = tailnet_https('pihole-admin.tail2f646b.ts.net', '/api/domains',
-                           ['-o', '/dev/null', '-w', '%{http_code}']).decode()
-    if status != '401':
-        raise AppError('Pi-hole administration did not reject unauthenticated API access')
-    verify_lifecycle(kubectl)
-    print(json.dumps({'dns_ip': ip, 'admin_url': url + '/admin/', 'status': 'DNS UDP/TCP and trusted HTTPS passed; client cutover remains explicit'}, indent=2))
+    print(json.dumps({'status': 'Tailscale operator rollout verified'}, indent=2))
 
 
 def main():

@@ -14,10 +14,9 @@ PRIMARY = {"homelab.tfdraw.dev/worker-role": "primary"}
 STORAGE = {"homelab.tfdraw.dev/storage": "local-primary"}
 ESSENTIAL = {"coredns", "cilium-operator"}
 ALWAYS_ON = {
-    "homelab-services": {"pihole"},
     "arc-systems": {"arc-gha-rs-controller"},
     "homelab-jobs": {"argo-workflows-server", "argo-workflows-workflow-controller"},
-    "homelab-platform": {"ai-lifecycle", "retained-host-coordinator"},
+    "homelab-platform": {"retained-host-coordinator"},
     "kueue-system": {"kueue-controller-manager"},
     "tailscale": {"operator"},
 }
@@ -49,10 +48,8 @@ DEPLOYMENTS = {
     "homelab-platform": {
         "guest-capacity",
         "physical-capacity",
-        "ai-lifecycle",
         "retained-host-coordinator",
     },
-    "homelab-services": {"pihole"},
     "kueue-system": {"kueue-controller-manager"},
     "local-path-storage": {"local-path-provisioner"},
     "tailscale": {"operator"},

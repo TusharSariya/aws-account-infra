@@ -36,15 +36,15 @@ obj=copy.deepcopy(base);obj['spec']['schedulingGates']=[];req=copy.deepcopy(requ
 req=copy.deepcopy(req);req['userInfo']['username']='system:serviceaccount:kueue-system:kueue-controller-manager';case('Kueue gate removal',obj,True,req,base)
 gateway=dict(metadata=dict(labels={'app':'wake-ollama'},ownerReferences=[dict(apiVersion='apps/v1',kind='ReplicaSet',name='wake-ollama-abc',controller=True)]),spec=dict(serviceAccountName='wake-ollama',nodeSelector={'node-role.kubernetes.io/control-plane':''},containers=[container()]))
 gateway_req=copy.deepcopy(request);gateway_req['namespace']='homelab-models'
-case('registered always-on gateway',gateway,True,gateway_req)
+case('retired always-on gateway no longer bypasses queue',gateway,False,gateway_req)
 for field,value in [('serviceAccountName','default'),('nodeSelector',{'kubernetes.io/hostname':'talos-worker-01'})]:
  obj=copy.deepcopy(gateway);obj['spec'][field]=value;case('gateway wrong '+field,obj,False,gateway_req)
 obj=copy.deepcopy(gateway);obj['metadata']['labels']['app']='other';case('gateway wrong label',obj,False,gateway_req)
 obj=copy.deepcopy(gateway);obj['metadata']['ownerReferences'][0]['name']='other-abc';case('gateway wrong owner',obj,False,gateway_req)
 case('gateway wrong namespace',gateway,False)
-obj=copy.deepcopy(gateway);obj['metadata']['labels']['app']='wake-playground';obj['metadata']['ownerReferences'][0]['name']='wake-playground-abc';obj['spec']['serviceAccountName']='wake-playground';case('playground gateway is operational',obj,True,gateway_req)
+obj=copy.deepcopy(gateway);obj['metadata']['labels']['app']='wake-playground';obj['metadata']['ownerReferences'][0]['name']='wake-playground-abc';obj['spec']['serviceAccountName']='wake-playground';case('retired playground gateway no longer bypasses queue',obj,False,gateway_req)
 service=dict(metadata=dict(labels={'app':'playground-router'},ownerReferences=[dict(apiVersion='apps/v1',kind='ReplicaSet',name='playground-router-abc',controller=True)]),spec=dict(serviceAccountName='playground-router',nodeSelector={'kubernetes.io/hostname':'talos-worker-01'},containers=[container()]))
-case('playground service on the worker is operational',service,True,gateway_req)
+case('retired playground service no longer bypasses queue',service,False,gateway_req)
 obj=copy.deepcopy(service);obj['spec']['serviceAccountName']='default';obj['metadata']['labels']['app']='default';case('service under the default account',obj,False,gateway_req)
 obj=copy.deepcopy(service);obj['spec']['nodeSelector']={'kubernetes.io/hostname':'talos-worker-02'};case('service off the worker',obj,False,gateway_req)
 obj=copy.deepcopy(service);obj['metadata']['ownerReferences'][0]['name']='other-abc';case('service wrong owner',obj,False,gateway_req)

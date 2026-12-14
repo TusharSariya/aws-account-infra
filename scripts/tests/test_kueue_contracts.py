@@ -39,7 +39,7 @@ class Contracts(unittest.TestCase):
         gateways = json.loads((ROOT/'platform/automatic-power/gateways.json').read_text())
         chart = yaml.safe_load((ROOT/'charts/homelab-queue/values.yaml').read_text())
         self.assertEqual(sorted(chart['gateways']), sorted(g['name'] for g in gateways if g['namespace'] == 'homelab-models'))
-        self.assertEqual(sorted(chart['services']), ['playground-router', 'playground-ui'])
+        self.assertEqual(sorted(chart['services']), [])
         policy = next(d for d in self.render('charts/homelab-queue', values='config/environments/kubernetes/homelab-ci/pool-values.yaml')
                       if d['kind'] == 'ValidatingAdmissionPolicy')
         operational = next(v['expression'] for v in policy['spec']['variables'] if v['name'] == 'operational')
@@ -65,9 +65,12 @@ class Contracts(unittest.TestCase):
         self.assertEqual(sorted(set(PLATFORM) - allowed), [])
 
     def test_playground_gateway_owns_one_durable_hold_lease(self):
-        gateways = json.loads((ROOT/'platform/automatic-power/gateways.json').read_text())
-        playground = next(g for g in gateways if g['name'] == 'wake-playground')
-        self.assertEqual(playground['hold'], {'lease': 'host-hold-playground', 'hosts': 'primary', 'maxSeconds': 43200, 'startsAI': True})
+        self.assertEqual(json.loads((ROOT/'platform/automatic-power/gateways.json').read_text()), [])
+        gateways = [
+            {'name': 'wake-ollama', 'namespace': 'homelab-models', 'host': 'primary', 'upstream': 'ollama.homelab-models.svc.cluster.local', 'port': 11434, 'startAI': True},
+            {'name': 'wake-playground', 'namespace': 'homelab-models', 'host': 'primary', 'upstream': 'playground-ui.homelab-models.svc.cluster.local', 'port': 8080,
+             'hold': {'lease': 'host-hold-playground', 'hosts': 'primary', 'maxSeconds': 43200, 'startsAI': True}},
+        ]
         with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
             yaml.safe_dump({'gatewayCode': 'pass', 'gateways': gateways}, f)
         docs = self.render('charts/homelab-always-on', values=f.name, namespace='homelab-platform')

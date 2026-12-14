@@ -88,16 +88,6 @@ class ChartTests(unittest.TestCase):
         self.assertIn(('Deployment', 'homelab-models', 'playground-router'), names(main))
         self.assertIn(('Deployment', 'homelab-models', 'playground-ui'), names(main))
 
-    def test_desktop_release_applies_without_helm_wait(self):
-        root = (ROOT / 'live/kubernetes/homelab/playground-desktop.tf').read_text()
-        self.assertIn('resource "helm_release" "playground_desktop"', root)
-        self.assertIn('desktopOnly   = true', root)
-        self.assertIn('wait        = false', root)
-        self.assertIn('namespace = "homelab-inference"', root)
-        main = (ROOT / 'live/kubernetes/homelab/playground.tf').read_text()
-        self.assertNotIn('desktopOnly', main)
-        self.assertIn('wait        = true', main)
-
     def test_desktop_ollama_is_a_kueue_gpu_runtime_tolerating_only_compute(self):
         desktop = render('playground', 'desktopOnly=true', 'desktop.enabled=true')
         deployment = find(desktop, 'Deployment', 'desktop-ollama', 'homelab-inference')

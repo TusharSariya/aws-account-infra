@@ -76,11 +76,11 @@ class GuardTests(unittest.TestCase):
             changed = {**drift, 'address': address}
             self.assertFalse(apps.reviewed_capacity_drift(changed, reviews))
         # Any application release accepts its own exact review; an unknown address never does.
-        playground = {**drift, 'address': 'helm_release.playground'}
-        own = [{'address': 'helm_release.playground', 'fingerprint': hashlib.sha256(
-                json.dumps(playground, sort_keys=True, separators=(',', ':')).encode()).hexdigest()}]
-        self.assertTrue(apps.reviewed_capacity_drift(playground, own))
-        self.assertFalse(apps.reviewed_capacity_drift(playground, reviews))
+        postgres = {**drift, 'address': 'helm_release.postgres'}
+        own = [{'address': 'helm_release.postgres', 'fingerprint': hashlib.sha256(
+                json.dumps(postgres, sort_keys=True, separators=(',', ':')).encode()).hexdigest()}]
+        self.assertTrue(apps.reviewed_capacity_drift(postgres, own))
+        self.assertFalse(apps.reviewed_capacity_drift(postgres, reviews))
         self.assertFalse(apps.reviewed_capacity_drift({**drift, 'address': 'helm_release.unknown'}, [
             {'address': 'helm_release.unknown', 'fingerprint': own[0]['fingerprint']}]))
         for actions in (['delete'], ['delete', 'create']):
@@ -202,23 +202,24 @@ class GuardTests(unittest.TestCase):
         with patch.object(apps, 'run', return_value=b'{"Peer": {}}'), patch('time.sleep'), self.assertRaises(apps.AppError):
             apps.tailnet_ip('pihole-admin.tail2f646b.ts.net')
 
+    def test_retired_releases_allow_delete_only(self):
+        plan = self.plan(['no-op'])
+        plan['resource_changes'].extend(
+            {'address': address, 'change': {'actions': ['delete']}}
+            for address in sorted(apps.RETIRED_ADDRESSES)
+        )
+        summary = apps.guard_plan(plan)
+        self.assertEqual(len(summary), len(apps.ADDRESSES) + len(apps.RETIRED_ADDRESSES))
+        for bad_action in (['create'], ['update'], ['delete', 'create']):
+            bad = self.plan(['no-op'])
+            bad['resource_changes'].append({'address': 'helm_release.ollama', 'change': {'actions': bad_action}})
+            with self.assertRaises(apps.AppError):
+                apps.guard_plan(bad)
+
     def test_clusterip_endpoint_checks_use_proxy_readiness_and_tailnet_map(self):
-        def command(argv):
-            if argv[0] == 'dig':
-                return b'0.0.0.0' if 'doubleclick.net' in argv else b'93.184.215.14'
-            if 'get' in argv:
-                return b'{}'  # ClusterIP services have no loadBalancer.ingress.
-            return b''
-        with patch.object(apps, 'run', side_effect=command) as run, \
-             patch.object(apps, 'verify_lifecycle') as off, \
-             patch.object(apps, 'tailnet_ip', return_value='100.101.182.10') as resolve, \
-             patch.object(apps, 'tailnet_https', side_effect=[b'OK', b'401', b'{"version":"test"}', b'OK', b'401']):
+        with patch.object(apps, 'run', return_value=b'') as run:
             apps.endpoints('kubectl')
-        off.assert_called_once_with('kubectl')
-        resolve.assert_called_once_with('pihole-dns.tail2f646b.ts.net')
-        waits = [call.args[0] for call in run.call_args_list if 'wait' in call.args[0]]
-        dns_wait = next(argv for argv in waits if 'service/pihole-dns' in argv)
-        self.assertIn('--for=condition=TailscaleProxyReady=true', dns_wait)
+        run.assert_called_once_with(['kubectl', '-n', 'tailscale', 'rollout', 'status', 'deployment/operator', '--timeout=600s'])
 
     def test_off_acceptance_never_starts_or_changes_runtime(self):
         legacy = {'items': [{'metadata': {'name': name}, 'spec': {'replicas': 0}}

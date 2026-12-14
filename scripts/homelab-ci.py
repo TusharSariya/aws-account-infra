@@ -20,10 +20,10 @@ TF = ROOT / 'live/kubernetes/homelab-management'
 CONFIG = ROOT / 'config/environments/kubernetes/homelab-ci'
 RELEASES = {'kueue': ('kueue-system', '0.19.4'), 'queue': ('kueue-system', None),
             'arc': ('arc-systems', '0.14.2'), 'cache': ('homelab-cache', None), 'runners': ('arc-runners', '0.14.2'),
-            'tailscale_operator': ('tailscale', '1.102.3'), 'pihole': ('homelab-services', '2.38.0'),
-            'lifecycle': ('homelab-platform', None), 'argo': ('homelab-jobs', '2.0.5'),
+            'tailscale_operator': ('tailscale', '1.102.3'), 'argo': ('homelab-jobs', '2.0.5'),
             'jobs': ('homelab-jobs', None), 'always_on': ('homelab-platform', None),
             'inference': ('kueue-system', None)}
+RETIRED_RELEASES = {'pihole', 'lifecycle'}
 
 
 def run(args, data=None):
@@ -60,6 +60,9 @@ def guard(plan):
             if match[1] not in catalog or change['after'].get('name') != match[1]:
                 raise ValueError('Unknown runner scale set')
             name = 'runners'
+        if not match and obj['address'] == 'helm_release.' + name and name in RETIRED_RELEASES and change['actions'] == ['delete']:
+            changes.append(obj['address'])
+            continue
         if ((not match and obj['address'] != 'helm_release.' + name) or name not in RELEASES
                 or change['actions'] not in (['create'], ['update'])):
             raise ValueError('Unexpected CI infrastructure change: ' + obj['address'])
@@ -99,12 +102,14 @@ def artifacts():
 def preflight(kube):
     def get(*args):
         return json.loads(run(kube + list(args) + ['-o', 'json']))
-    deployment = get('get', 'deployment', 'ai-runtime', '-n', 'homelab-models')
+    raw_deployment = run(kube + ['get', 'deployment', 'ai-runtime', '-n', 'homelab-models', '--ignore-not-found', '-o', 'json'])
     pods = get('get', 'pods', '--all-namespaces')['items']
-    if deployment['spec']['replicas'] != 0 or any(
-            p['metadata']['namespace'] == 'homelab-models' and p['metadata'].get('labels', {}).get('app') == 'ai-runtime'
-            and p.get('status', {}).get('phase') not in ('Succeeded', 'Failed') for p in pods):
-        raise ValueError('Keep AI off with termination observed throughout migration')
+    if raw_deployment.strip():
+        deployment = json.loads(raw_deployment)
+        if deployment['spec']['replicas'] != 0 or any(
+                p['metadata']['namespace'] == 'homelab-models' and p['metadata'].get('labels', {}).get('app') == 'ai-runtime'
+                and p.get('status', {}).get('phase') not in ('Succeeded', 'Failed') for p in pods):
+            raise ValueError('Keep AI off with termination observed throughout migration')
     config = yaml.safe_load((CONFIG / 'pool-values.yaml').read_text())
     catalog = json.loads((CONFIG / 'runner-catalog.json').read_text())
     node = get('get', 'node', 'talos-worker-01')
@@ -153,14 +158,6 @@ def preflight(kube):
     report = verify(node, projected, config.get('platformReserve', {}), config)
     report['cache_storage'] = cache_report
     report['storage_and_slots'] = verify_storage(node, projected, summary, config, catalog)
-    run(kube + ['-n', 'homelab-services', 'rollout', 'status', 'deployment/pihole', '--timeout=60s'])
-    # Resolve the exact peer through Tailscale, independent of Mac MagicDNS.
-    from lifecycle_session import apps
-    dns_address = apps.tailnet_ip('pihole-dns.tail2f646b.ts.net')
-    for transport in ['+tcp', '+notcp']:
-        answer = run(['dig', '@' + dns_address, 'example.com', 'A', '+short', '+time=5', '+tries=2', transport]).decode()
-        if not answer.strip() or '0.0.0.0' in answer or 'timed out' in answer:
-            raise ValueError('Pi-hole TCP/UDP DNS verification failed')
     return report
 
 
