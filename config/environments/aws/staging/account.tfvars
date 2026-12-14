@@ -12,7 +12,7 @@ aws_profile = "admin"
 terraform_deploy_role_name = "TerraformDeploy"
 
 # GitHub repo that CI runs from — used to pin the OIDC role trust policy.
-github_owner = "TusharSariyaOrg"
+github_owner = "TusharSariya"
 github_repo  = "aws-account-infra"
 
 default_tags = {
