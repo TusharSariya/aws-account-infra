@@ -1,11 +1,13 @@
 """Bounded kubectl adapter. Never print captured Kubernetes object bodies."""
 
 import base64
+import http.client
 import json
 import re
 import ssl
 import subprocess
 import time
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -94,9 +96,37 @@ RESOURCES = {
     "runners": "ephemeralrunners.actions.github.com",
 }
 
+REST_ENDPOINTS = {
+    "pods": ("/api/v1", "pods"),
+    "nodes": ("/api/v1", "nodes"),
+    "pv": ("/api/v1", "persistentvolumes"),
+    "pvc": ("/api/v1", "persistentvolumeclaims"),
+    "replicasets": ("/apis/apps/v1", "replicasets"),
+    "deployments": ("/apis/apps/v1", "deployments"),
+    "statefulsets": ("/apis/apps/v1", "statefulsets"),
+    "daemonsets": ("/apis/apps/v1", "daemonsets"),
+    "jobs": ("/apis/batch/v1", "jobs"),
+    "cronjobs": ("/apis/batch/v1", "cronjobs"),
+    "workloads.kueue.x-k8s.io": ("/apis/kueue.x-k8s.io/v1beta2", "workloads"),
+    "admissionchecks.kueue.x-k8s.io": (
+        "/apis/kueue.x-k8s.io/v1beta2",
+        "admissionchecks",
+    ),
+    "clusterqueues.kueue.x-k8s.io": ("/apis/kueue.x-k8s.io/v1beta2", "clusterqueues"),
+    "backups.postgresql.cnpg.io": ("/apis/postgresql.cnpg.io/v1", "backups"),
+    "clusters.postgresql.cnpg.io": ("/apis/postgresql.cnpg.io/v1", "clusters"),
+    "applications.argoproj.io": ("/apis/argoproj.io/v1alpha1", "applications"),
+    "leases.coordination.k8s.io": ("/apis/coordination.k8s.io/v1", "leases"),
+    "ephemeralrunners.actions.github.com": (
+        "/apis/actions.github.com/v1alpha1",
+        "ephemeralrunners",
+    ),
+}
+
 
 class Kube:
     def __init__(self, config):
+        self.config = config
         self.command = [
             str(Path(config["kubectl"]).expanduser()),
             "--kubeconfig",
@@ -125,14 +155,29 @@ class Kube:
     def stats(self, host):
         """Read the fixed kubelet summary using nodes/stats, never nodes/proxy."""
         node = INVENTORY[host]
-        credential = json.loads(
-            self.run("config", "view", "--raw", "--minify", "-o", "json")
-        )
-        cluster = credential["clusters"][0]["cluster"]
-        context = ssl.create_default_context(
-            cadata=base64.b64decode(cluster["certificate-authority-data"]).decode()
-        )
-        token = credential["users"][0]["user"]["token"]
+        if self.config.get("in_cluster"):
+            _, _, context, token = self._rest_credentials()
+        else:
+            credential = json.loads(
+                self.run("config", "view", "--raw", "--minify", "-o", "json")
+            )
+            cluster = credential["clusters"][0]["cluster"]
+            if "certificate-authority-data" in cluster:
+                ca_pem = base64.b64decode(
+                    cluster["certificate-authority-data"]
+                ).decode()
+            elif "certificate-authority" in cluster:
+                ca_pem = Path(cluster["certificate-authority"]).read_text()
+            else:
+                raise ValueError("Cluster CA configuration missing")
+            context = ssl.create_default_context(cadata=ca_pem)
+            user = credential["users"][0]["user"]
+            if "token" in user and user["token"]:
+                token = user["token"]
+            elif "tokenFile" in user and user["tokenFile"]:
+                token = Path(user["tokenFile"]).read_text().strip()
+            else:
+                raise ValueError("Kubernetes bearer token configuration missing")
         request = urllib.request.Request(
             "https://" + node["talos"] + ":10250/stats/summary",
             headers={"Authorization": "Bearer " + token},
@@ -166,7 +211,55 @@ class Kube:
             return False
         raise operation_error(result, "readiness")
 
+    def _rest_credentials(self):
+        kc = json.loads(Path(self.config["kubeconfig"]).expanduser().read_text())
+        cluster = kc["clusters"][0]["cluster"]
+        parsed = urllib.parse.urlparse(cluster["server"])
+        if "certificate-authority-data" in cluster:
+            ca_pem = base64.b64decode(cluster["certificate-authority-data"]).decode()
+        else:
+            ca_pem = Path(cluster["certificate-authority"]).read_text()
+        user = kc["users"][0]["user"]
+        if user.get("token"):
+            token = user["token"]
+        else:
+            token = Path(user["tokenFile"]).read_text().strip()
+        return parsed.hostname, parsed.port or 443, ssl.create_default_context(cadata=ca_pem), token
+
+    @staticmethod
+    def _rest_path(resource, name=None, namespace=None):
+        prefix, plural = REST_ENDPOINTS[resource]
+        path = f"{prefix}/namespaces/{urllib.parse.quote(namespace, safe='')}/{plural}" if namespace else f"{prefix}/{plural}"
+        if name:
+            path += "/" + urllib.parse.quote(name, safe="")
+        return path
+
+    def _rest_get_many(self, items):
+        host, port, ctx, token = self._rest_credentials()
+        headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
+        conn = http.client.HTTPSConnection(host, port, context=ctx, timeout=15)
+        try:
+            results = {}
+            for key, path in items:
+                try:
+                    conn.request("GET", path, headers=headers)
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                except (TimeoutError, OSError, http.client.HTTPException) as exc:
+                    raise RetryObservation("Kubernetes get: transport failure") from exc
+                if resp.status in {429, 500, 502, 503, 504}:
+                    raise RetryObservation(f"Kubernetes get: transient HTTP {resp.status}")
+                if resp.status != 200:
+                    raise RuntimeError(f"Kubernetes get: rejected (HTTP {resp.status})")
+                results[key] = json.loads(raw)
+            return results
+        finally:
+            conn.close()
+
     def get(self, resource, name=None, namespace=None):
+        if self.config.get("in_cluster") and resource in REST_ENDPOINTS:
+            path = self._rest_path(resource, name=name, namespace=namespace)
+            return self._rest_get_many([("single", path)])["single"]
         args = ["get", resource]
         if name:
             args.append(name)
@@ -175,6 +268,20 @@ class Kube:
 
     def inventory(self):
         started = time.monotonic()
+        if self.config.get("in_cluster"):
+            responses = self._rest_get_many(
+                [(key, self._rest_path(resource)) for key, resource in RESOURCES.items()]
+            )
+            result = {}
+            for key, response in responses.items():
+                if not isinstance(response.get("items"), list) or response.get(
+                    "metadata", {}
+                ).get("continue"):
+                    raise ValueError("Incomplete Kubernetes inventory: " + key)
+                result[key] = response["items"]
+            if time.monotonic() - started > 30:
+                raise ValueError("Kubernetes inventory exceeded freshness deadline")
+            return result
         with ThreadPoolExecutor(max_workers=4) as executor:
             futures = {
                 key: executor.submit(self.get, resource)

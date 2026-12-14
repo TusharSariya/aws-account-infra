@@ -1,4 +1,4 @@
-githubConfigUrl: https://github.com/TusharSariyaOrg/aws-account-infra
+githubConfigUrl: https://github.com/TusharSariya/aws-account-infra
 githubConfigSecret: github-app
 runnerScaleSetName: homelab-talos
 minRunners: 0

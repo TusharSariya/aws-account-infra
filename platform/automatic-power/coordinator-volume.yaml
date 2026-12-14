@@ -1,0 +1,8 @@
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: power-coordinator
+provisioning:
+  diskSelector:
+    match: "!system_disk && '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_homelab-dns' in disk.symlinks"
+  minSize: 512MiB
+  maxSize: 1GiB

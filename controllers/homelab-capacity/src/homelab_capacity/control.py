@@ -10,7 +10,7 @@ from pathlib import Path
 from .config import INVENTORY, load
 from .interlock import Interlock
 from .journal import Journal
-from .smartthings import SmartThings
+from .mains import adapter_for
 
 
 def forward(args, config, journal):
@@ -111,7 +111,8 @@ def main():
     power_config = json.loads(Path(config["power_config"]).expanduser().read_text())
     interlock = Interlock(power_config["lock_dir"], args.host)
     if args.action in {"auth-status", "auth-refresh"}:
-        api = SmartThings(config["mains"][args.host]["credentials_file"])
+        entry = config["mains"][args.host]
+        api = adapter_for(entry, journal)
         if args.action == "auth-refresh":
             api.token(force_refresh=True)
         print(json.dumps(api.health(), indent=2))
@@ -120,7 +121,7 @@ def main():
         entry = config.get("mains", {}).get(args.host, {})
         if not entry.get("credentials_file"):
             raise ValueError("Configure mains credentials_file for read-only discovery")
-        print(json.dumps(SmartThings(entry["credentials_file"]).discover(), indent=2))
+        print(json.dumps(adapter_for(entry, journal).discover(), indent=2))
         return
     if args.action in {"maintenance-acquire", "maintenance-release"}:
         if not args.token:

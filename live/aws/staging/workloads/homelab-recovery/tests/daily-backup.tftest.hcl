@@ -13,7 +13,7 @@ run "backup_role_cannot_delete" {
     backup_certificate_common_name = "homelab-backup-uploader-01"
   }
   assert {
-    condition     = jsondecode(aws_iam_role.daily_backup.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] == "repo:TusharSariyaOrg/aws-account-infra:environment:prod"
+    condition     = jsondecode(aws_iam_role.daily_backup.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] == "repo:TusharSariya@40722173/aws-account-infra@1284389494:environment:prod"
     error_message = "Only the repository prod OIDC subject may assume the backup role."
   }
   assert {

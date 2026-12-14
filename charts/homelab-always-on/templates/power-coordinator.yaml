@@ -1,0 +1,211 @@
+{{- if .Values.coordinator.enabled }}
+{{- $image := required "coordinator.image is required when coordinator.enabled is true" .Values.coordinator.image }}
+{{- if not (contains "@sha256:" $image) }}
+{{- fail "coordinator.image must carry an immutable @sha256: digest" }}
+{{- end }}
+{{- $templateJson := dict
+  "modes" .Values.coordinator.modes
+  "idle_seconds" (.Values.coordinator.idleSeconds | int)
+  "imm_username" (.Values.coordinator.immUsername | default "capacity")
+  "imm_addresses" .Values.coordinator.immAddresses
+  "gateways" .Values.gateways
+  "capacity" .Values.coordinator.capacity
+  "mains" .Values.coordinator.mains
+  | toPrettyJson }}
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: laptop-power-coordinator
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  capacity: {storage: 1Gi}
+  volumeMode: Filesystem
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: laptop-local-retain
+  local: {path: /var/mnt/power-coordinator}
+  claimRef: {namespace: homelab-platform, name: power-coordinator-state}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [talos-cp-01]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: power-coordinator-state
+  namespace: homelab-platform
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: laptop-local-retain
+  volumeName: laptop-power-coordinator
+  resources:
+    requests: {storage: 1Gi}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: retained-host-coordinator-config
+  namespace: homelab-platform
+data:
+  coordinator-template.json: |
+{{ $templateJson | indent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: retained-host-coordinator
+  namespace: homelab-platform
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: retained-host-coordinator}
+  template:
+    metadata:
+      labels: {app: retained-host-coordinator}
+      annotations:
+        checksum/config: {{ $templateJson | sha256sum }}
+    spec:
+      serviceAccountName: retained-host-coordinator
+      automountServiceAccountToken: false
+      nodeSelector: {node-role.kubernetes.io/control-plane: ''}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+{{- if .Values.coordinator.imagePullSecrets }}
+      imagePullSecrets: {{ .Values.coordinator.imagePullSecrets | toJson }}
+{{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: coordinator
+          image: {{ $image }}
+{{- if .Values.coordinator.bootstrapRuntime }}
+          command: [python, -B, /state/runtime/bin/entrypoint.py]
+{{- end }}
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: COORDINATOR_API_SERVER, value: 'https://10.96.0.1:443'}
+            - {name: PATH, value: '/usr/local/bin:/usr/bin:/bin:/state/runtime/bin'}
+            - {name: LD_LIBRARY_PATH, value: /state/runtime/lib}
+            - {name: PYTHONPATH, value: '/opt/coordinator:/state/runtime/coordinator:/state/runtime/site-packages'}
+          resources:
+            requests: {cpu: 25m, memory: 64Mi}
+            limits: {cpu: 1000m, memory: 384Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            exec:
+              command: [test, -f, /run/coordinator-private/private/coordinator.json]
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: [test, -d, /proc/1]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 5
+          volumeMounts:
+            - {name: state, mountPath: /state}
+            - {name: secrets, mountPath: /secrets, readOnly: true}
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: private-runtime, mountPath: /run/coordinator-private}
+            - {name: tmp, mountPath: /tmp}
+            - {name: sa-auth, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+      volumes:
+        - name: state
+          persistentVolumeClaim: {claimName: power-coordinator-state}
+        - name: secrets
+          secret:
+            secretName: {{ .Values.coordinator.secretName }}
+            defaultMode: 256
+        - name: config
+          configMap: {name: retained-host-coordinator-config}
+        - name: private-runtime
+          emptyDir: {medium: Memory, sizeLimit: 4Mi}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+        - name: sa-auth
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: retained-host-coordinator-api
+  namespace: homelab-platform
+spec:
+  endpointSelector:
+    matchLabels: {app: retained-host-coordinator}
+  egress:
+    - toEntities: [kube-apiserver]
+      toPorts:
+        - ports: [{port: '6443', protocol: TCP}, {port: '443', protocol: TCP}]
+    - toEntities: [remote-node]
+      toPorts:
+        - ports: [{port: '50000', protocol: TCP}, {port: '10250', protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: retained-host-coordinator
+  namespace: homelab-platform
+spec:
+  podSelector:
+    matchLabels: {app: retained-host-coordinator}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - ipBlock: {cidr: 10.96.0.1/32}
+        - ipBlock: {cidr: 10.0.0.221/32}
+        - ipBlock: {cidr: 10.0.0.231/32}
+      ports: [{port: 443, protocol: TCP}, {port: 6443, protocol: TCP}]
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - ipBlock: {cidr: 10.0.0.222/32}
+        - ipBlock: {cidr: 10.0.0.225/32}
+      ports: [{port: 50000, protocol: TCP}, {port: 10250, protocol: TCP}]
+    - to:
+        - ipBlock: {cidr: 10.0.0.224/32}
+        - ipBlock: {cidr: 10.0.0.223/32}
+      ports: [{port: 22, protocol: TCP}]
+    - to:
+        - ipBlock: {cidr: {{ .Values.coordinator.immAddresses.primary }}/32}
+        - ipBlock: {cidr: {{ .Values.coordinator.immAddresses.secondary }}/32}
+      ports: [{port: 623, protocol: UDP}, {port: 443, protocol: TCP}]
+{{- $plugIps := list }}
+{{- if .Values.coordinator.mains.primary.address }}
+{{- $plugIps = append $plugIps .Values.coordinator.mains.primary.address }}
+{{- end }}
+{{- if .Values.coordinator.mains.secondary.address }}
+{{- $plugIps = append $plugIps .Values.coordinator.mains.secondary.address }}
+{{- end }}
+{{- if $plugIps }}
+    - to:
+{{- range ($plugIps | uniq) }}
+        - ipBlock: {cidr: {{ . }}/32}
+{{- end }}
+      ports: [{port: 6668, protocol: TCP}]
+{{- end }}
+{{- end }}

@@ -31,6 +31,8 @@ CIRCULAR = {
     ('retained-power-deploy', 'freeze-rbac'),
     ('homelab-quota-acceptance', '*'),
     ('homelab-etcd-backup', '*'),
+    # Builds the control-plane power coordinator that wakes the hosts running ARC.
+    ('homelab-coordinator-image', 'build'),
 }
 # Circular or bootstrap jobs that stay hosted and never use CI_OPERATOR.
 HOSTED_ONLY = {
@@ -38,6 +40,7 @@ HOSTED_ONLY = {
     ('homelab-etcd-backup', '*'),
     # Builds a linux/amd64 image with Docker, which the operator runner lacks.
     ('ci-runner-image', 'build'),
+    ('homelab-coordinator-image', 'build'),
 }
 # Operator jobs whose runs-on also carries a CI_EXECUTOR branch for other units.
 MIXED_OPERATOR = {

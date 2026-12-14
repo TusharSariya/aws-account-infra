@@ -2,3 +2,31 @@ dns:
   enabled: true
 gatewayCode: ''
 gateways: []
+coordinator:
+  enabled: false
+  bootstrapRuntime: false
+  image: ''
+  imagePullSecrets: []
+  secretName: retained-host-coordinator-secrets
+  idleSeconds: 300
+  immUsername: capacity
+  immAddresses:
+    primary: 10.0.0.98
+    secondary: 10.0.0.67
+  modes:
+    primary: observe
+    secondary: observe
+  capacity: null
+  mains:
+    primary:
+      enabled: false
+      mode: disabled
+      provider: tinytuya
+      address: ''
+      outlets: []
+    secondary:
+      enabled: false
+      mode: disabled
+      provider: tinytuya
+      address: ''
+      outlets: []
