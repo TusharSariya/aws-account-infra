@@ -56,3 +56,18 @@ def test_existing_arc_identity_is_verified_without_mutation():
                     {'type': 'Opaque', 'data': dict(data, unexpected='eA==')}]:
         with patch.object(ci, 'run', return_value=json.dumps(invalid).encode()), pytest.raises(ValueError, match='bootstrap'):
             ci.enroll(['kubectl'], None)
+
+
+def test_management_guard_allows_deleting_retired_pihole_and_lifecycle_only():
+    plan = {'complete': True, 'errored': False, 'resource_changes': [
+        {'address': 'helm_release.pihole', 'change': {'actions': ['delete'], 'after': None}},
+        {'address': 'helm_release.lifecycle', 'change': {'actions': ['delete'], 'after': None}},
+        {'address': 'helm_release.always_on', 'change': {'actions': ['update'], 'after': {'namespace': 'homelab-platform'}}},
+    ]}
+    assert ci.guard(plan) == ['helm_release.pihole', 'helm_release.lifecycle', 'helm_release.always_on']
+    for bad_addr in ('helm_release.argo', 'helm_release.tailscale_operator'):
+        bad = {'complete': True, 'errored': False, 'resource_changes': [
+            {'address': bad_addr, 'change': {'actions': ['delete'], 'after': None}},
+        ]}
+        with pytest.raises(ValueError, match='Unexpected CI infrastructure change'):
+            ci.guard(bad)

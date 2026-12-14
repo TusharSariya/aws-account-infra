@@ -1,5 +1,4 @@
 locals {
-  lifecycle_values    = yamldecode(file("${local.apps_config}/lifecycle-values.yaml"))
   runner_catalog_json = jsondecode(file("${local.config}/runner-catalog.json"))
 }
 
@@ -11,10 +10,13 @@ resource "helm_release" "always_on" {
   values = [
     file("${local.apps_config}/coordinator-values.yaml"),
     yamlencode({
+      dns = {
+        enabled = false
+      }
       gatewayCode = file("${path.module}/../../../controllers/homelab-capacity/src/homelab_capacity/gateway.py")
       gateways    = jsondecode(file("${path.module}/../../../platform/automatic-power/gateways.json"))
       coordinator = {
-        idleSeconds = local.lifecycle_values.config.idleTimeoutSeconds
+        idleSeconds = 300
         capacity = {
           pool    = local.pool
           catalog = local.runner_catalog_json

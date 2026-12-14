@@ -93,41 +93,6 @@ resource "helm_release" "tailscale_operator" {
     prevent_destroy = true
   }
 }
-resource "helm_release" "pihole" {
-  set         = [{ name = "mainPlacementRevision", value = local.main_placement_revision }]
-  postrender  = { binary_path = "${path.module}/../../../kubernetes/platform/main/placement/helm-post-renderer.py", args = ["--namespace", "homelab-services"] }
-  name        = "pihole"
-  namespace   = "homelab-services"
-  chart       = "${path.module}/.terraform/pihole-2.38.0.tgz"
-  version     = "2.38.0"
-  values      = [file("${local.apps_config}/pihole-values.yaml")]
-  wait        = true
-  timeout     = 600
-  max_history = 5
-  depends_on  = [helm_release.tailscale_operator, helm_release.always_on]
-}
-
-resource "helm_release" "lifecycle" {
-  set        = [{ name = "mainPlacementRevision", value = local.main_placement_revision }]
-  postrender = { binary_path = "${path.module}/../../../kubernetes/platform/main/placement/helm-post-renderer.py", args = ["--namespace", "homelab-platform"] }
-  name       = "homelab-lifecycle"
-  namespace  = "homelab-platform"
-  chart      = "${path.module}/../../../charts/homelab-lifecycle"
-  values = [file("${local.apps_config}/lifecycle-values.yaml"), yamlencode({
-    code = merge(
-      { for f in fileset("${path.module}/../../../apps/platform/storage", "*.py") : f => file("${path.module}/../../../apps/platform/storage/${f}") },
-      { for f in fileset("${path.module}/../../../apps/platform/lifecycle", "*.py") : f => file("${path.module}/../../../apps/platform/lifecycle/${f}") }
-    )
-    chartRevision = sha256(join("", [for f in sort(tolist(fileset("${path.module}/../../../charts/homelab-lifecycle", "**"))) : filesha256("${path.module}/../../../charts/homelab-lifecycle/${f}")]))
-  })]
-  wait        = true
-  timeout     = 300
-  max_history = 5
-  lifecycle {
-    prevent_destroy = true
-  }
-}
-
 resource "helm_release" "argo" {
   set              = [{ name = "mainPlacementRevision", value = local.main_placement_revision }]
   postrender       = { binary_path = "${path.module}/../../../kubernetes/platform/main/placement/helm-post-renderer.py", args = ["--namespace", "homelab-jobs"] }
@@ -140,7 +105,6 @@ resource "helm_release" "argo" {
   wait             = true
   timeout          = 600
   max_history      = 5
-  depends_on       = [helm_release.lifecycle]
   lifecycle {
     prevent_destroy = true
   }

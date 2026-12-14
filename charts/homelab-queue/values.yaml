@@ -8,8 +8,8 @@ strategy: StrictFIFO
 # Operational homelab-models Pods that stay outside Kueue. Gateways are the homelab-models entries of
 # platform/automatic-power/gateways.json (control-plane Deployments); services are the playground
 # Deployments pinned to the worker. Each runs under an account named after its app label.
-gateways: [wake-ollama, wake-odysseus, wake-playground]
-services: [playground-router, playground-ui]
+gateways: []
+services: []
 queues:
   - {namespace: homelab-models, name: ai}
   - {namespace: arc-runners, name: ci}
