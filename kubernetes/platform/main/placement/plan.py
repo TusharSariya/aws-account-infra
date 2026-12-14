@@ -17,7 +17,7 @@ ALWAYS_ON = {
     "homelab-services": {"pihole"},
     "arc-systems": {"arc-gha-rs-controller"},
     "homelab-jobs": {"argo-workflows-server", "argo-workflows-workflow-controller"},
-    "homelab-platform": {"ai-lifecycle"},
+    "homelab-platform": {"ai-lifecycle", "retained-host-coordinator"},
     "kueue-system": {"kueue-controller-manager"},
     "tailscale": {"operator"},
 }
@@ -46,7 +46,12 @@ DEPLOYMENTS = {
     "cnpg-system": {"cnpg"},
     "homelab-cache": {"nexus", "nexus-postgres"},
     "homelab-jobs": {"argo-workflows-server", "argo-workflows-workflow-controller"},
-    "homelab-platform": {"guest-capacity", "physical-capacity", "ai-lifecycle"},
+    "homelab-platform": {
+        "guest-capacity",
+        "physical-capacity",
+        "ai-lifecycle",
+        "retained-host-coordinator",
+    },
     "homelab-services": {"pihole"},
     "kueue-system": {"kueue-controller-manager"},
     "local-path-storage": {"local-path-provisioner"},

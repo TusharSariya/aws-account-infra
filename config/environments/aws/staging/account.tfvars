@@ -11,9 +11,9 @@ aws_profile = "admin"
 # Dedicated execution role assumed by every stack (created by the bootstrap-role script).
 terraform_deploy_role_name = "TerraformDeploy"
 
-# GitHub repo that CI runs from — used to pin the OIDC role trust policy.
-github_owner = "TusharSariyaOrg"
-github_repo  = "aws-account-infra"
+# GitHub repo that CI runs from — uses GitHub's immutable OIDC subject IDs.
+github_owner = "TusharSariya@40722173"
+github_repo  = "aws-account-infra@1284389494"
 
 default_tags = {
   managed_by = "opentofu"

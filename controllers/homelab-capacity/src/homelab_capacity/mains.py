@@ -4,6 +4,18 @@ import time
 
 from .interlock import PowerBlocked
 from .smartthings import SmartThings
+from .tinytuya_plugs import TinyTuyaPlugs
+
+PROVIDERS = {"smartthings", "tinytuya"}
+
+
+def adapter_for(entry, journal=None, *, clock=time.time):
+    provider = entry.get("provider", "smartthings")
+    if provider == "tinytuya":
+        return TinyTuyaPlugs(entry["credentials_file"], journal=journal, clock=clock)
+    if provider == "smartthings":
+        return SmartThings(entry["credentials_file"], clock=clock)
+    raise ValueError("Unsupported mains provider")
 
 
 def mode(entry):
@@ -17,6 +29,7 @@ def validate(config):
             host not in {"primary", "secondary"}
             or type(entry.get("enabled", False)) is not bool
             or type(entry.get("allow_temporary_credentials", False)) is not bool
+            or entry.get("provider", "smartthings") not in PROVIDERS
             or mode(entry) not in {"disabled", "commissioning", "automatic"}
         ):
             raise ValueError("Invalid mains host or enable flag")
@@ -40,7 +53,7 @@ class Mains:
     ):
         self.entry, self.journal, self.host = entry, journal, host
         self.interlock, self.clock = interlock, clock
-        self.adapter = adapter or SmartThings(entry["credentials_file"])
+        self.adapter = adapter or adapter_for(entry, journal, clock=clock)
         self.name = host + "-mains.json"
         pending = self.interlock.read()["pending"]
         if (

@@ -254,6 +254,7 @@
       "watch": [
         "live/kubernetes/homelab-management/",
         "controllers/homelab-capacity/",
+        "apps/containers/homelab-coordinator/",
         "platform/automatic-power/",
         "kubernetes/platform/main/placement/",
         "charts/homelab-queue/",

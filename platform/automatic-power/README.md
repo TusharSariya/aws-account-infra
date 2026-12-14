@@ -96,3 +96,44 @@ helm template test charts/homelab-queue --set power.enabled=true
 
 Rollback disables the coordinator, retains all journals and disks, and uses the
 manual recovery runbook. Pi-hole rollback must copy its latest consistent data.
+
+## In-cluster `talos-cp-01` coordinator & local TinyTuya mains control
+
+To eliminate expiring 24-hour SmartThings PATs and continuous IMM2 standby power draw,
+the coordinator can run directly on `talos-cp-01` (`homelab-platform/retained-host-coordinator`
+in `charts/homelab-always-on`) using **local-LAN TinyTuya** (`provider: tinytuya`, TCP `:6668`)
+against static-DHCP Globe Suite / Smart Life plugs:
+
+1. **Offline plug re-pairing & key extraction** (unplug server AC cords first so pairing
+   toggles never cycle PSUs):
+   - Reset both Globe Suite plugs, pair them to the **Smart Life** mobile app on 2.4 GHz Wi-Fi,
+     and assign static DHCP reservations on `10.0.0.0/24`.
+   - Extract permanent local AES keys via QR login (no Tuya IoT developer trial required):
+     ```sh
+     uv run --with tuya-device-sharing-sdk --with qrcode --with tinytuya==1.17.4 \
+       python3 platform/automatic-power/extract-tuya-plugs.py \
+       --user-code YOUR_SMART_LIFE_USER_CODE \
+       --output ~/.config/homelab-capacity/plugs.json \
+       --ip PRIMARY_DEV_ID=10.0.0.X --ip SECONDARY_DEV_ID=10.0.0.Y
+     ```
+   - Leave both plugs **`on`**, reconnect server AC cords, and confirm IMM2 standby
+     (`10.0.0.98`, `10.0.0.67`).
+2. **Proxmox forced-command SSH allowlist**:
+   - While both servers are awake under maintenance hold, update the `main-proxmox` entry in
+     `/root/.ssh/authorized_keys` on `10.0.0.224` and `10.0.0.223` from `from="10.0.0.181"`
+     to `from="10.0.0.181,10.0.0.221"`.
+3. **Talos volume & external Secret**:
+   - Patch `talos-cp-01` (`10.0.0.221`) with `platform/automatic-power/coordinator-volume.yaml`
+     (`u-power-coordinator` -> `/var/mnt/power-coordinator`).
+   - Create external Secret `retained-host-coordinator-secrets` in `homelab-platform`
+     containing `pve_key`, `known_hosts`, `talosconfig`, `imm-primary.json`,
+     `imm-secondary.json`, and `plugs.json` (never committed or printed).
+4. **Single-owner cutover**:
+   - Stop and disable the host service first (`systemctl --user disable --now homelab-coordinator.service`
+     on `10.0.0.181`) so two coordinators never run simultaneously.
+   - Copy `~/.local/share/homelab-capacity/main/` (`journal/`) and `locks/` into
+     `/var/mnt/power-coordinator/` on `talos-cp-01`.
+   - Pin the published `ghcr.io/tusharsariyaorg/homelab-coordinator@sha256:...` digest and
+     enable `coordinator.enabled: true` in `config/environments/kubernetes/homelab/coordinator-values.yaml`.
+   - Use `./scripts/powerctl-cluster.sh <action> <primary|secondary>` for operator status,
+     holds, commissioning (`commission-mains`), and port-forwarding (`forward`).

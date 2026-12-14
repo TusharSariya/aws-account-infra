@@ -10,7 +10,7 @@ resource "aws_iam_role" "daily_backup" {
       Principal = { Federated = "arn:aws:iam::${var.aws_account_id}:oidc-provider/token.actions.githubusercontent.com" }
       Condition = { StringEquals = {
         "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-        "token.actions.githubusercontent.com:sub" = "repo:TusharSariyaOrg/aws-account-infra:environment:prod"
+        "token.actions.githubusercontent.com:sub" = "repo:TusharSariya@40722173/aws-account-infra@1284389494:environment:prod"
       } }
     }]
   })

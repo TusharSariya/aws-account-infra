@@ -321,6 +321,8 @@ def guard_images(remote=None):
     spec = importlib.util.spec_from_file_location('verified_ai_images', ROOT / 'scripts/verify-ai-images.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if os.environ.get('GITHUB_REPOSITORY'):
+        module.API = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/actions/"
     try:
         module.verify(ai['images'], remote=(os.environ.get('GITHUB_ACTIONS') == 'true' if remote is None else remote))
     except module.ImageError as error:

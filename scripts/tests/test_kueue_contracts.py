@@ -89,6 +89,47 @@ class Contracts(unittest.TestCase):
         self.assertTrue(any(any(t.get('podSelector', {}).get('matchLabels', {}).get('app') == 'ai-lifecycle' for t in rule.get('to', []))
                             for rule in policy['spec']['egress']))
 
+    def test_in_cluster_coordinator_pod_placement_isolation_and_digest_pin(self):
+        bad_values = {'coordinator': {'enabled': True, 'image': 'ghcr.io/tusharsariyaorg/homelab-coordinator:latest'}}
+        with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
+            yaml.safe_dump(bad_values, f)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.render('charts/homelab-always-on', values=f.name, namespace='homelab-platform')
+
+        good_values = {
+            'coordinator': {
+                'enabled': True,
+                'image': 'ghcr.io/tusharsariyaorg/homelab-coordinator@sha256:' + 'a' * 64,
+                'modes': {'primary': 'automatic', 'secondary': 'automatic'},
+                'mains': {
+                    'primary': {'enabled': True, 'mode': 'automatic', 'provider': 'tinytuya', 'address': '10.0.0.71',
+                                'outlets': [{'device_id': 'eb-1', 'component_id': 'main'}]},
+                    'secondary': {'enabled': True, 'mode': 'automatic', 'provider': 'tinytuya', 'address': '10.0.0.72',
+                                  'outlets': [{'device_id': 'eb-2', 'component_id': 'main'}]},
+                },
+            }
+        }
+        with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
+            yaml.safe_dump(good_values, f)
+        docs = self.render('charts/homelab-always-on', values=f.name, namespace='homelab-platform')
+        pvcs = [d for d in docs if d['kind'] == 'PersistentVolumeClaim']
+        self.assertEqual([d['metadata']['name'] for d in pvcs], ['pihole-laptop', 'power-coordinator-state'])
+        dep = next(d for d in docs if d['kind'] == 'Deployment' and d['metadata']['name'] == 'retained-host-coordinator')
+        self.assertEqual(dep['spec']['strategy'], {'type': 'Recreate'})
+        pod = dep['spec']['template']['spec']
+        self.assertEqual(pod['nodeSelector'], {'node-role.kubernetes.io/control-plane': ''})
+        self.assertEqual(pod['serviceAccountName'], 'retained-host-coordinator')
+        self.assertFalse(pod['automountServiceAccountToken'])
+        self.assertTrue(pod['securityContext']['runAsNonRoot'])
+        self.assertEqual(pod['securityContext']['runAsUser'], 65534)
+        container = pod['containers'][0]
+        self.assertTrue(container['securityContext']['readOnlyRootFilesystem'])
+        self.assertFalse(container['securityContext']['allowPrivilegeEscalation'])
+        netpol = next(d for d in docs if d['kind'] == 'NetworkPolicy' and d['metadata']['name'] == 'retained-host-coordinator')
+        self.assertEqual(netpol['spec']['ingress'], [])
+        plug_rule = next(r for r in netpol['spec']['egress'] if any(p.get('port') == 6668 for p in r.get('ports', [])))
+        self.assertEqual([t['ipBlock']['cidr'] for t in plug_rule['to']], ['10.0.0.71/32', '10.0.0.72/32'])
+
     def render(self, chart, name='test', values=None, namespace='default'):
         args = ['helm','template',name,str(ROOT/chart),'--namespace',namespace,'--kube-version','1.36.3']
         if values: args += ['-f',str(ROOT/values)]
