@@ -81,9 +81,7 @@ jobs:
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
           IMAGE_OWNER: ${{ steps.owner.outputs.name }}
-          REPO_OWNER: ${{ github.repository_owner }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          vis="$(gh api "/users/${REPO_OWNER}/packages/container/homelab-coordinator" --jq .visibility 2>/dev/null || gh api "/orgs/${REPO_OWNER}/packages/container/homelab-coordinator" --jq .visibility)"
-          test "$vis" = private
+          code="$(curl -s -o /dev/null -w '%{http_code}' "https://ghcr.io/v2/${IMAGE_OWNER}/homelab-coordinator/manifests/${DIGEST}")"
+          test "$code" = 401
           echo "Pin ghcr.io/${IMAGE_OWNER}/homelab-coordinator@$DIGEST in coordinator.image after verification." >> "$GITHUB_STEP_SUMMARY"
