@@ -163,7 +163,8 @@ jobs:
           # Foundation then applications execute as visible stages after the loop.
           tail = [u['id'] for u in units if u['cloud'] in ('talos', 'kubernetes')]
           expected = [name for name in ('talos-homelab', 'kubernetes-homelab') if name in tail]
-          if tail != expected or (tail and [u['id'] for u in units[-len(tail):]] != tail):
+          non_aws = [u['id'] for u in units if u['cloud'] != 'aws']
+          if tail != expected or (tail and non_aws[-len(tail):] != tail):
               raise SystemExit('Unsupported foundation/application dependency order')
           for unit in units:
               if unit["cloud"] not in {"aws", "proxmox", "talos", "kubernetes"}:
