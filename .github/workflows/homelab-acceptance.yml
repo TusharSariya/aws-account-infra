@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(inputs.suite == 'all' && '["network","pvc","capacity","lifecycle"]' || inputs.suite == 'network' && '["network"]' || inputs.suite == 'pvc' && '["pvc"]' || inputs.suite == 'capacity' && '["capacity"]' || inputs.suite == 'lifecycle' && '["lifecycle"]' || '["invalid"]') }}
+        suite: ${{ fromJSON(inputs.suite == 'all' && '["network","pvc","capacity"]' || inputs.suite == 'network' && '["network"]' || inputs.suite == 'pvc' && '["pvc"]' || inputs.suite == 'capacity' && '["capacity"]' || inputs.suite == 'lifecycle' && '["lifecycle"]' || '["invalid"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/talos-runner-setup
