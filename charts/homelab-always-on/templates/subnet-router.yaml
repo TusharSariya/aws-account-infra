@@ -1,0 +1,26 @@
+{{- if .Values.subnetRouter.enabled }}
+{{- if not .Values.subnetRouter.routes }}
+{{- fail "subnetRouter.routes must list at least one explicit /32 CIDR when enabled" }}
+{{- end }}
+{{- range .Values.subnetRouter.routes }}
+{{- if not (hasSuffix "/32" .) }}
+{{- fail (printf "subnetRouter.routes only permits explicit /32 host routes; got %s" .) }}
+{{- end }}
+{{- end }}
+apiVersion: tailscale.com/v1alpha1
+kind: Connector
+metadata:
+  name: {{ .Values.subnetRouter.name | default "homelab-control-plane-router" }}
+spec:
+  hostname: {{ .Values.subnetRouter.hostname | default "homelab-cp-router" }}
+  proxyClass: {{ .Values.subnetRouter.proxyClass | default "primary-applications" }}
+  tags:
+{{- range .Values.subnetRouter.tags }}
+    - {{ . }}
+{{- end }}
+  subnetRouter:
+    advertiseRoutes:
+{{- range .Values.subnetRouter.routes }}
+      - {{ . | quote }}
+{{- end }}
+{{- end }}
