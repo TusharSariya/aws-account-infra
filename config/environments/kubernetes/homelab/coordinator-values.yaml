@@ -1,6 +1,6 @@
 coordinator:
   enabled: true
-  image: ghcr.io/tusharsariya/homelab-coordinator@sha256:b5aee05f4026e9859c2ca405e27ad57d9b5775e4f9c84454a67d6b98925bca2b
+  image: ghcr.io/tusharsariya/homelab-coordinator@sha256:f198311f9a90d720dea9fe924eaf202fc3a62223027741f539ad8bff8e80c910
   imagePullSecrets:
     - name: ghcr-read
   secretName: retained-host-coordinator-secrets
