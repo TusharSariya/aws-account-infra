@@ -17,6 +17,7 @@ coordinator:
       mode: automatic
       provider: tinytuya
       address: 10.0.0.235
+      off_delay_seconds: 3600
       outlets:
         - device_id: eb218c2ded42441f17gez8
           component_id: main
@@ -25,6 +26,7 @@ coordinator:
       mode: automatic
       provider: tinytuya
       address: 10.0.0.90
+      off_delay_seconds: 3600
       outlets:
         - device_id: eb152e9f5e60a96ed6b2vc
           component_id: main

@@ -126,6 +126,19 @@ def test_mains_requires_acknowledged_shutdown_and_continuous_off_observations(tm
     assert not restarted.eligible("off", 400)
 
 
+def test_mains_honors_configured_off_delay_seconds(tmp_path):
+    mains, _, _ = setup(tmp_path)
+    mains.entry["off_delay_seconds"] = 3600
+    mains.shutdown_started("operation")
+    mains.shutdown_acknowledged()
+    for t in range(0, 3600, 30):
+        assert not mains.eligible("off", t)
+    assert mains.eligible("off", 3600)
+    for bad in (0, 59, 86401, True, 3600.5, "3600"):
+        with pytest.raises(ValueError, match="off_delay_seconds"):
+            validate({"mains": {"primary": {**mains.entry, "off_delay_seconds": bad}}})
+
+
 def test_maintenance_survives_restart_and_cannot_acknowledge_uncertain_operation(
     tmp_path,
 ):
