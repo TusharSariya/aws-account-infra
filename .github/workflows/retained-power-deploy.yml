@@ -8,9 +8,6 @@ on:
       - 'scripts/tests/test_homelab_power_hold.py'
       - 'scripts/tests/test_retained_power_deploy.py'
       - '.github/workflows/retained-power-deploy.yml'
-      - 'scripts/disable-desktop.py'
-      - 'config/environments/kubernetes/homelab/inference-values.yaml'
-      - 'config/environments/kubernetes/homelab/playground-values.yaml'
   workflow_dispatch:
     inputs:
       confirm:

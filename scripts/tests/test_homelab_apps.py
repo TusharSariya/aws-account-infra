@@ -149,7 +149,6 @@ class GuardTests(unittest.TestCase):
                      patch.object(apps, 'run', return_value=data) as run, \
                      patch.object(apps, 'guard_images'), patch.object(apps, 'credentials'), \
                      patch.object(apps, 'check_secrets'), \
-                     patch.object(apps, 'lifecycle_credentials', return_value={'operator': 'test-only'}), \
                      patch.object(apps, 'reconcile_credential_object'), \
                      patch('main_cluster_guard.require_primary_ready'), \
                      patch('postgres_preflight.verify') as verify:
@@ -171,7 +170,7 @@ class GuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)
             (p / 'kubeconfig').write_text('users: []\n')
-            with patch.dict(apps.os.environ, {'PIHOLE_ADMIN_PASSWORD': 'fixture-password-only'}):
+            with patch.dict(apps.os.environ, {'GHCR_READ_TOKEN': 'fixture-password-only'}):
                 for value in ['fixture-password-only', base64.b64encode(b'fixture-password-only').decode()]:
                     with self.assertRaises(apps.AppError):
                         apps.check_secrets(json.dumps({'value': value}).encode(), p)
@@ -194,13 +193,13 @@ class GuardTests(unittest.TestCase):
 
     def test_private_resolution_waits_for_new_peer_and_matches_exact_dns_name(self):
         unrelated = {'Peer': {'other': {'DNSName': 'other.tail2f646b.ts.net.', 'TailscaleIPs': ['100.100.100.1']}}}
-        ready = {'Peer': {'new': {'DNSName': 'pihole-admin.tail2f646b.ts.net.', 'TailscaleIPs': ['100.81.38.51', 'fd7a:115c:a1e0::1']}}}
+        ready = {'Peer': {'new': {'DNSName': 'argo.tail2f646b.ts.net.', 'TailscaleIPs': ['100.81.38.51', 'fd7a:115c:a1e0::1']}}}
         with patch.object(apps, 'run', side_effect=[json.dumps(unrelated).encode(), json.dumps(ready).encode()]), \
              patch('time.sleep') as sleep:
-            self.assertEqual(apps.tailnet_ip('pihole-admin.tail2f646b.ts.net'), '100.81.38.51')
+            self.assertEqual(apps.tailnet_ip('argo.tail2f646b.ts.net'), '100.81.38.51')
             sleep.assert_called_once()
         with patch.object(apps, 'run', return_value=b'{"Peer": {}}'), patch('time.sleep'), self.assertRaises(apps.AppError):
-            apps.tailnet_ip('pihole-admin.tail2f646b.ts.net')
+            apps.tailnet_ip('argo.tail2f646b.ts.net')
 
     def test_retired_releases_allow_delete_only(self):
         plan = self.plan(['no-op'])
@@ -221,29 +220,6 @@ class GuardTests(unittest.TestCase):
             apps.endpoints('kubectl')
         run.assert_called_once_with(['kubectl', '-n', 'tailscale', 'rollout', 'status', 'deployment/operator', '--timeout=600s'])
 
-    def test_off_acceptance_never_starts_or_changes_runtime(self):
-        legacy = {'items': [{'metadata': {'name': name}, 'spec': {'replicas': 0}}
-                            for name in ('ollama', 'odysseus', 'chromadb', 'searxng')]}
-        terminal = {'spec': {'containers': [{'name': 'retained'}]}, 'status': {'phase': 'Succeeded',
-                    'containerStatuses': [{'name': 'retained', 'state': {'terminated': {'exitCode': 0}}}]}}
-        with patch.object(apps, 'run', side_effect=[json.dumps(legacy).encode(), b'', json.dumps({'items': [terminal]}).encode()]) as run:
-            apps.verify_ai_off('kubectl')
-        for call in run.call_args_list:
-            self.assertFalse(set(call.args[0]) & {'scale', 'apply', 'patch', 'create', 'delete'})
-        runtime = {'metadata': {'annotations': {'homelab/desired-state': 'on'}}, 'spec': {'replicas': 1}}
-        with patch.object(apps, 'run', side_effect=[json.dumps(legacy).encode(), json.dumps(runtime).encode()]), self.assertRaises(apps.AppError):
-            apps.verify_ai_off('kubectl')
-
-    def test_off_acceptance_blocks_unknown_container_state_without_mutation(self):
-        legacy = {'items': [{'metadata': {'name': name}, 'spec': {'replicas': 0}}
-                            for name in ('ollama', 'odysseus', 'chromadb', 'searxng')]}
-        unverified = {'spec': {'containers': [{'name': 'unknown'}]}, 'status': {'phase': 'Failed'}}
-        with patch.object(apps, 'run', side_effect=[json.dumps(legacy).encode(), b'', json.dumps({'items': [unverified]}).encode()]) as run, \
-             patch.object(apps.time, 'monotonic', side_effect=[0, 0, 901]), patch.object(apps.time, 'sleep'):
-            with self.assertRaisesRegex(apps.AppError, 'unverified Pods'):
-                apps.verify_ai_off('kubectl')
-        self.assertTrue(all('get' in call.args[0] for call in run.call_args_list))
-
     def test_command_timeout_allows_helm_to_finish_and_release_state_lock(self):
         with patch.object(apps.subprocess, 'run') as run:
             run.return_value.returncode = 0
@@ -262,9 +238,6 @@ class GuardTests(unittest.TestCase):
     def test_image_guard_rejects_mutable_tags_before_planning(self):
         with tempfile.TemporaryDirectory() as d, patch.object(apps, 'CONFIG', Path(d)), patch.object(apps, 'run') as run:
             config = Path(d)
-            (config / 'ollama-values.yaml').write_text('image: ollama/ollama:latest')
-            (config / 'workspace-values.yaml').write_text('image: test\ninitImage: test\ncomponents: {}')
-            (config / 'ai-values.yaml').write_text('images: {ollama: test}')
             (config / 'postgres-values.yaml').write_text('postgresImage: test\nbackup: {enabled: false}')
             (config / 'postgres-operator-values.yaml').write_text('image: {tag: test}')
             with self.assertRaises(apps.AppError):
@@ -297,60 +270,27 @@ class GuardTests(unittest.TestCase):
         self.assertNotIn('PRIVATE-FIXTURE-CONTENT', diagnostics.getvalue())
 
     def test_credential_update_preserves_metadata_and_cas_without_schema_discovery(self):
-        current = {'apiVersion': 'v1', 'kind': 'Secret', 'type': 'Opaque', 'data': {'password': 'old'},
-                   'metadata': {'name': 'pihole-admin', 'namespace': 'homelab-services',
+        current = {'apiVersion': 'v1', 'kind': 'Secret', 'type': 'Opaque', 'data': {'client_id': 'old'},
+                   'metadata': {'name': 'operator-oauth', 'namespace': 'tailscale',
                                 'resourceVersion': '17', 'labels': {'preserve': 'true'}}}
-        desired = {**current, 'metadata': {'name': 'pihole-admin', 'namespace': 'homelab-services'},
-                   'data': {'password': 'new'}}
+        desired = {**current, 'metadata': {'name': 'operator-oauth', 'namespace': 'tailscale'},
+                   'data': {'client_id': 'new'}}
         with patch.object(apps, 'run', side_effect=[json.dumps(current).encode(), b'']) as run:
             apps.reconcile_credential_object('kubectl', desired)
         command, payload = run.call_args.args
         self.assertIn('replace', command)
-        self.assertIn('/api/v1/namespaces/homelab-services/secrets/pihole-admin?fieldValidation=Strict&fieldManager=homelab-app-credentials', command)
+        self.assertIn('/api/v1/namespaces/tailscale/secrets/operator-oauth?fieldValidation=Strict&fieldManager=homelab-app-credentials', command)
         result = json.loads(payload)
         self.assertEqual(result['metadata']['resourceVersion'], '17')
         self.assertEqual(result['metadata']['labels'], {'preserve': 'true'})
         self.assertNotIn('kubectl.kubernetes.io/last-applied-configuration', result['metadata'].get('annotations', {}))
-        self.assertEqual(result['data'], {'password': 'new'})
+        self.assertEqual(result['data'], {'client_id': 'new'})
         with patch.object(apps, 'run') as run, self.assertRaises(apps.AppError):
             apps.reconcile_credential_object('kubectl', {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'unrelated', 'namespace': 'default'}})
         run.assert_not_called()
 
-    def test_lifecycle_credential_update_preserves_enrolled_gateway_key(self):
-        current = {'apiVersion': 'v1', 'kind': 'Secret', 'type': 'Opaque',
-                   'data': {'operator': 'old', 'odysseus': 'old', 'ollama': 'old', 'gateway': 'enrolled'},
-                   'metadata': {'name': 'ai-lifecycle-credentials', 'namespace': 'homelab-platform', 'resourceVersion': '3'}}
-        desired = {**current, 'metadata': {'name': 'ai-lifecycle-credentials', 'namespace': 'homelab-platform'},
-                   'data': {'operator': 'new', 'odysseus': 'new', 'ollama': 'new'}}
-        with patch.object(apps, 'run', side_effect=[json.dumps(current).encode(), b'']) as run:
-            apps.reconcile_credential_object('kubectl', desired, preserve=('gateway',))
-        self.assertEqual(json.loads(run.call_args.args[1])['data'],
-                         {'operator': 'new', 'odysseus': 'new', 'ollama': 'new', 'gateway': 'enrolled'})
-        # Without the preserve list the replace is exact, and other stray keys are never carried over.
-        current['data']['stale'] = 'x'
-        with patch.object(apps, 'run', side_effect=[json.dumps(current).encode(), b'']) as run:
-            apps.reconcile_credential_object('kubectl', desired, preserve=('gateway',))
-        self.assertEqual(sorted(json.loads(run.call_args.args[1])['data']), ['gateway', 'odysseus', 'ollama', 'operator'])
-        with patch.object(apps, 'run', side_effect=[json.dumps(current).encode(), b'']) as run:
-            apps.reconcile_credential_object('kubectl', desired)
-        self.assertEqual(sorted(json.loads(run.call_args.args[1])['data']), ['odysseus', 'ollama', 'operator'])
-
-    def test_bootstrap_preserves_gateway_key_only_for_lifecycle_credentials(self):
-        values = dict.fromkeys(apps.SECRET_NAMES, 'a-fixture-only-value-that-is-long-enough')
-        values['AI_LIFECYCLE_CREDENTIALS_B64'] = base64.b64encode(json.dumps({name: character * 43 for name, character in zip(('operator', 'odysseus', 'ollama', 'model-user', 'model-workspace'), 'abcde')}).encode()).decode()
-        values['PLAYGROUND_CREDENTIALS_B64'] = base64.b64encode(json.dumps({'router-token': 'r' * 43, 'webui-secret': 'w' * 43}).encode()).decode()
-        values['POSTGRES_BACKUP_CREDENTIALS_B64'] = base64.b64encode(json.dumps({'password': 'p'*43, 'client.crt': 'BEGIN CERTIFICATE fixture', 'client.key': 'PRIVATE KEY fixture'}).encode()).decode()
-        with patch.dict(apps.os.environ, {**values, 'GITHUB_ACTIONS': 'true'}), patch.object(apps, 'run', return_value=b''), \
-             patch.object(apps, 'reconcile_credential_object') as reconcile:
-            apps.bootstrap('kubectl')
-        preserved = {call.args[1]['metadata']['name']: call.kwargs.get('preserve', ()) for call in reconcile.call_args_list}
-        self.assertEqual(preserved['ai-lifecycle-credentials'], ('gateway',))
-        self.assertTrue(all(value == () for name, value in preserved.items() if name != 'ai-lifecycle-credentials'))
-
     def test_new_credentials_are_external_and_registry_secret_has_correct_type(self):
         values = dict.fromkeys(apps.SECRET_NAMES, 'a-fixture-only-value-that-is-long-enough')
-        values['AI_LIFECYCLE_CREDENTIALS_B64'] = base64.b64encode(json.dumps({name: character * 43 for name, character in zip(('operator', 'odysseus', 'ollama', 'model-user', 'model-workspace'), 'abcde')}).encode()).decode()
-        values['PLAYGROUND_CREDENTIALS_B64'] = base64.b64encode(json.dumps({'router-token': 'r' * 43, 'webui-secret': 'w' * 43}).encode()).decode()
         values['POSTGRES_BACKUP_CREDENTIALS_B64'] = base64.b64encode(json.dumps({'password': 'p'*43, 'client.crt': 'BEGIN CERTIFICATE fixture', 'client.key': 'PRIVATE KEY fixture'}).encode()).decode()
         with patch.dict(apps.os.environ, {**values, 'GITHUB_ACTIONS': 'true'}), patch.object(apps, 'run', return_value=b'') as run:
             apps.bootstrap('kubectl')
@@ -360,7 +300,7 @@ class GuardTests(unittest.TestCase):
         config = json.loads(base64.b64decode(registry['data']['.dockerconfigjson']))
         self.assertEqual(base64.b64decode(config['auths']['ghcr.io']['auth']).decode(), values['GHCR_READ_USER'] + ':' + values['GHCR_READ_TOKEN'])
         self.assertFalse(any('stringData' in m for m in manifests))
-        for missing in ['GHCR_READ_TOKEN', 'ODYSSEUS_ADMIN_PASSWORD', 'SEARXNG_SECRET', 'AI_LIFECYCLE_CREDENTIALS_B64']:
+        for missing in ['GHCR_READ_TOKEN', 'TS_OPERATOR_CLIENT_SECRET', 'POSTGRES_BACKUP_CREDENTIALS_B64']:
             with patch.dict(apps.os.environ, {**values, 'GITHUB_ACTIONS': 'true', missing: ''}), patch.object(apps, 'run') as run:
                 with self.assertRaises(apps.AppError):
                     apps.bootstrap('kubectl')
@@ -461,86 +401,5 @@ class ChartTests(unittest.TestCase):
         self.assertTrue(any(v.get('secret', {}).get('secretName') == 'operator-oauth' for v in pod['volumes']))
         self.assertIn('@sha256:', pod['containers'][0]['image'])
 
-    def test_workspace_isolation_persistence_and_sequential_cpu_budget(self):
-        docs = []
-        for name, values in [('ollama', 'ollama'), ('odysseus', 'workspace')]:
-            rendered = subprocess.check_output(['helm', 'template', name, str(ROOT / 'charts' / ('homelab-' + name)),
-                '-n', 'homelab-models', '-f', str(apps.CONFIG / (values + '-values.yaml'))], text=True)
-            docs.extend(d for d in yaml.safe_load_all(rendered) if d)
-        self.assertFalse(any(d['kind'] in ['Secret', 'ClusterRole', 'ClusterRoleBinding'] for d in docs))
-        claims = [d for d in docs if d['kind'] == 'PersistentVolumeClaim']
-        self.assertEqual({d['metadata']['name'] for d in claims}, {'ollama-models', 'odysseus-data', 'chromadb-data'})
-        self.assertEqual(sum(int(d['spec']['resources']['requests']['storage'][:-2]) for d in claims), 330)
-        for claim in claims:
-            self.assertEqual(claim['metadata']['annotations']['helm.sh/resource-policy'], 'keep')
-            self.assertEqual(claim['spec']['storageClassName'], 'worker-local-retain')
-        pods = {}
-        for d in docs:
-            if d['kind'] == 'Service':
-                self.assertEqual(d['spec']['type'], 'ClusterIP')
-            if d['kind'] != 'Deployment':
-                continue
-            self.assertEqual(d['spec']['replicas'], 0)
-            self.assertEqual(d['spec']['strategy']['type'], 'Recreate')
-            pod = d['spec']['template']['spec']
-            pods[d['metadata']['name']] = pod
-            self.assertFalse(pod['automountServiceAccountToken'])
-            self.assertEqual(pod['nodeSelector']['kubernetes.io/hostname'], 'talos-worker-01')
-            self.assertTrue(pod['securityContext']['runAsNonRoot'])
-            self.assertFalse(pod.get('hostNetwork', False))
-            self.assertFalse(any('hostPath' in v for v in pod['volumes']))
-            for c in pod['containers'] + pod.get('initContainers', []):
-                self.assertFalse(c['securityContext']['allowPrivilegeEscalation'])
-                self.assertEqual(c['securityContext']['capabilities']['drop'], ['ALL'])
-        ollama = pods['ollama']['containers'][0]
-        env = {v['name']: v.get('value') for v in ollama['env']}
-        self.assertEqual(env['OLLAMA_MAX_LOADED_MODELS'], '1')
-        self.assertEqual(env['OLLAMA_NUM_PARALLEL'], '1')
-        self.assertEqual(env['OLLAMA_NO_CLOUD'], 'true')
-        self.assertEqual(ollama['resources']['limits']['memory'], '64Gi')
-        self.assertTrue(ollama['securityContext']['readOnlyRootFilesystem'])
-        self.assertEqual(pods['odysseus']['imagePullSecrets'], [{'name': 'ghcr-read'}])
-        env = {v['name']: v for v in pods['odysseus']['containers'][0]['env']}
-        self.assertEqual(env['LOCALHOST_BYPASS']['value'], 'false')
-        self.assertEqual(env['AUTH_ENABLED']['value'], 'true')
-        self.assertIn('secretKeyRef', env['ODYSSEUS_ADMIN_PASSWORD']['valueFrom'])
-        ingresses = [d for d in docs if d['kind'] == 'Ingress']
-        self.assertEqual({d['metadata']['name'] for d in ingresses}, {'ollama', 'odysseus'})
-        for d in ingresses:
-            self.assertEqual(d['spec']['ingressClassName'], 'tailscale')
-            self.assertNotIn('tailscale.com/funnel', d['metadata'].get('annotations', {}))
-            self.assertTrue(all('host' not in r for r in d['spec']['rules']))
-
-
 if __name__ == '__main__':
     unittest.main()
-
-class LifecycleHealthTests(unittest.TestCase):
-    def test_off_health_uses_only_authenticated_status_without_starting_ai(self):
-        values = {name: character * 43 for name, character in zip(('operator', 'odysseus', 'ollama', 'model-user', 'model-workspace'), 'abcde')}
-        encoded = base64.b64encode(json.dumps(values).encode()).decode()
-        status = {'desired': 'off', 'observed': 'Off', 'revision': 17}
-        with patch.dict(apps.os.environ, {'AI_LIFECYCLE_CREDENTIALS_B64': encoded}), \
-             patch.object(apps, 'run') as run, patch.object(apps, 'verify_ai_off') as off, \
-             patch.object(apps, 'tailnet_https', side_effect=[b'401', json.dumps(status).encode()]) as https:
-            self.assertEqual(apps.verify_lifecycle('kubectl'), status)
-        off.assert_called_once_with('kubectl')
-        self.assertTrue(all(call.args[1] == '/status' for call in https.call_args_list))
-        request = https.call_args_list[1].args
-        self.assertNotIn(values['operator'], str(request[:3]))
-        self.assertIn(values['operator'].encode(), request[3])
-        for call in run.call_args_list:
-            self.assertFalse(set(call.args[0]) & {'scale', 'create', 'apply', 'patch', 'delete'})
-
-    def test_running_runtime_is_not_forced_off_by_ci(self):
-        values = {name: character * 43 for name, character in zip(('operator', 'odysseus', 'ollama', 'model-user', 'model-workspace'), 'abcde')}
-        encoded = base64.b64encode(json.dumps(values).encode()).decode()
-        status = {'desired': 'on', 'observed': 'Starting/Pending', 'revision': 18}
-        legacy = {'items': [{'spec': {'replicas': 0}} for _ in range(4)]}
-        with patch.dict(apps.os.environ, {'AI_LIFECYCLE_CREDENTIALS_B64': encoded}), \
-             patch.object(apps, 'run', return_value=json.dumps(legacy).encode()) as run, \
-             patch.object(apps, 'verify_ai_off') as off, \
-             patch.object(apps, 'tailnet_https', side_effect=[b'401', json.dumps(status).encode()]):
-            self.assertEqual(apps.verify_lifecycle('kubectl'), status)
-        off.assert_not_called()
-        self.assertTrue(all(not (set(call.args[0]) & {'scale', 'patch', 'apply', 'create', 'delete'}) for call in run.call_args_list))

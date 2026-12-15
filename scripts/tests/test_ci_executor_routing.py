@@ -22,8 +22,6 @@ CIRCULAR = {
     # Mutate the cluster, nodes or admission path that ARC runners depend on.
     ('homelab-ci-admission', 'admission'),
     ('homelab-worker-maintenance', '*'),
-    ('homelab-lifecycle-maintenance', '*'),
-    ('homelab-ai-migration', '*'),
     ('homelab-capacity-host', '*'),
     # External coordinator and helpers control the hosts running ARC.
     ('retained-power-deploy', 'deploy'),
@@ -55,7 +53,6 @@ OFF_CLUSTER = {
 HARD_WIRED_ARC = {
     # Pinned to a specific ARC scale set rather than the executor switch.
     ('homelab-arc-acceptance', '*'),
-    ('inference-image', 'build'),
     ('postgres-backup-image', 'build'),
     # PRs use homelab-talos-checks; dispatched bootstrap uses the off-cluster
     # operator runners (CI_OPERATOR) and falls back to hosted.

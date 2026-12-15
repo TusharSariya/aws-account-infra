@@ -53,33 +53,6 @@ class ProofTests(unittest.TestCase):
                     quota_ci.main('prepare')
                 run.assert_not_called()
 
-    def test_consumer_has_no_host_or_quota_authority_and_uses_only_disposable_claims(self):
-        rendered = subprocess.check_output(['helm', 'template', 'homelab-ai', str(ROOT / 'charts/homelab-ai'),
-            '-f', str(ROOT / 'config/environments/kubernetes/homelab/ai-values.yaml')], text=True)
-        docs = [doc for doc in yaml.safe_load_all(rendered) if doc]
-        templates = {doc['metadata']['name']: yaml.safe_load(doc['data']['job.yaml']) for doc in docs
-                     if doc['kind'] == 'ConfigMap' and doc['metadata']['name'].startswith('quota-')}
-        consumer = templates['quota-consumer-template']['spec']['template']['spec']
-        self.assertFalse(consumer['hostUsers'])
-        self.assertFalse(consumer['automountServiceAccountToken'])
-        self.assertFalse(any('hostPath' in volume or 'secret' in volume for volume in consumer['volumes']))
-        security = consumer['containers'][0]['securityContext']
-        self.assertEqual(security['runAsUser'], 1000)
-        self.assertEqual(security['capabilities'], {'drop': ['ALL']})
-        claims = {v['persistentVolumeClaim']['claimName'] for v in consumer['volumes'] if 'persistentVolumeClaim' in v}
-        self.assertEqual(claims, {'quota-proof-first', 'quota-proof-neighbor'})
-        admin = templates['quota-admin-template']['spec']['template']['spec']
-        values = yaml.safe_load((ROOT / 'config/environments/kubernetes/homelab/ai-values.yaml').read_text())
-        for pod in (admin, consumer):
-            self.assertEqual(pod['containers'][0]['image'], values['images']['configure'])
-            self.assertRegex(pod['containers'][0]['image'], r'@sha256:[a-f0-9]{64}$')
-        self.assertFalse(admin['automountServiceAccountToken'])
-        self.assertEqual([v['hostPath'] for v in admin['volumes'] if 'hostPath' in v],
-                         [{'path': '/var/mnt/local-path-provisioner', 'type': 'Directory'}])
-        pvs = [doc for doc in docs if doc['kind'] == 'PersistentVolume' and doc['metadata']['name'].startswith('homelab-quota-proof-')]
-        self.assertEqual(len(pvs), 2)
-        self.assertTrue(all(pv['spec']['capacity']['storage'] == '2Mi' for pv in pvs))
-
     def test_administrator_accepts_actual_capacity_configuration(self):
         rendered = subprocess.check_output(['helm', 'template', 'homelab-capacity', str(ROOT / 'charts/homelab-capacity'),
             '-f', str(ROOT / 'config/environments/kubernetes/homelab/capacity-values.yaml')], text=True)

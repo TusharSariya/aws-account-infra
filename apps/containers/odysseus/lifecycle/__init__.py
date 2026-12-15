@@ -1,1 +1,0 @@
-"""Pinned workspace lifecycle instrumentation."""

@@ -235,14 +235,9 @@ jobs:
           secrets-b64: ${{ secrets.TALOS_SECRETS_B64 }}
           operator-client-id: ${{ secrets.TS_OPERATOR_CLIENT_ID }}
           operator-client-secret: ${{ secrets.TS_OPERATOR_CLIENT_SECRET }}
-          pihole-password: ${{ secrets.PIHOLE_ADMIN_PASSWORD }}
           ghcr-user: ${{ secrets.GHCR_READ_USER }}
           ghcr-token: ${{ secrets.GHCR_READ_TOKEN }}
-          odysseus-password: ${{ secrets.ODYSSEUS_ADMIN_PASSWORD }}
-          searxng-secret: ${{ secrets.SEARXNG_SECRET }}
           postgres-credentials-b64: ${{ secrets.POSTGRES_BACKUP_CREDENTIALS_B64 }}
-          lifecycle-credentials-b64: ${{ secrets.AI_LIFECYCLE_CREDENTIALS_B64 }}
-          playground-credentials-b64: ${{ secrets.PLAYGROUND_CREDENTIALS_B64 }}
 
       - name: Release Proxmox apply hold
         if: always() && steps.power_hold.outputs.private-path != ''
@@ -297,24 +292,13 @@ jobs:
       suite: ${{ needs.detect.outputs.suite }}
     secrets: inherit
 
-  lifecycle-maintenance:
-    needs: [detect, apply, acceptance]
-    if: ${{ !cancelled() && needs.detect.result == 'success' && needs.apply.result == 'success' && needs.acceptance.result == 'success' && contains(github.event.pull_request.labels.*.name, 'lifecycle-maintenance') }}
-    concurrency:
-      group: tofu-apply
-      cancel-in-progress: false
-    uses: ./.github/workflows/homelab-lifecycle-maintenance.yml
-    with:
-      confirm: verify-ai-lifecycle-and-restore
-    secrets: inherit
-
   storage-foundation:
     needs: detect
     if: needs.detect.outputs.storage == 'true'
     uses: ./.github/workflows/storage-foundation.yml
 
   apply-gate:
-    needs: [detect, apply, worker-maintenance, acceptance, storage-foundation, lifecycle-maintenance]
+    needs: [detect, apply, worker-maintenance, acceptance, storage-foundation]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     steps:
@@ -324,7 +308,6 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           APPLY_REQUESTED: ${{ contains(github.event.pull_request.labels.*.name, 'apply') }}
-          LIFECYCLE_MAINTENANCE_REQUESTED: ${{ contains(github.event.pull_request.labels.*.name, 'lifecycle-maintenance') }}
           REBOOT_REQUESTED: ${{ contains(github.event.pull_request.labels.*.name, 'worker-reboot') }}
         run: python3 scripts/deploy-units.py acceptance-gate
 

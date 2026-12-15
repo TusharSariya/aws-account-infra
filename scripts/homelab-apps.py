@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / 'apps/platform/storage'))
 from workload_state import is_terminated
 TF = ROOT / 'live/kubernetes/homelab'
 CONFIG = ROOT / 'config/environments/kubernetes/homelab'
-SECRET_NAMES = ('TS_OPERATOR_CLIENT_ID', 'TS_OPERATOR_CLIENT_SECRET', 'PIHOLE_ADMIN_PASSWORD', 'GHCR_READ_USER', 'GHCR_READ_TOKEN', 'ODYSSEUS_ADMIN_PASSWORD', 'SEARXNG_SECRET', 'AI_LIFECYCLE_CREDENTIALS_B64', 'POSTGRES_BACKUP_CREDENTIALS_B64', 'PLAYGROUND_CREDENTIALS_B64', 'TALOS_SECRETS_B64')
+SECRET_NAMES = ('TS_OPERATOR_CLIENT_ID', 'TS_OPERATOR_CLIENT_SECRET', 'GHCR_READ_USER', 'GHCR_READ_TOKEN', 'POSTGRES_BACKUP_CREDENTIALS_B64', 'TALOS_SECRETS_B64')
 class AppError(ValueError):
     """Only deliberately authored, secret-free diagnostics."""
 
@@ -95,47 +95,14 @@ def schema_readiness(kubectl):
 def credentials():
     values = {name: os.environ.get(name, '') for name in SECRET_NAMES[:-1]}
     if any(not value for value in values.values()):
-        raise AppError('Set all application credentials in prod before apply; see docs/odysseus.md')
-    if len(values['PIHOLE_ADMIN_PASSWORD']) < 20:
-        raise AppError('Pi-hole password must contain at least 20 characters')
-    if len(values['ODYSSEUS_ADMIN_PASSWORD'].encode()) not in range(20, 73):
-        raise AppError('Odysseus password must be 20 to 72 UTF-8 bytes')
-    if len(values['SEARXNG_SECRET']) < 32:
-        raise AppError('SearxNG secret must contain at least 32 characters')
-    lifecycle_credentials()
-    playground_credentials()
+        raise AppError('Set all application credentials in prod before apply')
     from postgres_credentials import credentials as postgres_credentials
     postgres_credentials()
     return values
 
 
-def lifecycle_credentials():
-    try:
-        values = json.loads(base64.b64decode(os.environ.get("AI_LIFECYCLE_CREDENTIALS_B64", ""), validate=True))
-        if (set(values) != {"operator", "odysseus", "ollama", "model-user", "model-workspace"}
-                or any(not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", value) for value in values.values())
-                or len(set(values.values())) != 5):
-            raise ValueError()
-        return values
-    except (ValueError, TypeError):
-        raise AppError("Five independent 256-bit lifecycle credentials are required") from None
-
-
-def playground_credentials():
-    """Router bearer and Open WebUI secret key, issued by scripts/playground-setup-wizard.sh."""
-    try:
-        values = json.loads(base64.b64decode(os.environ.get("PLAYGROUND_CREDENTIALS_B64", ""), validate=True))
-        if (set(values) != {"router-token", "webui-secret"}
-                or any(not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43,}", value) for value in values.values())
-                or len(set(values.values())) != 2):
-            raise ValueError()
-        return values
-    except (ValueError, TypeError):
-        raise AppError("Two independent 256-bit playground credentials are required") from None
-
-
 def tailnet_ip(hostname, *, deadline=None):
-    if hostname not in ('pve.tail2f646b.ts.net', 'pihole-admin.tail2f646b.ts.net', 'pihole-dns.tail2f646b.ts.net', 'odysseus.tail2f646b.ts.net', 'ollama.tail2f646b.ts.net', 'ai-lifecycle.tail2f646b.ts.net', 'argo.tail2f646b.ts.net'):
+    if hostname not in ('pve.tail2f646b.ts.net', 'argo.tail2f646b.ts.net'):
         raise AppError('Unexpected private HTTPS hostname')
     for attempt in range(12):
         remaining = None if deadline is None else deadline - time.monotonic()
@@ -176,15 +143,9 @@ def reconcile_credential_object(kubectl, manifest, preserve=()):
     allowed = {('Namespace', 'homelab-data', None),
                ('Secret', 'apps-db-backup-db', 'homelab-data'),
                ('Secret', 'apps-db-backup-identity', 'homelab-data'),
-               ('Secret', 'ghcr-read', 'homelab-data'), ('Secret', 'operator-oauth', 'tailscale'),
-               ('Secret', 'pihole-admin', 'homelab-services'),
-               ('Secret', 'odysseus-bootstrap', 'homelab-models'),
-               ('Secret', 'ghcr-read', 'homelab-models'), ('Namespace', 'tailscale', None),
-               ('Secret', 'ai-lifecycle-credentials', 'homelab-platform'),
-               ('Secret', 'ai-runtime-credentials', 'homelab-models'),
-               ('Secret', 'ai-lifecycle-operator', 'homelab-jobs'),
-               ('Secret', 'playground-router-auth', 'homelab-models'),
-               ('Secret', 'playground-ui', 'homelab-models')}
+               ('Secret', 'ghcr-read', 'homelab-data'),
+               ('Secret', 'operator-oauth', 'tailscale'),
+               ('Namespace', 'tailscale', None)}
     if manifest.get('apiVersion') != 'v1' or (kind, name, namespace) not in allowed:
         raise AppError('Unexpected credential object')
     path = '/api/v1/' + ('namespaces/' + namespace + '/secrets' if kind == 'Secret' else 'namespaces')
@@ -215,30 +176,15 @@ def bootstrap(kubectl):
     values = credentials()
     from postgres_credentials import reconcile
     reconcile(kubectl, reconcile_credential_object)
-    # Do not change an independently managed namespace or create a parallel cluster.
-    run([kubectl, 'get', 'namespace', 'homelab-services', 'homelab-models'])
     import yaml
     for manifest in yaml.safe_load_all((CONFIG / 'namespaces.yaml').read_text()):
         reconcile_credential_object(kubectl, manifest)
-    lifecycle = lifecycle_credentials()
-    playground = playground_credentials()
     for namespace, name, data in [
-        ('homelab-platform', 'ai-lifecycle-credentials', {key: lifecycle[key] for key in ('operator', 'odysseus', 'ollama')}),
-        ('homelab-models', 'playground-router-auth', {'token': playground['router-token']}),
-        ('homelab-models', 'playground-ui', {'secret-key': playground['webui-secret'],
-                                              'ollama-api-configs': json.dumps({'0': {'key': playground['router-token']}})}),
-        ('homelab-models', 'ai-runtime-credentials', {key: lifecycle[key] for key in ('odysseus', 'ollama', 'model-user', 'model-workspace')}),
         ('tailscale', 'operator-oauth', {'client_id': values['TS_OPERATOR_CLIENT_ID'], 'client_secret': values['TS_OPERATOR_CLIENT_SECRET']}),
-        ('homelab-services', 'pihole-admin', {'password': values['PIHOLE_ADMIN_PASSWORD']}),
-        ('homelab-models', 'odysseus-bootstrap', {'admin-password': values['ODYSSEUS_ADMIN_PASSWORD'], 'searxng-secret': values['SEARXNG_SECRET']}),
-        ('homelab-models', 'ghcr-read', {'.dockerconfigjson': json.dumps({'auths': {'ghcr.io': {'auth': base64.b64encode((values['GHCR_READ_USER'] + ':' + values['GHCR_READ_TOKEN']).encode()).decode()}}})})]:
+        ('homelab-data', 'ghcr-read', {'.dockerconfigjson': json.dumps({'auths': {'ghcr.io': {'auth': base64.b64encode((values['GHCR_READ_USER'] + ':' + values['GHCR_READ_TOKEN']).encode()).decode()}}})})]:
         manifest = {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': name, 'namespace': namespace},
                     'type': 'kubernetes.io/dockerconfigjson' if name == 'ghcr-read' else 'Opaque', 'data': {k: base64.b64encode(v.encode()).decode() for k, v in data.items()}}
-        # The gateway key is added by platform/automatic-power/issue-wake-credentials.py; dropping it breaks wake-on-tap.
-        reconcile_credential_object(kubectl, manifest, preserve=('gateway',) if name == 'ai-lifecycle-credentials' else ())
-        if name == 'ghcr-read':
-            manifest['metadata']['namespace'] = 'homelab-data'
-            reconcile_credential_object(kubectl, manifest)
+        reconcile_credential_object(kubectl, manifest)
 
 
 def reviewed_capacity_drift(drift, reviews):
@@ -289,8 +235,6 @@ def guard_plan(plan):
 
 def check_secrets(data, private):
     forbidden = [os.environ.get(name, '') for name in (*SECRET_NAMES[:-1], 'GH_TOKEN', 'GITHUB_TOKEN') if name != 'GHCR_READ_USER']
-    if os.environ.get("AI_LIFECYCLE_CREDENTIALS_B64"):
-        forbidden.extend(lifecycle_credentials().values())
     if os.environ.get('POSTGRES_BACKUP_CREDENTIALS_B64'):
         from postgres_credentials import credentials as postgres_credentials
         forbidden.extend(postgres_credentials().values())
@@ -308,29 +252,13 @@ def check_secrets(data, private):
 
 def guard_images(remote=None):
     import yaml
-    ollama = yaml.safe_load((CONFIG / 'ollama-values.yaml').read_text())
-    workspace = yaml.safe_load((CONFIG / 'workspace-values.yaml').read_text())
-    ai = yaml.safe_load((CONFIG / 'ai-values.yaml').read_text())
     postgres = yaml.safe_load((CONFIG / 'postgres-values.yaml').read_text())
     operator = yaml.safe_load((CONFIG / 'postgres-operator-values.yaml').read_text())
-    pg_images = [postgres['postgresImage'], 'ghcr.io/cloudnative-pg/cloudnative-pg:' + operator['image']['tag']]
+    images = [postgres['postgresImage'], 'ghcr.io/cloudnative-pg/cloudnative-pg:' + operator['image']['tag']]
     if postgres['backup']['enabled']:
-        pg_images.append(postgres['backupImage'])
-    images = pg_images + list(ai['images'].values()) + [ollama['image'], workspace['image'], workspace['initImage']]
-    images.extend(c['image'] for c in workspace['components'].values() if 'image' in c)
+        images.append(postgres['backupImage'])
     if any(not re.fullmatch(r'[^\s@]+@sha256:[a-f0-9]{64}', image) for image in images):
-        raise AppError('Every workspace image must use a reviewed immutable SHA-256 digest')
-    if not workspace['image'].startswith('ghcr.io/tusharsariyaorg/homelab-odysseus@sha256:'):
-        raise AppError('Workspace image must use the private homelab package')
-    spec = importlib.util.spec_from_file_location('verified_ai_images', ROOT / 'scripts/verify-ai-images.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    if os.environ.get('GITHUB_REPOSITORY'):
-        module.API = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/actions/"
-    try:
-        module.verify(ai['images'], remote=(os.environ.get('GITHUB_ACTIONS') == 'true' if remote is None else remote))
-    except module.ImageError as error:
-        raise AppError(str(error)) from None
+        raise AppError('Every application image must use a reviewed immutable SHA-256 digest')
 
 
 def execute(operation, private):
@@ -380,56 +308,6 @@ def execute(operation, private):
             raise
         check_secrets(run(command + ['state', 'pull']), private)
         print('PASS: exact saved plan applied; application state excludes supplied credentials')
-
-
-def verify_ai_off(kubectl):
-    """Packaging-stage acceptance observes shutdown; it never scales a writer."""
-    legacy = ('ollama', 'odysseus', 'chromadb', 'searxng')
-    deployments = json.loads(run([kubectl, '-n', 'homelab-models', 'get', 'deployment', *legacy, '-o', 'json']))
-    if {item['metadata']['name'] for item in deployments['items']} != set(legacy) or any(
-            item['spec'].get('replicas', 1) != 0 for item in deployments['items']):
-        raise AppError('Legacy AI writers must remain explicitly off')
-    runtime = run([kubectl, '-n', 'homelab-models', 'get', 'deployment', 'ai-runtime', '--ignore-not-found', '-o', 'json'])
-    if runtime.strip():
-        runtime = json.loads(runtime)
-        if (runtime['spec'].get('replicas', 1) != 0 or
-                runtime['metadata'].get('annotations', {}).get('homelab/desired-state') != 'off'):
-            raise AppError('Runtime must remain off until lifecycle activation')
-    deadline = time.monotonic() + 900
-    while time.monotonic() < deadline:
-        pods = json.loads(run([kubectl, '--request-timeout=30s', '-n', 'homelab-models', 'get', 'pods',
-                              '-l', 'app in (ollama,odysseus,chromadb,searxng,ai-runtime)', '-o', 'json']))
-        if all(is_terminated(pod) for pod in pods['items']):
-            return
-        time.sleep(3)
-    raise AppError('AI still has active or unverified Pods after shutdown deadline')
-
-
-def verify_lifecycle(kubectl):
-    """Read the authenticated controller without issuing Start or changing intent."""
-    token = lifecycle_credentials()['operator']
-    host = 'ai-lifecycle.tail2f646b.ts.net'
-    run([kubectl, '-n', 'homelab-platform', 'rollout', 'status', 'deployment/ai-lifecycle', '--timeout=300s'])
-    run([kubectl, '-n', 'homelab-platform', 'wait', 'ingress/ai-lifecycle',
-         '--for=jsonpath={.status.loadBalancer.ingress}', '--timeout=300s'])
-    if tailnet_https(host, '/status', ['-o', '/dev/null', '-w', '%{http_code}']).decode() != '401':
-        raise AppError('Lifecycle API must reject unauthenticated access')
-    # Credentials travel through curl stdin, never command arguments or logs.
-    status = json.loads(tailnet_https(host, '/status', ['--fail', '--config', '-'],
-        ('header = "Authorization: Bearer ' + token + '"\n').encode()))
-    if (status.get('desired') not in ('on', 'off') or status.get('observed') not in
-            ('Off', 'On', 'Starting/Pending', 'Draining', 'Stopping') or type(status.get('revision')) is not int):
-        raise AppError('Lifecycle Status is not verified')
-    if status['observed'] == 'Off':
-        verify_ai_off(kubectl)
-        print('PASS: AI intentionally off; CI did not start it')
-    else:
-        legacy = json.loads(run([kubectl, '-n', 'homelab-models', 'get', 'deployment',
-            'ollama', 'odysseus', 'chromadb', 'searxng', '-o', 'json']))
-        if len(legacy['items']) != 4 or any(item['spec'].get('replicas', 1) != 0 for item in legacy['items']):
-            raise AppError('Legacy AI writers must remain off')
-        print('PASS: lifecycle owns runtime intent; observed ' + status['observed'])
-    return status
 
 
 def endpoints(kubectl):

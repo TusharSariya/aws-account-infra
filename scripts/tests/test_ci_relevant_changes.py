@@ -80,7 +80,6 @@ class FullDiffTests(unittest.TestCase):
         children = {name for name in changes.SCOPES if name.startswith('apps-')}
         for paths in [
             ['.github/workflows/tofu-plan.yml'],
-            ['.github/workflows/homelab-ai-migration.yml'],
             ['.github/workflows/tofu-plan.yml', 'apps/platform/postgres/backup.py'],
         ]:
             with self.subTest(paths=paths):

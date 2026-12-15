@@ -45,14 +45,6 @@ class LocalRecordTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'private'):
                     record.read_record(path)
 
-    def test_local_maintenance_requires_record_and_explicit_confirmation(self):
-        env = {'HOMELAB_LOCAL_RECEIPT': '/private/disposable/receipt.json', 'AI_MAINTENANCE_CONFIRM': 'verify-ai-lifecycle-and-restore'}
-        with patch.dict(os.environ, env, clear=True), patch.object(record, 'read_record') as read, patch.object(lifecycle_session.apps, 'lifecycle_credentials', return_value={'operator': 'fixture'}):
-            lifecycle_session.Maintenance()
-            read.assert_called_once_with(env['HOMELAB_LOCAL_RECEIPT'], applied=True)
-        with patch.dict(os.environ, {}, clear=True), self.assertRaises(lifecycle_session.apps.AppError):
-            lifecycle_session.Maintenance()
-
     def test_backend_overrides_and_parallel_execution_are_rejected(self):
         for env in ({'TF_WORKSPACE': 'other'}, {'TF_CLI_ARGS_plan': '-lock=false'}, {'TF_DATA_DIR': '/other'}):
             with patch.dict(os.environ, env, clear=True), self.assertRaises(ValueError):
