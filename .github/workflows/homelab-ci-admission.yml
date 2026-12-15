@@ -189,7 +189,7 @@ jobs:
           version: 1.102.4
           hostname: gh-ci-admission-${{ github.run_id }}-${{ github.run_attempt }}
       - if: runner.os != 'macOS'
-        run: sudo tailscale set --accept-routes=true
+        run: sudo tailscale set --accept-routes=true --accept-dns=false
       - name: Verify tailnet reachability of the cluster (non-secret)
         if: runner.os != 'macOS'
         run: |
