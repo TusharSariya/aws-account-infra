@@ -162,7 +162,7 @@ jobs:
           tofu_wrapper: false
       - name: Accept the laptop management subnet route
         if: runner.os != 'macOS'
-        run: sudo tailscale set --accept-routes=true
+        run: sudo tailscale set --accept-routes=true --accept-dns=false
       - name: Wake and hold both retained Proxmox hosts
         id: power_hold
         uses: ./.github/actions/host-power-hold
@@ -227,7 +227,7 @@ jobs:
           hostname: gh-talos-plan-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Accept homelab subnet route
         if: runner.os != 'macOS'
-        run: sudo tailscale set --accept-routes=true
+        run: sudo tailscale set --accept-routes=true --accept-dns=false
       - name: Require the operator Mac's existing tailnet session
         if: runner.os == 'macOS'
         run: tailscale status --json | python3 -c 'import json,sys; state = json.load(sys.stdin)["BackendState"]; assert state == "Running", "tailscale BackendState is " + state'

@@ -46,7 +46,7 @@ jobs:
           version: 1.102.4
           hostname: gh-freeze-rbac-${{ github.run_id }}-${{ github.run_attempt }}
       - if: runner.os != 'macOS'
-        run: sudo tailscale set --accept-routes=true
+        run: sudo tailscale set --accept-routes=true --accept-dns=false
       - name: Allocate private cluster access
         id: private
         run: |
@@ -103,7 +103,7 @@ jobs:
           version: 1.102.4
           hostname: gh-retained-power-${{ github.run_id }}-${{ github.run_attempt }}
       - if: runner.os != 'macOS'
-        run: sudo tailscale set --accept-routes=true
+        run: sudo tailscale set --accept-routes=true --accept-dns=false
       - name: Wake and freeze both hosts
         id: hold
         uses: ./.github/actions/host-power-hold

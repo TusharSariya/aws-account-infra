@@ -253,6 +253,35 @@ def test_resume_rejects_pending_command_without_preventing_future_observations(
     assert coordinator.journal.read("primary-command-result.json")["rejected"]
 
 
+def test_resume_clears_stale_operation_started_at_so_recovery_does_not_immediately_reblock(
+    tmp_path,
+):
+    from homelab_capacity.lifecycle import recovery_expired
+
+    coordinator = Coordinator(
+        {},
+        kube=SimpleNamespace(),
+        management=SimpleNamespace(),
+        journal=Journal(tmp_path),
+    )
+    coordinator.journal.write("secondary-platform.json", {"phase": "quiesced"})
+    coordinator.states["secondary"] = State(
+        phase="blocked",
+        deadline=100.0,
+        operation_started_at=1.0,
+    )
+    coordinator.journal.write(
+        "secondary-command.json", {"id": "resume-2", "action": "resume"}
+    )
+    coordinator.command("secondary")
+    state = coordinator.states["secondary"]
+    assert state.phase == "restoring"
+    assert state.deadline is None
+    assert state.operation_started_at is None
+    assert not recovery_expired(state, now=500.0, recovery_seconds=1200)
+    assert state.phase == "restoring"
+
+
 def test_application_stage_failure_retains_protection_until_observed_complete(tmp_path):
     journal = Journal(tmp_path)
     platform = Platform(SimpleNamespace(), SimpleNamespace(), journal)

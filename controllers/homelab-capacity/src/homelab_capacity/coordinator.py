@@ -143,6 +143,7 @@ class Coordinator:
                 )
                 state.pending = None
                 state.deadline = None
+                state.operation_started_at = None
             state.idle_since = None
         elif action == "wake":
             state.wake_requested = True

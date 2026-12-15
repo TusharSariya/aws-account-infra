@@ -50,7 +50,7 @@ jobs:
           version: 1.102.4
           hostname: gh-check-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Accept homelab subnet route
-        run: sudo tailscale set --accept-routes=true
+        run: sudo tailscale set --accept-routes=true --accept-dns=false
       - uses: ./.github/actions/talos-check
         with:
           operation: ${{ matrix.suite }}

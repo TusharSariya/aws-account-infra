@@ -32,7 +32,7 @@ jobs:
           version: 1.102.4
           hostname: gh-etcd-backup-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Accept homelab route
-        run: sudo tailscale set --accept-routes=true
+        run: sudo tailscale set --accept-routes=true --accept-dns=false
       - name: Capture, encrypt, upload and verify
         env:
           TALOS_SECRETS_B64: ${{ secrets.TALOS_SECRETS_B64 }}
