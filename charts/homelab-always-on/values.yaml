@@ -1,5 +1,13 @@
 dns:
   enabled: true
+subnetRouter:
+  enabled: false
+  name: homelab-control-plane-router
+  hostname: homelab-cp-router
+  proxyClass: primary-applications
+  tags:
+    - tag:k8s
+  routes: []
 gatewayCode: ''
 gateways: []
 coordinator:

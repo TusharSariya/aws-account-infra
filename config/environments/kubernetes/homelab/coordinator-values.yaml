@@ -1,3 +1,14 @@
+subnetRouter:
+  enabled: true
+  hostname: homelab-cp-router
+  proxyClass: primary-applications
+  tags:
+    - tag:k8s
+  routes:
+    - 10.0.0.231/32
+    - 10.0.0.224/32
+    - 10.0.0.221/32
+    - 10.0.0.222/32
 coordinator:
   enabled: true
   image: ghcr.io/tusharsariya/homelab-coordinator@sha256:3cc4b12bebd885714e745da895e9658eff5064fc4b82922b5f918725ebb5e85d

@@ -3,7 +3,7 @@ locals {
 }
 
 resource "helm_release" "always_on" {
-  depends_on = [helm_release.queue]
+  depends_on = [helm_release.queue, helm_release.tailscale_operator]
   name       = "homelab-always-on"
   namespace  = "homelab-platform"
   chart      = "${path.module}/../../../charts/homelab-always-on"
