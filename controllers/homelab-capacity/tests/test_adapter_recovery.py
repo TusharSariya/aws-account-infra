@@ -150,12 +150,42 @@ def test_ipmi_timeout_is_retryable_but_invalid_credential_is_not(monkeypatch):
         subprocess,
         "run",
         lambda *a, **kw: SimpleNamespace(
+            returncode=1, stdout='{"error":"IpmiTransientError"}'
+        ),
+    )
+    with pytest.raises(RetryObservation):
+        transport.request_on()
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(
             returncode=1, stdout='{"error":"PermissionError"}'
         ),
     )
     with pytest.raises(PowerError) as caught:
         transport.request_on()
     assert not isinstance(caught.value, RetryObservation)
+
+
+@pytest.mark.parametrize(
+    ("text", "code", "expected"),
+    [
+        ("timeout", 0, "IpmiTransientError"),
+        ("Session no longer connected", 0, "IpmiTransientError"),
+        ("Unable to reach BMC", 0, "IpmiTransientError"),
+        ("Node busy", 0xC0, "IpmiTransientError"),
+        ("Command timeout", 0xC3, "IpmiTransientError"),
+        ("Invalid username", 0, "IpmiException"),
+        ("Incorrect password", 0, "IpmiException"),
+    ],
+)
+def test_ipmi_worker_classifies_transient_vs_fatal_ipmi_exceptions(
+    text, code, expected
+):
+    from homelab_capacity.ipmi_worker import error_category
+    from pyghmi.exceptions import IpmiException
+
+    assert error_category(IpmiException(text, code=code)) == expected
 
 
 @pytest.mark.parametrize(
