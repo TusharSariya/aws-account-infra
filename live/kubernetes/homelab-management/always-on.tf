@@ -16,7 +16,7 @@ resource "helm_release" "always_on" {
       gatewayCode = file("${path.module}/../../../controllers/homelab-capacity/src/homelab_capacity/gateway.py")
       gateways    = jsondecode(file("${path.module}/../../../platform/automatic-power/gateways.json"))
       coordinator = {
-        idleSeconds = 300
+        idleSeconds = 1800
         capacity = {
           pool    = local.pool
           catalog = local.runner_catalog_json

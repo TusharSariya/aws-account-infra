@@ -33,6 +33,11 @@ def validate(config):
             or mode(entry) not in {"disabled", "commissioning", "automatic"}
         ):
             raise ValueError("Invalid mains host or enable flag")
+        off_delay = entry.get("off_delay_seconds", 60)
+        if type(off_delay) is not int or not 60 <= off_delay <= 86400:
+            raise ValueError(
+                "off_delay_seconds must be an integer from 60 to 86400"
+            )
         outlets = entry.get("outlets", [])
         for outlet in outlets:
             key = (outlet["device_id"], outlet["component_id"])
@@ -271,7 +276,8 @@ class Mains:
         ):
             self.off_since = now
         self.last_off_sample = now
-        return now - self.off_since >= 60
+        delay = 60 if self.commissioning() else self.entry.get("off_delay_seconds", 60)
+        return now - self.off_since >= delay
 
     def advance(self, target):
         with self.interlock.guard():

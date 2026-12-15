@@ -8,7 +8,7 @@ coordinator:
   image: ''
   imagePullSecrets: []
   secretName: retained-host-coordinator-secrets
-  idleSeconds: 300
+  idleSeconds: 1800
   immUsername: capacity
   immAddresses:
     primary: 10.0.0.98
