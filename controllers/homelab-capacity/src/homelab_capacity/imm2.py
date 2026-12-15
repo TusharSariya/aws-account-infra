@@ -32,6 +32,7 @@ def worker_failure(output, operation):
         "ConnectionRefusedError",
         "BrokenPipeError",
         "EOFError",
+        "IpmiTransientError",
     }:
         return PowerUnavailable(f"{operation}: transport unavailable ({category})")
     # Never echo the arbitrary worker output, even when malformed.
