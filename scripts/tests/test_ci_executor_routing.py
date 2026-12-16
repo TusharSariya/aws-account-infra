@@ -31,6 +31,9 @@ CIRCULAR = {
     ('homelab-etcd-backup', '*'),
     # Weekly vulnerability cron must not depend on homelab/ARC nodes being awake.
     ('security-scan', '*'),
+    # Weekly/PR CodeQL SAST and OpenSSF Scorecard stay hosted (large CodeQL bundle + cron independence).
+    ('codeql', '*'),
+    ('scorecard', '*'),
     # Builds the control-plane power coordinator that wakes the hosts running ARC.
     ('homelab-coordinator-image', 'build'),
 }
@@ -40,6 +43,9 @@ HOSTED_ONLY = {
     ('homelab-etcd-backup', '*'),
     # Weekly vulnerability cron stays hosted so it runs even when homelab nodes are asleep.
     ('security-scan', '*'),
+    # CodeQL SAST and OpenSSF Scorecard stay hosted for cron reliability and tool bundle size.
+    ('codeql', '*'),
+    ('scorecard', '*'),
     # Builds a linux/amd64 image with Docker, which the operator runner lacks.
     ('ci-runner-image', 'build'),
     ('homelab-coordinator-image', 'build'),

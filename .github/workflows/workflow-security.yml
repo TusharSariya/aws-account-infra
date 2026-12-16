@@ -1,0 +1,59 @@
+name: workflow-security
+
+# Static security audit of GitHub Actions workflows and composite actions using
+# zizmor. Report-only initially; findings upload as SARIF to GitHub Security.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/**"
+      - ".github/actions/**"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/**"
+      - ".github/actions/**"
+  workflow_dispatch:
+
+concurrency:
+  group: workflow-security-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+env:
+  ZIZMOR_VERSION: 1.33.1
+
+jobs:
+  zizmor:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+          cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
+      - name: Run zizmor workflow security audit
+        run: |
+          set +e
+          uvx "zizmor==${ZIZMOR_VERSION}" --offline --format sarif .github/workflows .github/actions > zizmor.sarif
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ] && [ ! -s zizmor.sarif ]; then
+            echo "zizmor failed without producing SARIF output (exit $rc)" >&2
+            exit "$rc"
+          fi
+      - name: Upload zizmor SARIF
+        if: ${{ !cancelled() && hashFiles('zizmor.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: zizmor.sarif
+          category: zizmor
