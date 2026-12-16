@@ -399,6 +399,19 @@
         "config/environments/aws/staging/squash-calendar.tfvars",
         "scripts/squash-package.py"
       ]
+    },
+    {
+      "id": "github-aws-account-infra",
+      "cloud": "github",
+      "environment": "org",
+      "path": "live/github/aws-account-infra",
+      "var_file": "config/environments/github/aws-account-infra.tfvars",
+      "dependencies": [],
+      "ci": true,
+      "watch": [
+        "live/github/aws-account-infra/",
+        "config/environments/github/aws-account-infra.tfvars"
+      ]
     }
   ]
 }

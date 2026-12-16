@@ -93,7 +93,7 @@ class Contracts(unittest.TestCase):
                             for rule in policy['spec']['egress']))
 
     def test_in_cluster_coordinator_pod_placement_isolation_and_digest_pin(self):
-        bad_values = {'coordinator': {'enabled': True, 'image': 'ghcr.io/tusharsariyaorg/homelab-coordinator:latest'}}
+        bad_values = {'coordinator': {'enabled': True, 'image': 'ghcr.io/tusharsariya/homelab-coordinator:latest'}}
         with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
             yaml.safe_dump(bad_values, f)
         with self.assertRaises(subprocess.CalledProcessError):
@@ -102,7 +102,7 @@ class Contracts(unittest.TestCase):
         good_values = {
             'coordinator': {
                 'enabled': True,
-                'image': 'ghcr.io/tusharsariyaorg/homelab-coordinator@sha256:' + 'a' * 64,
+                'image': 'ghcr.io/tusharsariya/homelab-coordinator@sha256:' + 'a' * 64,
                 'modes': {'primary': 'automatic', 'secondary': 'automatic'},
                 'mains': {
                     'primary': {'enabled': True, 'mode': 'automatic', 'provider': 'tinytuya', 'address': '10.0.0.71',

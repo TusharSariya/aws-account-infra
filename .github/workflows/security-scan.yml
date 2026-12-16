@@ -1,0 +1,134 @@
+name: security-scan
+
+# Weekly scheduled vulnerability & IaC scan across the repository and pinned public
+# cluster images. Runs on ubuntu-latest so the cron does not depend on homelab/ARC
+# nodes being awake; findings are uploaded as SARIF to GitHub Security -> Code scanning.
+on:
+  schedule:
+    # Mondays at 08:00 UTC
+    - cron: '0 8 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: security-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  repo-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trivy IaC misconfiguration scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          format: sarif
+          output: trivy-config-scheduled.sarif
+          severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
+          exit-code: "0"
+          trivyignores: .trivyignore.yaml
+          skip-dirs: "**/.terraform"
+          cache: false
+      - name: Upload IaC misconfiguration SARIF
+        if: ${{ !cancelled() && hashFiles('trivy-config-scheduled.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-config-scheduled.sarif
+          category: trivy-config-scheduled
+      - name: Trivy filesystem vulnerability (SCA) scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy-fs-scheduled.sarif
+          severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
+          ignore-unfixed: true
+          exit-code: "0"
+          trivyignores: .trivyignore.yaml
+          skip-dirs: "**/.terraform,generated"
+          cache: false
+      - name: Upload filesystem vulnerability SARIF
+        if: ${{ !cancelled() && hashFiles('trivy-fs-scheduled.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-fs-scheduled.sarif
+          category: trivy-fs-scheduled
+
+  discover-cluster-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      images: ${{ steps.discover.outputs.images }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: discover
+        name: Discover digest-pinned public cluster images
+        run: |
+          python3 - <<'PYTHON'
+          import json, os, re
+          from pathlib import Path
+
+          full_ref = re.compile(r'(?:^|[\s"\'])([a-z0-9]+(?:[._/-][a-z0-9]+)*(?::[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64})')
+          images = set()
+          for root in (Path('charts'), Path('config/environments/kubernetes')):
+              if not root.exists():
+                  continue
+              for path in root.rglob('*.yaml'):
+                  text = path.read_text()
+                  for match in full_ref.finditer(text):
+                      ref = match.group(1)
+                      # Require an image name (either contains '/' or ':' before '@sha256:')
+                      name_part = ref.split('@sha256:', 1)[0]
+                      if '/' not in name_part and ':' not in name_part:
+                          continue
+                      # Skip private first-party GHCR images (scanned in their own build workflows)
+                      if name_part.startswith('ghcr.io/tusharsariya'):
+                          continue
+                      images.add(ref)
+
+          entries = []
+          for ref in sorted(images):
+              slug = re.sub(r'[^a-zA-Z0-9._-]+', '-', ref.split('@sha256:', 1)[0]).strip('-')
+              entries.append({'ref': ref, 'slug': slug})
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as handle:
+              handle.write(f"images={json.dumps(entries)}\n")
+          PYTHON
+
+  scan-cluster-images:
+    needs: discover-cluster-images
+    if: needs.discover-cluster-images.outputs.images != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.discover-cluster-images.outputs.images) }}
+    steps:
+      - name: Trivy image scan (${{ matrix.image.slug }})
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ matrix.image.ref }}
+          format: sarif
+          output: trivy-image.sarif
+          severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
+          ignore-unfixed: true
+          exit-code: "0"
+          cache: false
+      - name: Upload image SARIF
+        if: ${{ !cancelled() && hashFiles('trivy-image.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image-cluster-${{ matrix.image.slug }}

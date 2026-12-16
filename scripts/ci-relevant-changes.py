@@ -17,6 +17,13 @@ SCOPES = {
         "**/*.yaml",
         "**/*.yml",
         "**/Dockerfile*",
+        "**/uv.lock",
+        "**/pyproject.toml",
+        "**/requirements*.txt",
+        "**/requirements*.in",
+        "**/go.mod",
+        "**/go.sum",
+        "**/package-lock.json",
         ".trivyignore",
         ".trivyignore.yaml",
     ],
@@ -207,6 +214,7 @@ def selection(paths):
     )
     for unit in selected:
         if unit["cloud"] != "aws" and (unit["cloud"], unit["id"]) not in {
+            ("github", "github-aws-account-infra"),
             ("proxmox", "proxmox-homelab"),
             ("talos", "talos-homelab"),
             ("kubernetes", "kubernetes-homelab"),

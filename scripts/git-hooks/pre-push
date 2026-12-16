@@ -15,7 +15,7 @@ cd "$REPO_ROOT" || exit 1
 
 TRIVY_IMAGE="${TRIVY_IMAGE:-aquasec/trivy:0.58.1}"
 CHECKOV_IMAGE="${CHECKOV_IMAGE:-bridgecrew/checkov:latest}"
-GITLEAKS_IMAGE="${GITLEAKS_IMAGE:-zricethezav/gitleaks:latest}"
+GITLEAKS_IMAGE="${GITLEAKS_IMAGE:-zricethezav/gitleaks:v8.21.2}"
 TFLINT_IMAGE="${TFLINT_IMAGE:-ghcr.io/terraform-linters/tflint:v0.54.0}"
 
 fail() {
@@ -49,7 +49,7 @@ echo "▶ gitleaks (secret scan)"
 # Mount it at its original path so the scanner actually reads commit history.
 GIT_COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir)"
 docker run --rm -v "$REPO_ROOT:/repo" -v "$GIT_COMMON_DIR:$GIT_COMMON_DIR:ro" "$GITLEAKS_IMAGE" \
-  detect --source /repo --redact --no-banner --exit-code 1 \
+  detect --source /repo --log-opts="HEAD" --redact --no-banner --exit-code 1 \
   || fail "gitleaks found secrets."
 
 echo "▶ tflint (recursive)"

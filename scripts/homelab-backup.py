@@ -134,7 +134,7 @@ def capture(output, state_dir=STATE, talosconfig=None):
     metadata = {
         'created_at': datetime.now(timezone.utc).isoformat(),
         'cluster': inventory['name'], 'node': inventory['talos_endpoint'], 'api': inventory['endpoint'],
-        'repository': 'https://github.com/TusharSariyaOrg/aws-account-infra',
+        'repository': 'https://github.com/TusharSariya/aws-account-infra',
         'git_commit': run(['git', '-C', ROOT, 'rev-parse', 'HEAD']).decode().strip(),
         'talos_version': VERSION, 'kubernetes_version': inventory['kubernetes_version'],
         'etcdutl_version': ETCD_VERSION, 'snapshot_status': status,

@@ -31,6 +31,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      security-events: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,14 +56,20 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve GHCR owner
+        id: owner
+        run: |
+          owner_lc="$(printf '%s' '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          echo "name=${owner_lc}" >> "$GITHUB_OUTPUT"
       - name: Build and verify prerequisites
         env:
           SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          IMAGE_OWNER: ${{ steps.owner.outputs.name }}
         run: |
           set -euo pipefail
-          image="ghcr.io/tusharsariyaorg/homelab-ci-runner:$SOURCE_REVISION"
+          image="ghcr.io/${IMAGE_OWNER}/homelab-ci-runner:$SOURCE_REVISION"
           bash scripts/ci-runner-image.sh --load --tag "$image" \
-            --label org.opencontainers.image.source=https://github.com/TusharSariyaOrg/aws-account-infra \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
             --label "org.opencontainers.image.revision=$SOURCE_REVISION"
           docker run --rm "$image" bash -ec '
             test "$(id -un)" = runner
@@ -78,12 +85,32 @@ jobs:
           docker run --rm "$image" cat /opt/ci-packages.tsv > "$RUNNER_TEMP/ci-packages.tsv"
           docker push "$image"
           docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' > "$RUNNER_TEMP/runner-manifest.json"
+      - name: Trivy image vulnerability scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ghcr.io/${{ steps.owner.outputs.name }}/homelab-ci-runner:${{ github.event.pull_request.head.sha || github.sha }}
+          format: sarif
+          output: trivy-image.sarif
+          severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
+          ignore-unfixed: true
+          exit-code: "0"
+          cache: false
+      - name: Upload image SARIF
+        if: ${{ !cancelled() && hashFiles('trivy-image.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image-ci-runner
       - name: Verify private publication
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_OWNER: ${{ steps.owner.outputs.name }}
+          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          test "$(gh api /orgs/TusharSariyaOrg/packages/container/homelab-ci-runner --jq .visibility)" = private
+          code="$(curl -s -o /dev/null -w '%{http_code}' "https://ghcr.io/v2/${IMAGE_OWNER}/homelab-ci-runner/manifests/${SOURCE_REVISION}")"
+          test "$code" = 401
       - uses: actions/upload-artifact@v4
         with:
           name: ci-runner-image-receipt

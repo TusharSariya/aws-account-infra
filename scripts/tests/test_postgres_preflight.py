@@ -14,7 +14,7 @@ class DeploymentPreflightTests(unittest.TestCase):
         return {'metadata': {'name': name, 'namespace': 'arc-runners', 'labels': {
             'kueue.x-k8s.io/queue-name': 'ci',
             'app.kubernetes.io/component': 'runner',
-            'actions.github.com/organization': 'TusharSariyaOrg',
+            'actions.github.com/organization': 'TusharSariya',
             'actions.github.com/repository': 'aws-account-infra'}}, 'status': {'phase': 'Running'}}
 
     def run_preflight(self, pods, strategy='BestEffortFIFO', quotas=None, extra_quotas=None):
@@ -52,7 +52,7 @@ class DeploymentPreflightTests(unittest.TestCase):
             self.run_preflight([self.pod('other-runner')], strategy='StrictFIFO', quotas=quotas)
 
     def test_only_this_repositorys_own_runner_is_exempt(self):
-        with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'TusharSariyaOrg/aws-account-infra', 'RUNNER_NAME': 'deploy-runner'}, clear=True), patch('socket.gethostname', return_value='deploy-runner'):
+        with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'TusharSariya/aws-account-infra', 'RUNNER_NAME': 'deploy-runner'}, clear=True), patch('socket.gethostname', return_value='deploy-runner'):
             self.run_preflight([self.pod('deploy-runner')])
             with self.assertRaisesRegex(ValueError, 'Wait for active'):
                 self.run_preflight([self.pod('deploy-runner'), self.pod('other-runner')])
@@ -62,12 +62,12 @@ class DeploymentPreflightTests(unittest.TestCase):
                 self.run_preflight([spoofed])
 
     def test_local_and_mismatched_runner_identity_cannot_exempt_work(self):
-        for environment in ({}, {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'TusharSariyaOrg/aws-account-infra', 'RUNNER_NAME': 'different-runner'}):
+        for environment in ({}, {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'TusharSariya/aws-account-infra', 'RUNNER_NAME': 'different-runner'}):
             with patch.dict(os.environ, environment, clear=True), patch('socket.gethostname', return_value='deploy-runner'), self.assertRaisesRegex(ValueError, 'Wait for active'):
                 self.run_preflight([self.pod('deploy-runner')])
 
     def test_ai_is_never_exempt(self):
         pod = self.pod('deploy-runner')
         pod['metadata']['labels']['app'] = 'ai-runtime'
-        with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'TusharSariyaOrg/aws-account-infra', 'RUNNER_NAME': 'deploy-runner'}, clear=True), patch('socket.gethostname', return_value='deploy-runner'), self.assertRaisesRegex(ValueError, 'Wait for active'):
+        with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'TusharSariya/aws-account-infra', 'RUNNER_NAME': 'deploy-runner'}, clear=True), patch('socket.gethostname', return_value='deploy-runner'), self.assertRaisesRegex(ValueError, 'Wait for active'):
             self.run_preflight([pod])

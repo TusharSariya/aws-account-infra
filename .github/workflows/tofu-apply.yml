@@ -154,6 +154,7 @@ jobs:
           UNITS_JSON: ${{ needs.detect.outputs.units }}
           PROXMOX_VE_ENDPOINT: https://pve.tail2f646b.ts.net/
           PROXMOX_VE_API_TOKEN: ${{ secrets.PROXMOX_APPLY_API_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.REPO_ADMIN_TOKEN }}
         run: |
           python3 - <<'PY' > "$RUNNER_TEMP/deploy-units.tsv"
           import json
@@ -167,7 +168,7 @@ jobs:
           if tail != expected or (tail and non_aws[-len(tail):] != tail):
               raise SystemExit('Unsupported foundation/application dependency order')
           for unit in units:
-              if unit["cloud"] not in {"aws", "proxmox", "talos", "kubernetes"}:
+              if unit["cloud"] not in {"aws", "github", "proxmox", "talos", "kubernetes"}:
                   raise SystemExit(f"CI apply is not configured for cloud {unit['cloud']!r}")
               print(f"{unit['id']}\t{unit['path']}\t{unit['var_file']}\t{unit['cloud']}")
           PY
@@ -185,6 +186,13 @@ jobs:
             tofu -chdir="$path" init -input=false
             case "$cloud" in
               aws) extra=(-var "aws_profile=") ;;
+              github)
+                if [[ -z "${GITHUB_TOKEN:-}" ]]; then
+                  echo '::error::Set the prod environment secret REPO_ADMIN_TOKEN (fine-grained PAT with Administration: Read and write on aws-account-infra) and rerun.' >&2
+                  exit 1
+                fi
+                extra=()
+                ;;
               proxmox) extra=(-var "vm_creation_approved=true") ;;
               *) echo "Unsupported deployment cloud: $cloud" >&2; exit 1 ;;
             esac

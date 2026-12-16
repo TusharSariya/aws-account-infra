@@ -1,5 +1,6 @@
 # Existing account-level GitHub OIDC provider; no long-lived AWS credentials.
 resource "aws_iam_role" "daily_backup" {
+  # checkov:skip=CKV_AWS_393:Subject pins exact immutable GitHub owner/repo numeric IDs and prod environment; Checkov does not parse @<id> suffixes.
   name                 = "homelab-etcd-backup"
   max_session_duration = 3600
   assume_role_policy = jsonencode({

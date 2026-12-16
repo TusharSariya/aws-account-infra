@@ -19,6 +19,18 @@ class RelevantChangesTests(unittest.TestCase):
             for path in ["main.tf", "live/aws/example/main.tf"]:
                 self.assertTrue(changes.relevant(scope, [path]))
 
+    def test_dependency_lockfiles_select_trivy(self):
+        for path in [
+            "apps/lambda/python/3.14/court-booker/uv.lock",
+            "apps/lambda/python/3.14/court-booker/pyproject.toml",
+            "apps/containers/postgres-backup/requirements.txt",
+            "apps/containers/postgres-backup/requirements.in",
+            "prototypes/disposable-worker-autoscaler/go.mod",
+            "scripts/tests/kueue_cel/go.sum",
+        ]:
+            self.assertTrue(changes.relevant("trivy", [path]), path)
+            self.assertIn("trivy", changes.selection([path])["checks"], path)
+
     def test_shell_inputs_select_shell_checks(self):
         for path in [
             "scripts/example.sh",
