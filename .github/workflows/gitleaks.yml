@@ -1,8 +1,7 @@
 name: gitleaks
 
 # Secret scanning across the full git history. Runs the MIT-licensed gitleaks CLI
-# directly (NOT gitleaks-action, which requires a paid GITLEAKS_LICENSE for org-owned
-# repos — this repo lives under the TusharSariyaOrg org). No AWS creds. Always runs on
+# directly (avoiding gitleaks-action licensing dependencies). No AWS creds. Always runs on
 # every PR, so the single `gitleaks` job is a stable required-check context.
 on:
   pull_request:

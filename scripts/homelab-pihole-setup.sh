@@ -202,7 +202,7 @@ command -v gh >/dev/null || { echo 'Install GitHub CLI first' >&2; exit 1; }
 # Adapt the unchanged library helper to the protected environment, never repo secrets.
 gh() {
   if [[ "${1:-}" == secret && "${2:-}" == set ]]; then
-    command gh "$@" --repo TusharSariyaOrg/aws-account-infra --env prod
+    command gh "$@" --repo TusharSariya/aws-account-infra --env prod
   else
     command gh "$@"
   fi

@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 
-REPOSITORY = 'TusharSariyaOrg/aws-account-infra'
+REPOSITORY = 'TusharSariya/aws-account-infra'
 
 
 def main():

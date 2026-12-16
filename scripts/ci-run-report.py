@@ -73,7 +73,7 @@ def main():
     args = parser.parse_args()
     if args.attempt is not None and args.attempt < 1:
         parser.error("--attempt must be positive")
-    base = "repos/TusharSariyaOrg/aws-account-infra/actions/runs/" + str(args.run_id)
+    base = "repos/TusharSariya/aws-account-infra/actions/runs/" + str(args.run_id)
     metadata = base + "/attempts/" + str(args.attempt) if args.attempt else base
     run = json.loads(subprocess.check_output(["gh", "api", metadata]))
     jobs_url = base + "/attempts/" + str(run.get("run_attempt", 1)) + "/jobs?per_page=100"
