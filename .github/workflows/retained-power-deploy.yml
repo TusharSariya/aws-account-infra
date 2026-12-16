@@ -27,13 +27,13 @@ jobs:
     environment: prod
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
-      - uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
         if: runner.os != 'macOS'
         with:
           use-cache: false
@@ -69,8 +69,8 @@ jobs:
     runs-on: ${{ vars.CI_EXECUTOR == 'talos' && fromJSON('["homelab-talos-checks"]') || fromJSON('["ubuntu-latest"]') }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
       - run: uv run --with pytest --project controllers/homelab-capacity python -m pytest controllers/homelab-capacity/tests -q
@@ -82,14 +82,14 @@ jobs:
     environment: prod
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Check deployment confirmation
         env:
           CONFIRM: ${{ inputs.confirm }}
         run: test "$CONFIRM" = retained-power
-      - uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
         if: runner.os != 'macOS'
         with:
           use-cache: false

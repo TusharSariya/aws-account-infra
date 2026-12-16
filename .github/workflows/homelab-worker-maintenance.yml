@@ -31,11 +31,11 @@ jobs:
         env:
           CONFIRM: ${{ inputs.confirm }}
         run: test "$CONFIRM" = talos-worker-01
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
-      - uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         if: runner.os != 'macOS'
         with:
           use-cache: false

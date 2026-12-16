@@ -23,14 +23,14 @@ jobs:
     env:
       TFLINT_CONFIG_FILE: ${{ github.workspace }}/.tflint.hcl
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/talos-runner-setup
       - uses: ./.github/actions/nexus-dependency-cache
         with:
           kind: tflint
           toolchain: tflint-0.54.0
           dependencies: ${{ hashFiles('.tflint.hcl') }}
-      - uses: terraform-linters/setup-tflint@v4
+      - uses: terraform-linters/setup-tflint@v6
         with:
           tflint_version: v0.54.0
 

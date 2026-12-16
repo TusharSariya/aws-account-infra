@@ -23,7 +23,7 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Trivy IaC misconfiguration scan
@@ -93,7 +93,7 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Render Helm charts with environment values
@@ -149,10 +149,10 @@ jobs:
           - name: kueue-cel
             dir: scripts/tests/kueue_cel
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: ${{ matrix.module.dir }}/go.mod
       - name: Install govulncheck
@@ -183,7 +183,7 @@ jobs:
     outputs:
       images: ${{ steps.discover.outputs.images }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - id: discover
@@ -206,7 +206,7 @@ jobs:
     steps:
       - name: Log in to GHCR
         if: startsWith(matrix.image.ref, 'ghcr.io/')
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
