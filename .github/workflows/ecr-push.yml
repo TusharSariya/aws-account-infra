@@ -112,14 +112,26 @@ jobs:
             --push \
             "apps/ecr/${NAME}"
           echo "Pushed ${URI}:${TAG} and ${URI}:${SHORT}"
+      - name: Export OCI archive for Trivy scan
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          source scripts/build-cache-flags.sh
+          docker buildx build ${build_cache_args[@]+"${build_cache_args[@]}"} \
+            --platform linux/arm64 \
+            --provenance=false \
+            --sbom=false \
+            --output "type=oci,dest=${RUNNER_TEMP}/image.tar" \
+            "apps/ecr/${NAME}"
       - name: Trivy image vulnerability scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
-          image-ref: ${{ env.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/${{ matrix.name }}:${{ github.sha }}
+          input: ${{ runner.temp }}/image.tar
           format: sarif
           output: trivy-image.sarif
           severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
           ignore-unfixed: true
           exit-code: "0"
           cache: false

@@ -31,6 +31,7 @@ jobs:
           format: sarif
           output: trivy-config-scheduled.sarif
           severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
           exit-code: "0"
           trivyignores: .trivyignore.yaml
           skip-dirs: "**/.terraform"
@@ -49,6 +50,7 @@ jobs:
           format: sarif
           output: trivy-fs-scheduled.sarif
           severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
           ignore-unfixed: true
           exit-code: "0"
           trivyignores: .trivyignore.yaml
@@ -120,6 +122,7 @@ jobs:
           format: sarif
           output: trivy-image.sarif
           severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
           ignore-unfixed: true
           exit-code: "0"
           cache: false
