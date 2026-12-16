@@ -1,0 +1,158 @@
+version: 2
+updates:
+  # GitHub Actions across all workflows and composite actions
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/St_Johns"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "github-actions"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  # Python services managed by uv (pyproject.toml + uv.lock)
+  - package-ecosystem: "uv"
+    directories:
+      - "/apps/lambda/python/3.14/court-booker"
+      - "/apps/lambda/python/3.14/iracing-calendar"
+      - "/apps/lambda/python/3.14/squash-calendar"
+      - "/apps/lambda/python/3.14/swim-calendar"
+      - "/apps/lambda/python/3.14/zwift-calendar"
+      - "/controllers/homelab-capacity"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/St_Johns"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "python"
+    groups:
+      python-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Python services managed by pip (requirements.txt / pyproject.toml without uv.lock)
+  - package-ecosystem: "pip"
+    directories:
+      - "/apps/containers/homelab-coordinator"
+      - "/apps/containers/postgres-backup"
+      - "/apps/ecr/court-booker"
+      - "/validation/kubernetes"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/St_Johns"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "python"
+    groups:
+      pip-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Container base images across all active Dockerfiles
+  - package-ecosystem: "docker"
+    directories:
+      - "/apps/containers/ci-runner"
+      - "/apps/containers/homelab-coordinator"
+      - "/apps/containers/postgres-backup"
+      - "/apps/ecr/court-booker"
+      - "/apps/platform/ci_runner/arm-package"
+      - "/pilot/application"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/St_Johns"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "docker"
+    groups:
+      docker-base-images:
+        patterns:
+          - "*"
+
+  # LocalStack sandbox compose image
+  - package-ecosystem: "docker-compose"
+    directory: "/mocks/localstack"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/St_Johns"
+    open-pull-requests-limit: 2
+    labels:
+      - "dependencies"
+      - "docker"
+
+  # Go modules
+  - package-ecosystem: "gomod"
+    directories:
+      - "/prototypes/disposable-worker-autoscaler"
+      - "/scripts/tests/kueue_cel"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/St_Johns"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+      - "go"
+    groups:
+      go-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Active OpenTofu / Terraform roots (excluding retired and one-off migration roots)
+  - package-ecosystem: "terraform"
+    directories:
+      - "/live/aws/staging/account"
+      - "/live/aws/staging/bootstrap"
+      - "/live/aws/staging/workloads/court-booker"
+      - "/live/aws/staging/workloads/homelab-recovery"
+      - "/live/aws/staging/workloads/lambda/python/court-booker"
+      - "/live/aws/staging/workloads/lambda/python/iracing-calendar"
+      - "/live/aws/staging/workloads/lambda/python/paul-reynolds-swim-calendar"
+      - "/live/aws/staging/workloads/lambda/python/squash-calendar"
+      - "/live/aws/staging/workloads/lambda/python/swim-calendar"
+      - "/live/aws/staging/workloads/lambda/python/ymca-yoga-calendar"
+      - "/live/aws/staging/workloads/lambda/python/zwift-calendar"
+      - "/live/aws/staging/workloads/rag"
+      - "/live/aws/staging/workloads/technology-digest"
+      - "/live/github/aws-account-infra"
+      - "/live/kubernetes/homelab"
+      - "/live/kubernetes/homelab-ci"
+      - "/live/kubernetes/homelab-management"
+      - "/live/proxmox/homelab"
+      - "/live/proxmox/homelab-secondary"
+      - "/live/talos/homelab"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/St_Johns"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "opentofu"
+    groups:
+      opentofu-providers-and-modules:
+        update-types:
+          - "minor"
+          - "patch"

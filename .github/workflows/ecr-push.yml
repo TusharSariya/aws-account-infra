@@ -23,6 +23,7 @@ permissions:
   id-token: write
   contents: read
   pull-requests: write
+  security-events: write
 
 env:
   AWS_REGION: us-east-1
@@ -111,6 +112,23 @@ jobs:
             --push \
             "apps/ecr/${NAME}"
           echo "Pushed ${URI}:${TAG} and ${URI}:${SHORT}"
+      - name: Trivy image vulnerability scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/${{ matrix.name }}:${{ github.sha }}
+          format: sarif
+          output: trivy-image.sarif
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+          cache: false
+      - name: Upload image SARIF
+        if: ${{ !cancelled() && hashFiles('trivy-image.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image-ecr-${{ matrix.name }}
       - name: Comment tag on PR
         if: github.event_name == 'pull_request'
         uses: actions/github-script@v7

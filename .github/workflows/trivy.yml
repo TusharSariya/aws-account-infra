@@ -1,13 +1,15 @@
 name: trivy
 
-# Static IaC misconfig scan (public buckets, unencrypted resources, broad IAM, …).
-# Pure file scan — no AWS creds, no OIDC. Reports on every PR; expensive steps run only for affected inputs, so the single
-# `trivy` job is itself a stable required-check context (no detect/gate scaffolding
-# needed like the tofu workflows). Suppressions live in /.trivyignore.yaml.
+# Static IaC misconfig scan (enforcing) + filesystem dependency SCA scan (SARIF report).
+# Pure file scan — no AWS creds, no OIDC. Reports on every PR; expensive steps run only
+# for affected inputs, so the single `trivy` job is itself a stable required-check context
+# (no detect/gate scaffolding needed like the tofu workflows). Suppressions live in
+# /.trivyignore.yaml.
 on:
   workflow_call:
 permissions:
   contents: read
+  security-events: write
 
 jobs:
   trivy:
@@ -16,13 +18,43 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/talos-runner-setup
-      - uses: aquasecurity/trivy-action@v0.36.0
+      - name: Trivy IaC misconfiguration scan
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
           scan-ref: .
+          format: sarif
+          output: trivy-config.sarif
           # Block only on the high-signal findings; lower this later if desired.
           severity: HIGH,CRITICAL
           exit-code: "1"
           trivyignores: .trivyignore.yaml
           skip-dirs: "**/.terraform"
           cache: false
+      - name: Upload IaC misconfiguration SARIF
+        if: ${{ !cancelled() && hashFiles('trivy-config.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-config.sarif
+          category: trivy-config
+      - name: Trivy filesystem vulnerability (SCA) scan
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy-fs.sarif
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          # Report-only initially so baseline CVEs surface in GitHub Security without blocking PRs.
+          exit-code: "0"
+          trivyignores: .trivyignore.yaml
+          skip-dirs: "**/.terraform,generated"
+          cache: false
+      - name: Upload filesystem vulnerability SARIF
+        if: ${{ !cancelled() && hashFiles('trivy-fs.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy-fs

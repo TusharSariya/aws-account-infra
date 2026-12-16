@@ -21,6 +21,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      security-events: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,3 +86,20 @@ jobs:
           code="$(curl -s -o /dev/null -w '%{http_code}' "https://ghcr.io/v2/${IMAGE_OWNER}/homelab-coordinator/manifests/${DIGEST}")"
           test "$code" = 401
           echo "Pin ghcr.io/${IMAGE_OWNER}/homelab-coordinator@$DIGEST in coordinator.image after verification." >> "$GITHUB_STEP_SUMMARY"
+      - name: Trivy image vulnerability scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ghcr.io/${{ steps.owner.outputs.name }}/homelab-coordinator@${{ steps.image.outputs.digest }}
+          format: sarif
+          output: trivy-image.sarif
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+          cache: false
+      - name: Upload image SARIF
+        if: ${{ !cancelled() && hashFiles('trivy-image.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image-homelab-coordinator

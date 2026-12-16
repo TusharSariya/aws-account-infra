@@ -29,6 +29,8 @@ CIRCULAR = {
     ('retained-power-deploy', 'freeze-rbac'),
     ('homelab-quota-acceptance', '*'),
     ('homelab-etcd-backup', '*'),
+    # Weekly vulnerability cron must not depend on homelab/ARC nodes being awake.
+    ('security-scan', '*'),
     # Builds the control-plane power coordinator that wakes the hosts running ARC.
     ('homelab-coordinator-image', 'build'),
 }
@@ -36,6 +38,8 @@ CIRCULAR = {
 HOSTED_ONLY = {
     # Daily cron must not depend on the operator Mac being awake; age is Linux amd64.
     ('homelab-etcd-backup', '*'),
+    # Weekly vulnerability cron stays hosted so it runs even when homelab nodes are asleep.
+    ('security-scan', '*'),
     # Builds a linux/amd64 image with Docker, which the operator runner lacks.
     ('ci-runner-image', 'build'),
     ('homelab-coordinator-image', 'build'),

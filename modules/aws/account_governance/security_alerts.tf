@@ -152,3 +152,27 @@ resource "aws_cloudwatch_event_target" "s3_bucket_policy" {
   rule = aws_cloudwatch_event_rule.s3_bucket_policy.name
   arn  = aws_sns_topic.security_alerts.arn
 }
+
+resource "aws_cloudwatch_event_rule" "ecr_image_scan_findings" {
+  name        = "account-ecr-image-scan-findings"
+  description = "Alert when ECR scan-on-push finds HIGH or CRITICAL vulnerabilities"
+
+  event_pattern = jsonencode({
+    source      = ["aws.ecr"]
+    detail-type = ["ECR Image Scan"]
+    detail = {
+      scan-status = ["COMPLETE"]
+      finding-severity-counts = {
+        "$or" = [
+          { CRITICAL = [{ exists = true }] },
+          { HIGH = [{ exists = true }] },
+        ]
+      }
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "ecr_image_scan_findings" {
+  rule = aws_cloudwatch_event_rule.ecr_image_scan_findings.name
+  arn  = aws_sns_topic.security_alerts.arn
+}

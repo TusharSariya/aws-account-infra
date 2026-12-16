@@ -31,6 +31,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      security-events: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,6 +79,23 @@ jobs:
           docker run --rm "$image" cat /opt/ci-packages.tsv > "$RUNNER_TEMP/ci-packages.tsv"
           docker push "$image"
           docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' > "$RUNNER_TEMP/runner-manifest.json"
+      - name: Trivy image vulnerability scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ghcr.io/tusharsariyaorg/homelab-ci-runner:${{ github.event.pull_request.head.sha || github.sha }}
+          format: sarif
+          output: trivy-image.sarif
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+          cache: false
+      - name: Upload image SARIF
+        if: ${{ !cancelled() && hashFiles('trivy-image.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image-ci-runner
       - name: Verify private publication
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
