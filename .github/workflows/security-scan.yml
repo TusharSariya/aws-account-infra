@@ -168,6 +168,28 @@ jobs:
             echo "govulncheck failed without producing SARIF (exit $rc)" >&2
             exit "$rc"
           fi
+          # Work around upstream govulncheck emitting duplicate stack entries
+          # that fail GitHub Code Scanning's SARIF uniqueItems schema check.
+          python3 - "$GITHUB_WORKSPACE/govulncheck.sarif" <<'PYTHON'
+          import json, sys
+          path = sys.argv[1]
+          with open(path, encoding='utf-8') as f:
+              data = json.load(f)
+          for run in data.get('runs', []):
+              for result in run.get('results', []):
+                  stacks = result.get('stacks')
+                  if isinstance(stacks, list):
+                      seen = set()
+                      deduped = []
+                      for item in stacks:
+                          key = json.dumps(item, sort_keys=True)
+                          if key not in seen:
+                              seen.add(key)
+                              deduped.append(item)
+                      result['stacks'] = deduped
+          with open(path, 'w', encoding='utf-8') as f:
+              json.dump(data, f)
+          PYTHON
       - name: Upload govulncheck SARIF
         if: ${{ !cancelled() && hashFiles('govulncheck.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@v3
