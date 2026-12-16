@@ -26,7 +26,7 @@ jobs:
     outputs:
       required: ${{ steps.detect.outputs.sdk_required }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: ./.github/actions/talos-runner-setup
@@ -53,22 +53,22 @@ jobs:
           - spec: upace
             target: typescript-fetch
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/talos-runner-setup
         with:
           docker: 'true'
           aws: 'true'
           packages: python3-venv python3-pip zip
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: matrix.target == 'typescript-fetch'
         with:
           node-version: "20"
       - name: generate
         run: ./scripts/sdk-generate.sh "${{ matrix.spec }}" "${{ matrix.target }}"
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@v5
         with:
           role-to-assume: ${{ env.SDK_STABLE_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -97,7 +97,7 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/talos-runner-setup
         with:
           packages: gh

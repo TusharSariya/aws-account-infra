@@ -33,9 +33,9 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/talos-runner-setup
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
       - name: Spectral
@@ -56,16 +56,16 @@ jobs:
             target: typescript-fetch
             ecosystem: npm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/talos-runner-setup
         with:
           docker: 'true'
           aws: 'true'
           packages: python3-venv python3-pip zip
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: matrix.target == 'typescript-fetch'
         with:
           node-version: "20"
@@ -79,7 +79,7 @@ jobs:
         run: ./scripts/sdk-generate.sh "${{ matrix.spec }}" "${{ matrix.target }}" "${{ steps.ver.outputs.version }}"
       - name: smoke the candidate
         run: ./scripts/sdk-smoke.sh "${{ matrix.spec }}" "${{ matrix.target }}"
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@v5
         with:
           role-to-assume: ${{ env.SDK_CANDIDATE_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -97,7 +97,7 @@ jobs:
           echo "skipped=false" >> "$GITHUB_OUTPUT"
           exit "$status"
       - name: Comment candidate result
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           SDK_TARGET: ${{ matrix.spec }}/${{ matrix.target }}
           SDK_VERSION: ${{ steps.ver.outputs.version }}
