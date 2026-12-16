@@ -1,8 +1,8 @@
 name: security-scan
 
-# Weekly scheduled vulnerability & IaC scan across the repository and pinned public
-# cluster images. Runs on ubuntu-latest so the cron does not depend on homelab/ARC
-# nodes being awake; findings are uploaded as SARIF to GitHub Security -> Code scanning.
+# Weekly scheduled vulnerability, IaC, rendered-Helm, Go reachability, and
+# cluster image scan. Runs on ubuntu-latest so the cron does not depend on
+# homelab/ARC nodes being awake; findings upload as SARIF to GitHub Security.
 on:
   schedule:
     # Mondays at 08:00 UTC
@@ -13,16 +13,19 @@ concurrency:
   group: security-scan-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
-  security-events: write
+permissions: {}
 
 jobs:
   repo-scan:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Trivy IaC misconfiguration scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -62,58 +65,152 @@ jobs:
         with:
           sarif_file: trivy-fs-scheduled.sarif
           category: trivy-fs-scheduled
+      - name: Trivy filesystem unfixed CRITICAL visibility scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy-fs-unfixed-critical.sarif
+          severity: CRITICAL
+          limit-severities-for-sarif: true
+          ignore-unfixed: false
+          exit-code: "0"
+          trivyignores: .trivyignore.yaml
+          skip-dirs: "**/.terraform,generated"
+          cache: false
+      - name: Upload unfixed CRITICAL SARIF
+        if: ${{ !cancelled() && hashFiles('trivy-fs-unfixed-critical.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-fs-unfixed-critical.sarif
+          category: trivy-fs-unfixed-critical
+
+  helm-rendered-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Render Helm charts with environment values
+        run: |
+          mkdir -p "$RUNNER_TEMP/rendered-charts"
+          helm template homelab-always-on charts/homelab-always-on \
+            -f config/environments/kubernetes/homelab/coordinator-values.yaml \
+            > "$RUNNER_TEMP/rendered-charts/homelab-always-on.yaml"
+          helm template homelab-cache charts/homelab-cache \
+            > "$RUNNER_TEMP/rendered-charts/homelab-cache.yaml"
+          helm template homelab-capacity charts/homelab-capacity \
+            -f config/environments/kubernetes/homelab/capacity-values.yaml \
+            > "$RUNNER_TEMP/rendered-charts/homelab-capacity.yaml"
+          helm template homelab-jobs charts/homelab-jobs \
+            > "$RUNNER_TEMP/rendered-charts/homelab-jobs.yaml"
+          helm template homelab-postgres charts/homelab-postgres \
+            -f config/environments/kubernetes/homelab/postgres-values.yaml \
+            > "$RUNNER_TEMP/rendered-charts/homelab-postgres.yaml"
+          helm template homelab-queue charts/homelab-queue \
+            -f config/environments/kubernetes/homelab-ci/pool-values.yaml \
+            > "$RUNNER_TEMP/rendered-charts/homelab-queue.yaml"
+      - name: Trivy rendered Helm manifest scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: ${{ runner.temp }}/rendered-charts
+          format: sarif
+          output: trivy-helm-rendered.sarif
+          severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
+          exit-code: "0"
+          trivyignores: .trivyignore.yaml
+          cache: false
+      - name: Upload rendered Helm SARIF
+        if: ${{ !cancelled() && hashFiles('trivy-helm-rendered.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-helm-rendered.sarif
+          category: trivy-helm-rendered
+
+  govulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - name: disposable-worker-autoscaler
+            dir: prototypes/disposable-worker-autoscaler
+          - name: kueue-cel
+            dir: scripts/tests/kueue_cel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ matrix.module.dir }}/go.mod
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - name: Run govulncheck (${{ matrix.module.name }})
+        working-directory: ${{ matrix.module.dir }}
+        run: |
+          set +e
+          govulncheck -format sarif ./... > "$GITHUB_WORKSPACE/govulncheck.sarif"
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ] && [ ! -s "$GITHUB_WORKSPACE/govulncheck.sarif" ]; then
+            echo "govulncheck failed without producing SARIF (exit $rc)" >&2
+            exit "$rc"
+          fi
+      - name: Upload govulncheck SARIF
+        if: ${{ !cancelled() && hashFiles('govulncheck.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: govulncheck.sarif
+          category: govulncheck-${{ matrix.module.name }}
 
   discover-cluster-images:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       images: ${{ steps.discover.outputs.images }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - id: discover
-        name: Discover digest-pinned public cluster images
-        run: |
-          python3 - <<'PYTHON'
-          import json, os, re
-          from pathlib import Path
-
-          full_ref = re.compile(r'(?:^|[\s"\'])([a-z0-9]+(?:[._/-][a-z0-9]+)*(?::[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64})')
-          images = set()
-          for root in (Path('charts'), Path('config/environments/kubernetes')):
-              if not root.exists():
-                  continue
-              for path in root.rglob('*.yaml'):
-                  text = path.read_text()
-                  for match in full_ref.finditer(text):
-                      ref = match.group(1)
-                      # Require an image name (either contains '/' or ':' before '@sha256:')
-                      name_part = ref.split('@sha256:', 1)[0]
-                      if '/' not in name_part and ':' not in name_part:
-                          continue
-                      # Skip private first-party GHCR images (scanned in their own build workflows)
-                      if name_part.startswith('ghcr.io/tusharsariya'):
-                          continue
-                      images.add(ref)
-
-          entries = []
-          for ref in sorted(images):
-              slug = re.sub(r'[^a-zA-Z0-9._-]+', '-', ref.split('@sha256:', 1)[0]).strip('-')
-              entries.append({'ref': ref, 'slug': slug})
-
-          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as handle:
-              handle.write(f"images={json.dumps(entries)}\n")
-          PYTHON
+        name: Discover cluster container images
+        run: python3 scripts/discover-cluster-images.py --github-output
 
   scan-cluster-images:
     needs: discover-cluster-images
     if: needs.discover-cluster-images.outputs.images != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
     strategy:
       fail-fast: false
       matrix:
         image: ${{ fromJSON(needs.discover-cluster-images.outputs.images) }}
     steps:
+      - name: Log in to GHCR
+        if: startsWith(matrix.image.ref, 'ghcr.io/')
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Trivy image scan (${{ matrix.image.slug }})
         uses: aquasecurity/trivy-action@v0.36.0
         with:

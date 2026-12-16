@@ -1,0 +1,73 @@
+name: hadolint
+
+# Dockerfile security and best-practice linting with Hadolint.
+# Report-only initially; findings upload as SARIF to GitHub Security -> Code scanning.
+on:
+  pull_request:
+    paths:
+      - "**/Dockerfile*"
+      - ".github/workflows/hadolint.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "**/Dockerfile*"
+      - ".github/workflows/hadolint.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: hadolint-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+env:
+  HADOLINT_VERSION: 2.16.1
+  HADOLINT_SHA256_X64: a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244
+  HADOLINT_SHA256_ARM64: 1456de767eff1cdd566a4a2f73d600f98d9f7af7e010212de98b40a02e02802e
+
+jobs:
+  hadolint:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+      - name: Install hadolint
+        run: |
+          if [[ "$RUNNER_ARCH" == "ARM64" ]]; then
+            ASSET="hadolint-linux-arm64"
+            SHA="$HADOLINT_SHA256_ARM64"
+          else
+            ASSET="hadolint-linux-x86_64"
+            SHA="$HADOLINT_SHA256_X64"
+          fi
+          python3 scripts/cache_download.py \
+            "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/${ASSET}" \
+            "$SHA" \
+            "$RUNNER_TEMP/hadolint" \
+            ${HOMELAB_DEPENDENCY_CACHE:+--cache}
+          chmod +x "$RUNNER_TEMP/hadolint"
+          "$RUNNER_TEMP/hadolint" --version
+      - name: Lint Dockerfiles
+        run: |
+          mapfile -t dockerfiles < <(find apps pilot -type f -name 'Dockerfile' | sort)
+          if [ "${#dockerfiles[@]}" -eq 0 ]; then
+            echo "No Dockerfiles found."
+            exit 0
+          fi
+          printf 'Linting %d Dockerfiles:\n' "${#dockerfiles[@]}"
+          printf '  %s\n' "${dockerfiles[@]}"
+          "$RUNNER_TEMP/hadolint" --no-fail -f sarif "${dockerfiles[@]}" > hadolint.sarif
+      - name: Upload hadolint SARIF
+        if: ${{ !cancelled() && hashFiles('hadolint.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: hadolint.sarif
+          category: hadolint
