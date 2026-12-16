@@ -13,29 +13,14 @@ inputs:
   operator-client-secret:
     description: Dedicated operator OAuth client secret
     default: ''
-  pihole-password:
-    description: Pi-hole admin password
-    default: ''
   ghcr-user:
     description: Private registry read username
     default: ''
   ghcr-token:
     description: Private registry read-only token
     default: ''
-  odysseus-password:
-    description: Workspace bootstrap admin password
-    default: ''
-  searxng-secret:
-    description: Private search signing secret
-    default: ''
-  lifecycle-credentials-b64:
-    description: Independently issued lifecycle and model credentials
-    default: ''
   postgres-credentials-b64:
     description: Dedicated PostgreSQL backup leaf and database credential
-    default: ''
-  playground-credentials-b64:
-    description: Playground router bearer and Open WebUI secret key
     default: ''
 runs:
   using: composite
@@ -89,15 +74,10 @@ runs:
         PRIVATE: ${{ steps.private.outputs.path }}
         TS_OPERATOR_CLIENT_ID: ${{ inputs.operator-client-id }}
         TS_OPERATOR_CLIENT_SECRET: ${{ inputs.operator-client-secret }}
-        PIHOLE_ADMIN_PASSWORD: ${{ inputs.pihole-password }}
         GHCR_READ_USER: ${{ inputs.ghcr-user }}
         GHCR_READ_TOKEN: ${{ inputs.ghcr-token }}
-        ODYSSEUS_ADMIN_PASSWORD: ${{ inputs.odysseus-password }}
         GH_TOKEN: ${{ github.token }}
-        SEARXNG_SECRET: ${{ inputs.searxng-secret }}
         POSTGRES_BACKUP_CREDENTIALS_B64: ${{ inputs.postgres-credentials-b64 }}
-        AI_LIFECYCLE_CREDENTIALS_B64: ${{ inputs.lifecycle-credentials-b64 }}
-        PLAYGROUND_CREDENTIALS_B64: ${{ inputs.playground-credentials-b64 }}
       run: |
         set -o pipefail
         uv run --with PyYAML==6.0.3 python scripts/homelab-apps.py plan --private "$PRIVATE" | tee applications-plan.txt
@@ -108,15 +88,10 @@ runs:
         PRIVATE: ${{ steps.private.outputs.path }}
         TS_OPERATOR_CLIENT_ID: ${{ inputs.operator-client-id }}
         TS_OPERATOR_CLIENT_SECRET: ${{ inputs.operator-client-secret }}
-        PIHOLE_ADMIN_PASSWORD: ${{ inputs.pihole-password }}
         GHCR_READ_USER: ${{ inputs.ghcr-user }}
         GHCR_READ_TOKEN: ${{ inputs.ghcr-token }}
-        ODYSSEUS_ADMIN_PASSWORD: ${{ inputs.odysseus-password }}
         GH_TOKEN: ${{ github.token }}
-        SEARXNG_SECRET: ${{ inputs.searxng-secret }}
         POSTGRES_BACKUP_CREDENTIALS_B64: ${{ inputs.postgres-credentials-b64 }}
-        AI_LIFECYCLE_CREDENTIALS_B64: ${{ inputs.lifecycle-credentials-b64 }}
-        PLAYGROUND_CREDENTIALS_B64: ${{ inputs.playground-credentials-b64 }}
       run: uv run --with PyYAML==6.0.3 python scripts/homelab-apps.py bootstrap --private "$PRIVATE"
     - name: Apply exact saved plan and inspect state for credentials
       if: inputs.mode == 'apply'
@@ -125,15 +100,10 @@ runs:
         PRIVATE: ${{ steps.private.outputs.path }}
         TS_OPERATOR_CLIENT_ID: ${{ inputs.operator-client-id }}
         TS_OPERATOR_CLIENT_SECRET: ${{ inputs.operator-client-secret }}
-        PIHOLE_ADMIN_PASSWORD: ${{ inputs.pihole-password }}
         GHCR_READ_USER: ${{ inputs.ghcr-user }}
         GHCR_READ_TOKEN: ${{ inputs.ghcr-token }}
-        ODYSSEUS_ADMIN_PASSWORD: ${{ inputs.odysseus-password }}
         GH_TOKEN: ${{ github.token }}
-        SEARXNG_SECRET: ${{ inputs.searxng-secret }}
         POSTGRES_BACKUP_CREDENTIALS_B64: ${{ inputs.postgres-credentials-b64 }}
-        AI_LIFECYCLE_CREDENTIALS_B64: ${{ inputs.lifecycle-credentials-b64 }}
-        PLAYGROUND_CREDENTIALS_B64: ${{ inputs.playground-credentials-b64 }}
       run: uv run --with PyYAML==6.0.3 python scripts/homelab-apps.py apply --private "$PRIVATE"
     - name: Verify private DNS and HTTPS endpoints
       if: inputs.mode == 'apply'
@@ -141,8 +111,6 @@ runs:
       env:
         PRIVATE: ${{ steps.private.outputs.path }}
         POSTGRES_BACKUP_CREDENTIALS_B64: ${{ inputs.postgres-credentials-b64 }}
-        AI_LIFECYCLE_CREDENTIALS_B64: ${{ inputs.lifecycle-credentials-b64 }}
-        PLAYGROUND_CREDENTIALS_B64: ${{ inputs.playground-credentials-b64 }}
       run: uv run --with PyYAML==6.0.3 python scripts/homelab-apps.py endpoints --private "$PRIVATE"
     - name: Release only this operation's maintenance hold
       if: always() && steps.private.outputs.path != ''

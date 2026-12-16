@@ -222,7 +222,7 @@ class Contracts(unittest.TestCase):
         self.assertEqual((cron['timezone'],cron['concurrencyPolicy']),('UTC','Forbid'))
 
     def test_bootstrap_stays_hosted_and_routine_gates_allow_cancellation(self):
-        for name in ['homelab-ci-admission','homelab-worker-maintenance','homelab-lifecycle-maintenance']:
+        for name in ['homelab-ci-admission','homelab-worker-maintenance']:
             workflow=yaml.load((ROOT/'.github/workflows'/f'{name}.yml').read_text(),Loader=yaml.BaseLoader)
             for job in workflow['jobs'].values():
                 if 'runs-on' in job: self.assertNotIn('CI_EXECUTOR',job['runs-on'])
@@ -232,7 +232,7 @@ class Contracts(unittest.TestCase):
         for p in (ROOT/'.github/workflows').glob('*.yml'):
             for job in yaml.load(p.read_text(),Loader=yaml.BaseLoader)['jobs'].values():
                 if 'CI_EXECUTOR' in str(job.get('runs-on','')):
-                    if p.stem in ('gitleaks', 'ubuntu-gpu-inference'):
+                    if p.stem == 'gitleaks':
                         self.assertIn("head.repo.full_name != github.repository && 'ubuntu-latest'", job['runs-on'])
                     else:
                         self.assertIn('head.repo.full_name == github.repository',job['if'])
@@ -243,7 +243,7 @@ class Contracts(unittest.TestCase):
         apply = yaml.load((ROOT/'.github/workflows/tofu-apply.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertNotIn('concurrency', apply)
         locked = {name for name, job in apply['jobs'].items() if 'concurrency' in job}
-        self.assertEqual(locked, {'apply', 'worker-maintenance', 'acceptance', 'lifecycle-maintenance'})
+        self.assertEqual(locked, {'apply', 'worker-maintenance', 'acceptance'})
         for name in locked:
             self.assertEqual(apply['jobs'][name]['concurrency'], lock, name)
         sdk = yaml.load((ROOT/'.github/workflows/sdk-publish-stable.yml').read_text(), Loader=yaml.BaseLoader)
@@ -263,22 +263,6 @@ class Contracts(unittest.TestCase):
                     patch.object(helper, 'artifacts') as fetch, redirect_stdout(io.StringIO()):
                 helper.main()
             fetch.assert_not_called()
-
-    def test_operator_status_resolves_exact_peer_without_token_in_arguments(self):
-        helper = module('ai_control', 'scripts/ai-control.py')
-        with TemporaryDirectory() as directory:
-            credentials = Path(directory) / 'credentials.json'
-            token = 'q' * 43
-            credentials.write_text(json.dumps({'operator': token}))
-            credentials.chmod(0o600)
-            with patch.object(sys, 'argv', ['ai-control.py', 'status', '--credentials', str(credentials)]), \
-                    patch.object(helper.apps, 'tailnet_https', return_value=b'{"observed":"Off"}') as request, \
-                    redirect_stdout(io.StringIO()):
-                helper.main()
-            host, path, options, stdin = request.call_args.args
-            self.assertEqual((host, path), ('ai-lifecycle.tail2f646b.ts.net', '/status'))
-            self.assertNotIn(token, ' '.join(options))
-            self.assertIn(token.encode(), stdin)
 
     def test_ci_plan_cannot_destroy_or_switch_namespaces(self):
         guard=module('homelab_ci','scripts/homelab-ci.py').guard

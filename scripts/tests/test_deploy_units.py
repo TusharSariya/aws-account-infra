@@ -24,7 +24,7 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(units.select_units([path], units.load_units()), [], path)
 
     def test_workflow_routing_and_stages_use_selected_ids_not_dependency_metadata(self):
-        selected = units.select_units(['config/environments/kubernetes/homelab/ai-values.yaml'],
+        selected = units.select_units(['config/environments/kubernetes/homelab/postgres-values.yaml'],
                                       units.load_units())
         self.assertEqual([u['id'] for u in selected], ['kubernetes-homelab'])
         self.assertIn('kubernetes-homelab-management', selected[0]['dependencies'])
@@ -48,13 +48,6 @@ class SelectionTests(unittest.TestCase):
         selected = units.select_units(['config/environments/aws/staging/court-booker-api.tfvars'],
                                       units.ordered(units.load_units()))
         self.assertEqual([u['id'] for u in selected], ['aws-staging-court-booker-api'])
-
-    def test_migration_helper_alone_selects_guarded_kubernetes_deployment(self):
-        files = ['apps/platform/migration/reset.py']
-        selected = units.select_units(files, units.load_units())
-        self.assertEqual([unit['cloud'] for unit in selected], ['kubernetes'])
-        self.assertEqual(units.acceptance_suite(files, selected), 'all')
-        self.assertTrue(units.storage_checks_required(files, selected))
 
     def test_test_only_changes_do_not_require_apply_but_select_acceptance(self):
         for path, suite in [('scripts/homelab-cilium-validate.sh', 'network'),
@@ -83,17 +76,6 @@ class ApplicationSelectionTests(unittest.TestCase):
         for path in ['live/kubernetes/homelab/main.tf', 'config/environments/kubernetes/homelab/pihole-values.yaml', '.github/actions/kubernetes-deploy/action.yml']:
             self.assertEqual([u['id'] for u in units.select_units([path], units.ordered(units.load_units()))], ['kubernetes-homelab'])
 
-    def test_lifecycle_and_image_inputs_select_required_application_acceptance(self):
-        for path in ['apps/platform/lifecycle/runtime.py', 'apps/containers/ollama/lifecycle/gateway.go',
-                     'apps/containers/odysseus/lifecycle/tracking.py', 'scripts/ollama-image-context.py',
-                     'scripts/tests/test_lifecycle_state.py',
-                     'scripts/odysseus-scheduler-acceptance.py']:
-            with self.subTest(path=path):
-                selected = units.select_units([path], units.load_units())
-                self.assertEqual([unit['id'] for unit in selected], ['kubernetes-homelab'])
-                self.assertEqual(units.acceptance_suite([path], selected), 'all')
-                self.assertTrue(units.storage_checks_required([path], selected))
-
     def test_order_places_applications_after_foundation(self):
         ordered = [u['id'] for u in units.ordered(units.load_units())]
         self.assertLess(ordered.index('talos-homelab'), ordered.index('kubernetes-homelab'))
@@ -111,14 +93,6 @@ class GateTests(unittest.TestCase):
         self.needs['apply']['result'] = 'skipped'
         with self.assertRaises(ValueError):
             units.acceptance_gate(self.needs, True, False)
-
-    def test_requested_lifecycle_maintenance_cannot_skip_fail_or_cancel(self):
-        for result in ('skipped', 'failure', 'cancelled'):
-            self.needs['lifecycle-maintenance'] = {'result': result}
-            with self.subTest(result=result), self.assertRaises(ValueError):
-                units.acceptance_gate(self.needs, True, False, True)
-        self.needs['lifecycle-maintenance']['result'] = 'success'
-        units.acceptance_gate(self.needs, True, False, True)
 
     def test_successful_apply_and_acceptance_pass(self):
         units.acceptance_gate(self.needs, True, False)

@@ -8,50 +8,6 @@ on:
 permissions:
   contents: read
 jobs:
-  documents:
-    if: contains(fromJSON(inputs.checks), 'apps-documents') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/talos-runner-setup
-      - uses: ./.github/actions/nexus-dependency-cache
-        with:
-          kind: python
-          toolchain: uv-python-3.14
-          dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: false
-          cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
-      - uses: azure/setup-helm@v4.3.1
-        with:
-          version: v3.19.0
-      # The subreaper process tests used to run in a pinned python:3.14-slim
-      # container (uid 1000, --cap-drop ALL, no-new-privileges) on a Docker pod.
-      # They need no capability (PR_SET_CHILD_SUBREAPER is unprivileged), so they
-      # now run on the checks pod under util-linux setpriv: no-new-privs blocks
-      # sudo/setuid escalation and inheritable caps are cleared. The bounding set
-      # cannot be dropped without CAP_SETPCAP; the non-root runner user has no
-      # permitted or effective capabilities anyway. Lost versus the container: the
-      # private PID namespace, the read-only repo mount and the image digest pin.
-      - name: Validate documents
-        run: |
-          source=$(python3 scripts/odysseus-image-context.py "$RUNNER_TEMP/document-source")
-          python3 scripts/odysseus-document-acceptance.py "$source"
-          python3 scripts/odysseus-scheduler-acceptance.py "$source"
-          uv run --with httpx==0.28.1 --with requests==2.34.2 python -m unittest discover -s scripts/tests -p "test_odysseus_*.py"
-          setpriv --no-new-privs --inh-caps=-all uv run --no-project --python 3.14 python -m unittest discover -s scripts/tests -p test_odysseus_processes.py
-          python3 -m unittest discover -s scripts/tests -p test_odysseus_backup.py
-          bash -n scripts/odysseus-backup.sh
-          bash -n scripts/odysseus-setup-wizard.sh
-      - uses: ./.github/actions/nexus-dependency-cache
-        with:
-          kind: python
-          toolchain: uv-python-3.14
-          dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
-          mode: save
-          password: ${{ secrets.NEXUS_BUILD_CACHE_PASSWORD }}
-        if: ${{ success() }}
   postgres:
     if: contains(fromJSON(inputs.checks), 'apps-postgres') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-docker-small"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
@@ -137,10 +93,7 @@ jobs:
       - name: Validate lifecycle
         if: contains(fromJSON(inputs.checks), 'apps-lifecycle')
         run: |
-          uv run --with PyYAML==6.0.3 python -m unittest discover -s scripts/tests -p "test_ai_*.py"
-          uv run --with PyYAML==6.0.3 python -m unittest discover -s scripts/tests -p "test_lifecycle_*.py"
           uv run --with PyYAML==6.0.3 python -m unittest discover -s scripts/tests -p test_local_lifecycle.py
-          python3 -m unittest discover -s apps/platform/playground/tests -p "test_*.py"
           echo apps-lifecycle >> "$RUNNER_TEMP/apps-ran"
       - name: Validate postgres units
         if: contains(fromJSON(inputs.checks), 'apps-postgres')
@@ -155,13 +108,11 @@ jobs:
           tofu -chdir=live/kubernetes/homelab init -backend=false -input=false -lockfile=readonly
           tofu -chdir=live/kubernetes/homelab validate
           echo apps-charts >> "$RUNNER_TEMP/apps-ran"
-      # apps-documents runs in its own job, which carries its own result.
       - name: Every selected child ran
         env:
           SELECTED_CHECKS: ${{ inputs.checks }}
           MARKER_PREFIX: apps-
           MARKER_FILE: apps-ran
-          MARKER_EXEMPT: apps-documents
         run: python3 scripts/ci-child-markers.py
       - uses: ./.github/actions/nexus-dependency-cache
         with:

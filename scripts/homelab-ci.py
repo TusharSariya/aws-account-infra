@@ -21,9 +21,8 @@ CONFIG = ROOT / 'config/environments/kubernetes/homelab-ci'
 RELEASES = {'kueue': ('kueue-system', '0.19.4'), 'queue': ('kueue-system', None),
             'arc': ('arc-systems', '0.14.2'), 'cache': ('homelab-cache', None), 'runners': ('arc-runners', '0.14.2'),
             'tailscale_operator': ('tailscale', '1.102.3'), 'argo': ('homelab-jobs', '2.0.5'),
-            'jobs': ('homelab-jobs', None), 'always_on': ('homelab-platform', None),
-            'inference': ('kueue-system', None)}
-RETIRED_RELEASES = {'pihole', 'lifecycle'}
+            'jobs': ('homelab-jobs', None), 'always_on': ('homelab-platform', None)}
+RETIRED_RELEASES = {'pihole', 'lifecycle', 'inference'}
 
 
 def run(args, data=None):
