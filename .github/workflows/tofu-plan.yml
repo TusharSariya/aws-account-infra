@@ -361,10 +361,10 @@ jobs:
           tofu_wrapper: false
       - name: Plan GitHub repository security settings
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_ADMIN_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.REPO_ADMIN_TOKEN }}
         run: |
           if [[ -z "${GITHUB_TOKEN:-}" ]]; then
-            echo '::error::Set the prod environment secret GITHUB_ADMIN_TOKEN (fine-grained PAT with Administration: Read and write on aws-account-infra) and rerun.'
+            echo '::error::Set the prod environment secret REPO_ADMIN_TOKEN (fine-grained PAT with Administration: Read and write on aws-account-infra) and rerun.'
             exit 1
           fi
           tofu -chdir=live/github/aws-account-infra init -input=false

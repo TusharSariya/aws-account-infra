@@ -154,7 +154,7 @@ jobs:
           UNITS_JSON: ${{ needs.detect.outputs.units }}
           PROXMOX_VE_ENDPOINT: https://pve.tail2f646b.ts.net/
           PROXMOX_VE_API_TOKEN: ${{ secrets.PROXMOX_APPLY_API_TOKEN }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_ADMIN_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.REPO_ADMIN_TOKEN }}
         run: |
           python3 - <<'PY' > "$RUNNER_TEMP/deploy-units.tsv"
           import json
@@ -188,7 +188,7 @@ jobs:
               aws) extra=(-var "aws_profile=") ;;
               github)
                 if [[ -z "${GITHUB_TOKEN:-}" ]]; then
-                  echo '::error::Set the prod environment secret GITHUB_ADMIN_TOKEN (fine-grained PAT with Administration: Read and write on aws-account-infra) and rerun.' >&2
+                  echo '::error::Set the prod environment secret REPO_ADMIN_TOKEN (fine-grained PAT with Administration: Read and write on aws-account-infra) and rerun.' >&2
                   exit 1
                 fi
                 extra=()
