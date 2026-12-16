@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 
 [[package]]
@@ -404,8 +404,8 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "paramiko", specifier = "==4.0.0" },
-    { name = "pyghmi", specifier = "==1.6.19" },
-    { name = "tinytuya", specifier = "==1.17.4" },
+    { name = "pyghmi", specifier = "==1.6.20" },
+    { name = "tinytuya", specifier = "==1.21.2" },
 ]
 
 [[package]]
@@ -452,15 +452,15 @@ wheels = [
 
 [[package]]
 name = "pyghmi"
-version = "1.6.19"
+version = "1.6.20"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
     { name = "python-dateutil" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/54/38/e1cf5936eb5e259a12652f1adde2b0068d1aa2b8fe05cc34d4742a6705ea/pyghmi-1.6.19.tar.gz", hash = "sha256:30a0b2e145a3e4329c8d86948635eee3b3479ec6a7ecbc4cc3507e6df3fe59c2", size = 286305, upload-time = "2026-07-13T14:05:30.242Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/52/03/56105cc53f1ace2889a1c0ac346b63aec287068a44004499344ba9d330c8/pyghmi-1.6.20.tar.gz", hash = "sha256:5b6698df62e345fa19e61e811d41692b9ef152f279523cfc63f3e955f45b1c9f", size = 290198, upload-time = "2026-12-04T16:51:23.315Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1a/46/b53a56ca81cdff545b360baf15027ea97e159297c08b3da0ceaa9eb8a2dd/pyghmi-1.6.19-py3-none-any.whl", hash = "sha256:4d35ab89bf0217705a2deaea3335454ac56e43f369eeae663e78cb0b0082a1df", size = 291448, upload-time = "2026-07-13T14:05:28.928Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/1d/bc8cee582617dc5df3cab65b983271c74d44d62de69ef7b15a2e22ff93f3/pyghmi-1.6.20-py3-none-any.whl", hash = "sha256:dd9ce4f37fdf5ac183fd68cbd7564a046dea17b29c6803ec60b88def1fb488f8", size = 295527, upload-time = "2026-12-04T16:51:22.092Z" },
 ]
 
 [[package]]
@@ -536,15 +536,16 @@ wheels = [
 
 [[package]]
 name = "tinytuya"
-version = "1.17.4"
+version = "1.21.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "colorama" },
     { name = "cryptography" },
     { name = "requests" },
 ]
+sdist = { url = "https://files.pythonhosted.org/packages/0a/4e/e0446cc1b21d61af14e6dc4bf7dcda23d5579efd68d290c63f3d005754b5/tinytuya-1.21.2.tar.gz", hash = "sha256:062ad5d464facae9ceff701ee4a3e524ddac12183452c94335b0d67828a13071", size = 200762, upload-time = "2026-11-28T21:27:57.858Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/29/e0/9fee088a7d7493d9eb33e6ae2afe1e81dfb57264cbcb01a77e076a14b64b/tinytuya-1.17.4-py2.py3-none-any.whl", hash = "sha256:50447f6f636d9f4bcccef7596b2efe852bfee19beb5c722cafa2cd8a0645f057", size = 140372, upload-time = "2025-08-24T22:55:57.135Z" },
+    { url = "https://files.pythonhosted.org/packages/08/56/17ea716ba3a9b7955d214c5e2a660a7c840df4c9ed0837ef18c5aa0d776e/tinytuya-1.21.2-py3-none-any.whl", hash = "sha256:edac1dc9726713d4f6a7fc0c31ca4e24860b9901f2a99911390d192b6a9737bb", size = 178369, upload-time = "2026-11-28T21:27:56.789Z" },
 ]
 
 [[package]]
