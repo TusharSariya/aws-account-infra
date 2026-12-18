@@ -65,7 +65,9 @@ class Contracts(unittest.TestCase):
         self.assertEqual(sorted(set(PLATFORM) - allowed), [])
 
     def test_playground_gateway_owns_one_durable_hold_lease(self):
-        self.assertEqual(json.loads((ROOT/'platform/automatic-power/gateways.json').read_text()), [])
+        live_gateways = json.loads((ROOT/'platform/automatic-power/gateways.json').read_text())
+        self.assertEqual([g['name'] for g in live_gateways], ['llm-chat-gateway'])
+        self.assertFalse(any(g.get('hold') for g in live_gateways))
         gateways = [
             {'name': 'wake-ollama', 'namespace': 'homelab-models', 'host': 'primary', 'upstream': 'ollama.homelab-models.svc.cluster.local', 'port': 11434, 'startAI': True},
             {'name': 'wake-playground', 'namespace': 'homelab-models', 'host': 'primary', 'upstream': 'playground-ui.homelab-models.svc.cluster.local', 'port': 8080,
