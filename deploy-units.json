@@ -158,6 +158,8 @@
         "scripts/tests/test_local_lifecycle.py",
         "config/environments/kubernetes/homelab-ci/cache-storage.json",
         "charts/homelab-postgres/",
+        "charts/homelab-llm-chat/",
+        "scripts/llm_chat_credentials.py",
         "apps/platform/postgres/",
         "apps/containers/postgres-backup/",
         "scripts/postgres_",

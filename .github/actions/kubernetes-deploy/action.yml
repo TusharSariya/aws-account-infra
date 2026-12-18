@@ -22,6 +22,9 @@ inputs:
   postgres-credentials-b64:
     description: Dedicated PostgreSQL backup leaf and database credential
     default: ''
+  llm-chat-secrets-b64:
+    description: Dedicated LLM chat internal and provider API keys
+    default: ''
 runs:
   using: composite
   steps:
@@ -78,6 +81,7 @@ runs:
         GHCR_READ_TOKEN: ${{ inputs.ghcr-token }}
         GH_TOKEN: ${{ github.token }}
         POSTGRES_BACKUP_CREDENTIALS_B64: ${{ inputs.postgres-credentials-b64 }}
+        LLM_CHAT_SECRETS_B64: ${{ inputs.llm-chat-secrets-b64 }}
       run: |
         set -o pipefail
         uv run --with PyYAML==6.0.3 python scripts/homelab-apps.py plan --private "$PRIVATE" | tee applications-plan.txt
@@ -92,6 +96,7 @@ runs:
         GHCR_READ_TOKEN: ${{ inputs.ghcr-token }}
         GH_TOKEN: ${{ github.token }}
         POSTGRES_BACKUP_CREDENTIALS_B64: ${{ inputs.postgres-credentials-b64 }}
+        LLM_CHAT_SECRETS_B64: ${{ inputs.llm-chat-secrets-b64 }}
       run: uv run --with PyYAML==6.0.3 python scripts/homelab-apps.py bootstrap --private "$PRIVATE"
     - name: Apply exact saved plan and inspect state for credentials
       if: inputs.mode == 'apply'
@@ -104,6 +109,7 @@ runs:
         GHCR_READ_TOKEN: ${{ inputs.ghcr-token }}
         GH_TOKEN: ${{ github.token }}
         POSTGRES_BACKUP_CREDENTIALS_B64: ${{ inputs.postgres-credentials-b64 }}
+        LLM_CHAT_SECRETS_B64: ${{ inputs.llm-chat-secrets-b64 }}
       run: uv run --with PyYAML==6.0.3 python scripts/homelab-apps.py apply --private "$PRIVATE"
     - name: Verify private DNS and HTTPS endpoints
       if: inputs.mode == 'apply'

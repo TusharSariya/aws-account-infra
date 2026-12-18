@@ -1,1 +1,10 @@
-[]
+[
+  {
+    "name": "llm-chat-gateway",
+    "namespace": "homelab-services",
+    "host": "primary",
+    "upstream": "open-webui.homelab-services.svc.cluster.local",
+    "port": 8080,
+    "message": "Waking homelab primary worker for LLM Chat. This page refreshes automatically once ready."
+  }
+]

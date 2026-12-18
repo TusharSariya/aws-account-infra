@@ -1,0 +1,16 @@
+hostname: chat
+secretName: llm-chat-secrets
+gatewayServiceName: llm-chat-gateway
+gatewayServicePort: 8080
+
+storage:
+  className: worker-local-retain
+  size: 10Gi
+
+litellm:
+  image: ghcr.io/berriai/litellm:main-stable@sha256:978a6546f3789c5632eed2416c3fd9e908632d7ce330ab9ba3d48fe1022029d6
+
+openWebui:
+  image: ghcr.io/open-webui/open-webui:main@sha256:60a7f8f23f1bbc06771a55c304d2144c0839ecd0733dd19c564e80867ee00e40
+  authEnabled: true
+  enableSignup: false

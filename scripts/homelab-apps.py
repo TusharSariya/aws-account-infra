@@ -22,14 +22,14 @@ sys.path.insert(0, str(ROOT / 'apps/platform/storage'))
 from workload_state import is_terminated
 TF = ROOT / 'live/kubernetes/homelab'
 CONFIG = ROOT / 'config/environments/kubernetes/homelab'
-SECRET_NAMES = ('TS_OPERATOR_CLIENT_ID', 'TS_OPERATOR_CLIENT_SECRET', 'GHCR_READ_USER', 'GHCR_READ_TOKEN', 'POSTGRES_BACKUP_CREDENTIALS_B64', 'TALOS_SECRETS_B64')
+SECRET_NAMES = ('TS_OPERATOR_CLIENT_ID', 'TS_OPERATOR_CLIENT_SECRET', 'GHCR_READ_USER', 'GHCR_READ_TOKEN', 'POSTGRES_BACKUP_CREDENTIALS_B64', 'LLM_CHAT_SECRETS_B64', 'TALOS_SECRETS_B64')
 class AppError(ValueError):
     """Only deliberately authored, secret-free diagnostics."""
 
 
 # Always-on releases are owned and guarded by homelab-management after migration.
 ADDRESSES = {'helm_release.postgres_operator', 'helm_release.postgres',
-             'helm_release.capacity'}
+             'helm_release.capacity', 'helm_release.llm_chat'}
 RETIRED_ADDRESSES = {'helm_release.ollama', 'helm_release.odysseus',
                      'helm_release.ai', 'helm_release.playground',
                      'helm_release.playground_desktop'}
@@ -98,6 +98,8 @@ def credentials():
         raise AppError('Set all application credentials in prod before apply')
     from postgres_credentials import credentials as postgres_credentials
     postgres_credentials()
+    from llm_chat_credentials import credentials as llm_chat_credentials
+    llm_chat_credentials()
     return values
 
 
@@ -144,6 +146,7 @@ def reconcile_credential_object(kubectl, manifest, preserve=()):
                ('Secret', 'apps-db-backup-db', 'homelab-data'),
                ('Secret', 'apps-db-backup-identity', 'homelab-data'),
                ('Secret', 'ghcr-read', 'homelab-data'),
+               ('Secret', 'llm-chat-secrets', 'homelab-services'),
                ('Secret', 'operator-oauth', 'tailscale'),
                ('Namespace', 'tailscale', None)}
     if manifest.get('apiVersion') != 'v1' or (kind, name, namespace) not in allowed:
@@ -176,6 +179,8 @@ def bootstrap(kubectl):
     values = credentials()
     from postgres_credentials import reconcile
     reconcile(kubectl, reconcile_credential_object)
+    from llm_chat_credentials import reconcile as reconcile_llm_chat
+    reconcile_llm_chat(kubectl, reconcile_credential_object)
     import yaml
     for manifest in yaml.safe_load_all((CONFIG / 'namespaces.yaml').read_text()):
         reconcile_credential_object(kubectl, manifest)
@@ -238,6 +243,9 @@ def check_secrets(data, private):
     if os.environ.get('POSTGRES_BACKUP_CREDENTIALS_B64'):
         from postgres_credentials import credentials as postgres_credentials
         forbidden.extend(postgres_credentials().values())
+    if os.environ.get('LLM_CHAT_SECRETS_B64'):
+        from llm_chat_credentials import credentials as llm_chat_credentials
+        forbidden.extend(llm_chat_credentials().values())
     # Every credential in kubeconfig must stay out of provider state/plan.
     import yaml
     kube = yaml.safe_load((private / 'kubeconfig').read_text())
@@ -254,7 +262,9 @@ def guard_images(remote=None):
     import yaml
     postgres = yaml.safe_load((CONFIG / 'postgres-values.yaml').read_text())
     operator = yaml.safe_load((CONFIG / 'postgres-operator-values.yaml').read_text())
-    images = [postgres['postgresImage'], 'ghcr.io/cloudnative-pg/cloudnative-pg:' + operator['image']['tag']]
+    llm_chat = yaml.safe_load((CONFIG / 'llm-chat-values.yaml').read_text())
+    images = [postgres['postgresImage'], 'ghcr.io/cloudnative-pg/cloudnative-pg:' + operator['image']['tag'],
+              llm_chat['litellm']['image'], llm_chat['openWebui']['image']]
     if postgres['backup']['enabled']:
         images.append(postgres['backupImage'])
     if any(not re.fullmatch(r'[^\s@]+@sha256:[a-f0-9]{64}', image) for image in images):

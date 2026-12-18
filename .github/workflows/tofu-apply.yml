@@ -246,6 +246,7 @@ jobs:
           ghcr-user: ${{ secrets.GHCR_READ_USER }}
           ghcr-token: ${{ secrets.GHCR_READ_TOKEN }}
           postgres-credentials-b64: ${{ secrets.POSTGRES_BACKUP_CREDENTIALS_B64 }}
+          llm-chat-secrets-b64: ${{ secrets.LLM_CHAT_SECRETS_B64 }}
 
       - name: Release Proxmox apply hold
         if: always() && steps.power_hold.outputs.private-path != ''
