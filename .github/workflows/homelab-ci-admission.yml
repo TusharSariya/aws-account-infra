@@ -67,7 +67,7 @@ jobs:
     # The Go CEL contract tests compile under Rosetta on the operator containers.
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/talos-runner-setup
       - uses: ./.github/actions/nexus-dependency-cache
         with:
@@ -84,14 +84,14 @@ jobs:
           kind: providers
           toolchain: tofu-1.11.5
           dependencies: ${{ hashFiles('**/.terraform.lock.hcl') }}
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
           cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
-      - uses: azure/setup-helm@v4.3.1
+      - uses: azure/setup-helm@v5.1.0
         with:
           version: v3.19.0
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           cache: false
           go-version: '1.26.1'
@@ -153,7 +153,7 @@ jobs:
     environment: prod
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Check apply confirmation
@@ -162,7 +162,7 @@ jobs:
           CONFIRM: ${{ inputs.confirm }}
         run: |
           if [[ "$MODE" == apply ]]; then test "$CONFIRM" = homelab-ci; fi
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
           cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
@@ -170,14 +170,14 @@ jobs:
         with:
           tofu_version: 1.11.5
           tofu_wrapper: false
-      - uses: azure/setup-helm@v4.3.1
+      - uses: azure/setup-helm@v5.1.0
         with:
           version: v3.19.0
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ inputs.mode == 'apply' && vars.TOFU_APPLY_ROLE_ARN || vars.TOFU_PLAN_ROLE_ARN }}
           aws-region: us-east-1
-      - uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
         if: runner.os != 'macOS'
         with:
           use-cache: false
@@ -268,7 +268,7 @@ jobs:
           PRIVATE: ${{ steps.private.outputs.path }}
         run: |
           if [[ -f "$PRIVATE/ci-record.json" ]]; then cp "$PRIVATE/ci-record.json" ci-record.json; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: homelab-ci-receipt-${{ matrix.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
