@@ -62,6 +62,12 @@ spec:
               value: /tmp
             - name: TMPDIR
               value: /tmp
+            - name: XDG_CACHE_HOME
+              value: /tmp/.cache
+            - name: TIKTOKEN_CACHE_DIR
+              value: /tmp/tiktoken
+            - name: LITELLM_TELEMETRY
+              value: "False"
             - name: LITELLM_LOG
               value: INFO
           envFrom:
@@ -71,7 +77,6 @@ spec:
 {{ toYaml .Values.litellm.resources | indent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL

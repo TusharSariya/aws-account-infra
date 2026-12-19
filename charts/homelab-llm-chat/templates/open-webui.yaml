@@ -87,6 +87,14 @@ spec:
               value: "true"
             - name: ANONYMIZED_TELEMETRY
               value: "false"
+            - name: OFFLINE_MODE
+              value: "true"
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: TRANSFORMERS_OFFLINE
+              value: "1"
+            - name: RAG_EMBEDDING_ENGINE
+              value: "openai"
           resources:
 {{ toYaml .Values.openWebui.resources | indent 12 }}
           securityContext:
