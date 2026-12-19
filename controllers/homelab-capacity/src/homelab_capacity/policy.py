@@ -4,6 +4,7 @@ Only explicitly registered background controllers are quiescible. Unknown pods,
 unfinished jobs, and missing observations prevent automatic host retirement.
 """
 
+from .chat import APPLICATIONS
 from .kueue import dependencies
 
 NODES = {"primary": "talos-worker-01", "secondary": "talos-worker-02"}
@@ -13,6 +14,7 @@ AWAKE_ONLY = {
 }
 WAKE_SCHEDULES = {("homelab-data", "apps-db-backup"): "primary"}
 PLATFORM = {
+    *APPLICATIONS,
     ("homelab-cache", "nexus"),
     ("homelab-cache", "nexus-postgres"),
     ("cnpg-system", "cnpg"),
@@ -187,6 +189,10 @@ def classify(host, objects, *, verified_ai_idle=False):
             if (
                 parent["kind"] in {"Deployment", "StatefulSet"}
                 and (ns, parent["name"]) in PLATFORM
+                and (
+                    parent["kind"] == "Deployment"
+                    or (ns, parent["name"]) not in APPLICATIONS
+                )
             ):
                 continue
             if parent["kind"] == "Cluster" and (ns, parent["name"]) == (

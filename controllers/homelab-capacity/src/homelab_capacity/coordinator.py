@@ -8,6 +8,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
+from . import chat
 from .capacity import verify, verify_storage
 from .config import INVENTORY, load
 from .effective import effective
@@ -284,6 +285,16 @@ class Coordinator:
         }
         demand |= host in unreserved_demand(objects, potential)
 
+        chat_activity = None
+        if (
+            host == "primary"
+            and not any(map(chat.enabled, self.config.get("gateways", [])))
+            and any(
+                (d["metadata"]["namespace"], d["metadata"]["name"]) in chat.APPLICATIONS
+                for d in objects.get("deployments", [])
+            )
+        ):
+            blockers.append("Chat activity policy is missing")
         for gateway in self.config.get("gateways", []):
             if gateway["host"] != host:
                 continue
@@ -319,6 +330,9 @@ class Coordinator:
                 if active < 0:
                     raise ValueError("Invalid activity")
                 demand |= active > 0
+                if chat.enabled(gateway):
+                    chat_activity = chat.observe(objects, annotations, active)
+                    demand |= bool(chat_activity["runs"] or chat_activity["pending"])
             except (ValueError, KeyError, TypeError):
                 blockers.append("Gateway activity unavailable: " + gateway["name"])
         holds = self.journal.read(host + "-holds.json", {})
@@ -344,6 +358,7 @@ class Coordinator:
         quiesced = record.get("phase") == "quiesced"
         obs = Observation(
             power=power,
+            chat=chat_activity,
             identity_ok=identity,
             demand=demand,
             blockers=blockers,
@@ -459,6 +474,15 @@ class Coordinator:
         # Quiesce acquires protection separately for each application stage.
         if action == "quiesce":
             self.require_acceptance(host)
+            if host == "primary" and any(
+                map(chat.enabled, self.config.get("gateways", []))
+            ):
+                seen = self.journal.read("gateway-activity.json", {})
+                if not chat.drained(
+                    self.kube, objects, seen.get(chat.NAMESPACE + "/" + chat.GATEWAY, 0)
+                ):
+                    self.states[host].reason = "Waiting for chat gateway to drain"
+                    return
             return self.platform.quiesce(host, objects)
         with self.interlocks[host].guard():
             return self._effect(host, action, objects)
@@ -505,6 +529,12 @@ class Coordinator:
             self.require_acceptance(host)
             # A fresh observation after quiescing closes the submission race.
             fresh = self.observation(host, self.kube.inventory())
+            if fresh.chat is not None:
+                seen = self.journal.read("gateway-activity.json", {})
+                if fresh.chat["last_activity"] > seen.get(
+                    chat.NAMESPACE + "/" + chat.GATEWAY, 0
+                ):
+                    return "cancel"
             if (
                 fresh.demand
                 or fresh.blockers
@@ -649,6 +679,15 @@ class Coordinator:
                 None,
             )
             if lease:
+                # Reopen admission on cancellation, recovery and normal operation.
+                # The gateway stays online and records wake events throughout.
+                if (
+                    chat.enabled(gateway)
+                    and lease["metadata"].get("annotations", {}).get(chat.DRAIN)
+                    and self.states[gateway["host"]].phase
+                    not in {"draining", "stopping"}
+                ):
+                    chat.set_drain(self.kube, lease, "")
                 activity = float(
                     lease["metadata"]
                     .get("annotations", {})
@@ -679,6 +718,16 @@ class Coordinator:
                     mode=self.config["modes"][host],
                     idle_seconds=self.config.get("idle_seconds", 1800),
                 )
+                if obs.chat is not None:
+                    observed[host]["chat"]["idle_remaining_seconds"] = (
+                        None
+                        if state.idle_since is None
+                        else max(
+                            0,
+                            self.config.get("idle_seconds", 1800)
+                            - int(time.monotonic() - state.idle_since),
+                        )
+                    )
                 self.persist(host)  # write-ahead of every external effect
                 if action:
                     try:

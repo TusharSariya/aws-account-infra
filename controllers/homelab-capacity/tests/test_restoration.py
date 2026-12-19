@@ -186,3 +186,32 @@ def test_recovery_ignores_unbound_claims_but_keeps_bound_ones(tmp_path):
     with pytest.raises(RuntimeError, match="Protected storage"):
         Platform(kube, management, journal).restore("secondary", objects)
 
+
+
+def test_open_webui_waits_for_both_storage_and_litellm(tmp_path, monkeypatch):
+    kube, management, journal, objects = setup(tmp_path)
+    record = journal.read("secondary-platform.json")
+    record["objects"] = [
+        {"object": {"metadata": {"name": name}}}
+        for name in ["open-webui", "litellm", "local-path-provisioner"]
+    ]
+    journal.write("primary-platform.json", record)
+    platform = Platform(kube, management, journal)
+    called = []
+    ready = {"local-path-provisioner"}
+
+    def scale(entry, restoring, wait):
+        assert restoring and not wait
+        name = entry["object"]["metadata"]["name"]
+        called.append(name)
+        return name in ready
+
+    monkeypatch.setattr(platform, "scale", scale)
+    platform.restore("primary", objects)
+    assert called == ["local-path-provisioner", "litellm"]
+    assert journal.read("primary-platform.json")["phase"] != "complete"
+    called.clear()
+    ready.update({"litellm", "open-webui"})
+    platform.restore("primary", objects)
+    assert called == ["local-path-provisioner", "litellm", "open-webui"]
+    assert journal.read("primary-platform.json")["phase"] == "complete"

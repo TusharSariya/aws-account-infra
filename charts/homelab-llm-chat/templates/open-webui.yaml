@@ -33,6 +33,8 @@ spec:
     metadata:
       labels:
         app: open-webui
+      annotations:
+        checksum/activity: {{ .Files.Get "chat_activity.py" | sha256sum }}
     spec:
       automountServiceAccountToken: false
       nodeSelector:
@@ -53,6 +55,10 @@ spec:
       containers:
         - name: open-webui
           image: {{ $webuiImage | quote }}
+          # The run registry is process-local. Keep one worker per replica.
+          workingDir: /app/backend
+          command: [python3, -m, uvicorn, chat_activity:app]
+          args: [--app-dir, /opt/chat-activity, --host, "0.0.0.0", --port, {{ .Values.openWebui.port | quote }}, --workers, "1", --forwarded-allow-ips, "*"]
           ports:
             - name: http
               containerPort: {{ .Values.openWebui.port }}
@@ -115,11 +121,17 @@ spec:
             initialDelaySeconds: 30
             periodSeconds: 20
           volumeMounts:
+            - name: activity
+              mountPath: /opt/chat-activity
+              readOnly: true
             - name: data
               mountPath: /app/backend/data
             - name: tmp
               mountPath: /tmp
       volumes:
+        - name: activity
+          configMap:
+            name: open-webui-activity
         - name: data
           persistentVolumeClaim:
             claimName: open-webui-data

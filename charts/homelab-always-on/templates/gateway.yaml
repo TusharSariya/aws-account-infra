@@ -128,6 +128,7 @@ spec:
             - {name: UPSTREAM_HOST, value: {{ .upstream }}}
             - {name: UPSTREAM_PORT, value: {{ .port | quote }}}
             - {name: START_AI, value: {{ .startAI | default false | quote }}}
+            - {name: ACTIVITY_POLICY, value: {{ .activityPolicy | default "" | quote }}}
             - {name: WAKE_PATHS, value: {{ .wakePaths | default "" | quote }}}
             - {name: WAKE_MESSAGE, value: {{ .message | default "" | quote }}}
             - {name: MAX_CONCURRENT_CONNECTIONS, value: {{ .maxConnections | default 256 | quote }}}
