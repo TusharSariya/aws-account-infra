@@ -107,8 +107,12 @@ spec:
           command: [python, /code/gateway.py]
           ports: [{name: http, containerPort: 8080}]
           resources:
+{{- if .resources }}
+{{ toYaml .resources | indent 12 }}
+{{- else }}
             requests: {cpu: 10m, memory: 32Mi}
             limits: {cpu: 250m, memory: 128Mi}
+{{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -126,6 +130,16 @@ spec:
             - {name: START_AI, value: {{ .startAI | default false | quote }}}
             - {name: WAKE_PATHS, value: {{ .wakePaths | default "" | quote }}}
             - {name: WAKE_MESSAGE, value: {{ .message | default "" | quote }}}
+            - {name: MAX_CONCURRENT_CONNECTIONS, value: {{ .maxConnections | default 256 | quote }}}
+            - {name: LISTEN_BACKLOG, value: {{ .listenBacklog | default 128 | quote }}}
+            - {name: SLOT_WAIT_SECONDS, value: {{ .slotWaitSeconds | default "2.0" | quote }}}
+            - {name: IDLE_FLUSH_SECONDS, value: {{ .idleFlushSeconds | default "1.0" | quote }}}
+            - {name: CLIENT_KEEPALIVE_SECONDS, value: {{ .clientKeepaliveSeconds | default "30.0" | quote }}}
+            - {name: UPSTREAM_POOL_MAX_IDLE, value: {{ .upstreamPoolMaxIdle | default 32 | quote }}}
+            - {name: UPSTREAM_POOL_IDLE_SECONDS, value: {{ .upstreamPoolIdleSeconds | default "4.0" | quote }}}
+{{- if .bridgeIdleSeconds }}
+            - {name: BRIDGE_IDLE_SECONDS, value: {{ .bridgeIdleSeconds | quote }}}
+{{- end }}
 {{- if .hold }}
             - {name: HOLD_NAMESPACE, value: {{ .hold.namespace | default "homelab-platform" | quote }}}
             - {name: HOLD_LEASE, value: {{ .hold.lease | quote }}}

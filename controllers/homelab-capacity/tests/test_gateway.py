@@ -331,3 +331,509 @@ def test_hold_also_starts_the_ai_runtime_when_configured(monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_concurrent_spa_asset_burst_succeeds_without_drops():
+    import concurrent.futures
+
+    class AssetBackend(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            payload = ("asset:" + self.path).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_args):
+            pass
+
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), AssetBackend)
+    backend.request_queue_size = 128
+    threading.Thread(target=backend.serve_forever, daemon=True).start()
+    server = gateway(backend.server_address)
+    try:
+        def fetch(i):
+            conn = http.client.HTTPConnection(*server.server_address, timeout=10)
+            try:
+                conn.request("GET", f"/_app/immutable/chunks/chunk-{i}.js")
+                resp = conn.getresponse()
+                return resp.status, resp.read()
+            finally:
+                conn.close()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=50) as ex:
+            results = list(ex.map(fetch, range(100)))
+        assert all(
+            status == 200 and body == f"asset:/_app/immutable/chunks/chunk-{i}.js".encode()
+            for i, (status, body) in enumerate(results)
+        )
+        assert server.activity.active == 0
+        assert server.activity.begins == 100
+    finally:
+        server.shutdown()
+        server.server_close()
+        backend.shutdown()
+        backend.server_close()
+
+
+def test_client_keepalive_reuses_connection_and_releases_activity_when_idle():
+    class KeepAliveBackend(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            body = self.path.encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), KeepAliveBackend)
+    threading.Thread(target=backend.serve_forever, daemon=True).start()
+    server = gateway(backend.server_address)
+    try:
+        conn = http.client.HTTPConnection(*server.server_address, timeout=8)
+        conn.request("GET", "/first")
+        r1 = conn.getresponse()
+        assert r1.status == 200 and r1.read() == b"/first"
+        sock1 = conn.sock.fileno()
+        # Idle keep-alive connection must NOT hold active > 0 between requests.
+        time.sleep(0.05)
+        assert server.activity.active == 0
+
+        conn.request("GET", "/second")
+        r2 = conn.getresponse()
+        assert r2.status == 200 and r2.read() == b"/second"
+        assert conn.sock.fileno() == sock1
+        time.sleep(0.05)
+        assert server.activity.active == 0
+        assert server.activity.begins == 2
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        backend.shutdown()
+        backend.server_close()
+
+
+def test_upstream_pool_reuses_backend_sockets_and_evicts_stale_without_replay():
+    accepted_sockets = []
+    posts_received = []
+    close_after_next = threading.Event()
+    active_backend_sockets = []
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(16)
+    stop_backend = threading.Event()
+
+    def serve_conn(conn):
+        active_backend_sockets.append(conn)
+        conn.settimeout(5.0)
+        buf = b""
+        try:
+            while not stop_backend.is_set():
+                while b"\r\n\r\n" not in buf:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        return
+                    buf += chunk
+                head, buf = buf.split(b"\r\n\r\n", 1)
+                lines = head.decode("iso-8859-1").split("\r\n")
+                method, target, _ = lines[0].split(" ", 2)
+                cl = 0
+                for line in lines[1:]:
+                    if line.lower().startswith("content-length:"):
+                        cl = int(line.split(":", 1)[1].strip())
+                while len(buf) < cl:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        return
+                    buf += chunk
+                body, buf = buf[:cl], buf[cl:]
+                if method == "POST":
+                    posts_received.append((target, body))
+                resp_body = f"ok:{target}".encode()
+                conn.sendall(
+                    (
+                        "HTTP/1.1 200 OK\r\n"
+                        f"Content-Length: {len(resp_body)}\r\n"
+                        "Connection: keep-alive\r\n\r\n"
+                    ).encode()
+                    + resp_body
+                )
+                if close_after_next.is_set():
+                    close_after_next.clear()
+                    # Simulate server closing an idle keep-alive socket after responding.
+                    time.sleep(0.05)
+                    return
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def accept_loop():
+        listener.settimeout(0.2)
+        while not stop_backend.is_set():
+            try:
+                conn, _ = listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            accepted_sockets.append(conn)
+            threading.Thread(target=serve_conn, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=accept_loop, daemon=True).start()
+    server = gateway(listener.getsockname())
+    try:
+        # 5 sequential requests over distinct client connections should reuse 1 pooled upstream socket.
+        for i in range(5):
+            conn = http.client.HTTPConnection(*server.server_address, timeout=8)
+            conn.request("GET", f"/pool/{i}")
+            resp = conn.getresponse()
+            assert resp.status == 200 and resp.read() == f"ok:/pool/{i}".encode()
+            conn.close()
+        assert len(accepted_sockets) == 1
+
+        # Trigger backend to close the idle pooled socket after this request.
+        close_after_next.set()
+        conn = http.client.HTTPConnection(*server.server_address, timeout=8)
+        conn.request("GET", "/trigger-close")
+        assert conn.getresponse().read() == b"ok:/trigger-close"
+        conn.close()
+        time.sleep(0.15)  # Let backend FIN reach the gateway's idle pool.
+
+        # Next POST must evict the stale socket via MSG_PEEK before writing and deliver once.
+        conn = http.client.HTTPConnection(*server.server_address, timeout=8)
+        conn.request("POST", "/submit", b"once-only")
+        resp = conn.getresponse()
+        assert resp.status == 200 and resp.read() == b"ok:/submit"
+        conn.close()
+        assert len(accepted_sockets) == 2
+        assert posts_received == [("/submit", b"once-only")]
+    finally:
+        stop_backend.set()
+        for s in active_backend_sockets:
+            try:
+                s.close()
+            except OSError:
+                pass
+        listener.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_chunked_request_and_incremental_sse_streaming():
+    received_bodies = []
+    release_second_chunk = threading.Event()
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+
+    def backend():
+        conn, _ = listener.accept()
+        with conn:
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                buf += conn.recv(4096)
+            _, buf = buf.split(b"\r\n\r\n", 1)
+            # Read chunked request body
+            decoded = b""
+            while True:
+                while b"\r\n" not in buf:
+                    buf += conn.recv(4096)
+                size_line, buf = buf.split(b"\r\n", 1)
+                size = int(size_line.split(b";", 1)[0].strip(), 16)
+                if size == 0:
+                    while b"\r\n" not in buf:
+                        buf += conn.recv(4096)
+                    break
+                while len(buf) < size + 2:
+                    buf += conn.recv(4096)
+                decoded += buf[:size]
+                buf = buf[size + 2 :]
+            received_bodies.append(decoded)
+
+            # Stream SSE chunks incrementally
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/event-stream\r\n"
+                b"Transfer-Encoding: chunked\r\n"
+                b"Connection: keep-alive\r\n\r\n"
+            )
+            c1 = b"data: first\n\n"
+            conn.sendall(f"{len(c1):x}\r\n".encode() + c1 + b"\r\n")
+            assert release_second_chunk.wait(timeout=5.0)
+            c2 = b"data: second\n\n"
+            conn.sendall(f"{len(c2):x}\r\n".encode() + c2 + b"\r\n0\r\n\r\n")
+
+    t = threading.Thread(target=backend, daemon=True)
+    t.start()
+    server = gateway(listener.getsockname())
+    try:
+        with socket.create_connection(server.server_address, timeout=8) as sock:
+            sock.sendall(
+                b"POST /stream HTTP/1.1\r\n"
+                b"Host: fixture\r\n"
+                b"Transfer-Encoding: chunked\r\n"
+                b"Connection: close\r\n\r\n"
+                b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
+            )
+            received = b""
+            while b"data: first\n\n" not in received:
+                received += sock.recv(4096)
+            # First chunk arrived BEFORE second chunk was even sent!
+            release_second_chunk.set()
+            while b"0\r\n\r\n" not in received:
+                part = sock.recv(4096)
+                if not part:
+                    break
+                received += part
+            assert b"data: second\n\n" in received
+        t.join(timeout=5.0)
+        assert received_bodies == [b"hello world"]
+    finally:
+        listener.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_activity_coalesces_concurrent_burst_into_minimal_lease_patches():
+    from homelab_capacity.gateway import Activity as RealActivity
+
+    act = RealActivity.__new__(RealActivity)
+    act.lock = threading.Lock()
+    act._cond = threading.Condition(act.lock)
+    act.active = 0
+    act.last_activity = 0.0
+    act.healthy = False
+    act.published_active = 0
+    act.published_last_activity = 0.0
+    act._publishing = False
+    act._publish_gen = 0
+    act._publish_error = None
+    act._flush_deadline = None
+    act._stopped = False
+    act._conn = None
+    act.idle_flush_seconds = 0.15
+    act.heartbeat_seconds = 60.0
+
+    patches = []
+    patch_gate = threading.Event()
+    first_patch_entered = threading.Event()
+
+    def fake_patch(active, last_activity):
+        patches.append((active, last_activity))
+        if len(patches) == 1:
+            first_patch_entered.set()
+            patch_gate.wait(timeout=5.0)
+
+    act._patch_lease = fake_patch
+
+    hb = threading.Thread(target=act.heartbeat, daemon=True)
+    # Start a concurrent burst of 50 callers from idle (0 -> 50 -> 0)
+    errors = []
+    barrier = threading.Barrier(50)
+
+    def worker():
+        try:
+            barrier.wait(timeout=5.0)
+            act.begin()
+            time.sleep(0.02)
+            act.finish()
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(50)]
+    for t in threads:
+        t.start()
+    assert first_patch_entered.wait(timeout=5.0)
+    time.sleep(0.05)  # Give all 49 sibling callers time to queue behind the 1 in-flight PATCH
+    patch_gate.set()
+    for t in threads:
+        t.join(timeout=5.0)
+
+    assert not errors
+    # All 50 concurrent arrivals coalesced into ONE single active>0 Lease PATCH!
+    assert len(patches) == 1
+    assert patches[0][0] >= 1
+    assert act.active == 0
+
+    # Now start heartbeat loop; after idle_flush_seconds it must emit 1 active=0 flush.
+    hb.start()
+    try:
+        deadline = time.monotonic() + 3.0
+        while len(patches) < 2 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert any(a == 0 for a, _ in patches[1:])
+        assert act.published_active == 0
+    finally:
+        act.stop()
+        hb.join(timeout=2.0)
+
+
+def test_activity_fail_closed_when_initial_publish_fails():
+    from homelab_capacity.gateway import Activity as RealActivity
+
+    act = RealActivity.__new__(RealActivity)
+    act.lock = threading.Lock()
+    act._cond = threading.Condition(act.lock)
+    act.active = 0
+    act.last_activity = 0.0
+    act.healthy = False
+    act.published_active = 0
+    act.published_last_activity = 0.0
+    act._publishing = False
+    act._publish_gen = 0
+    act._publish_error = None
+    act._flush_deadline = None
+    act._stopped = False
+    act._conn = None
+    act.idle_flush_seconds = 1.0
+    act.heartbeat_seconds = 5.0
+
+    def failing_patch(_active, _last):
+        time.sleep(0.05)
+        raise OSError("apiserver unreachable")
+
+    act._patch_lease = failing_patch
+
+    barrier = threading.Barrier(10)
+    failures = []
+
+    def caller():
+        barrier.wait(timeout=5.0)
+        try:
+            act.begin()
+        except OSError as exc:
+            failures.append(exc)
+
+    threads = [threading.Thread(target=caller) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+
+    assert len(failures) == 10
+    assert act.active == 0
+    assert not act.healthy
+
+
+def test_overload_returns_503_retry_after_and_healthz_bypasses_cap():
+    hold_open = threading.Event()
+    backend_entered = threading.Barrier(2)
+
+    class SlowBackend(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            backend_entered.wait(timeout=5.0)
+            hold_open.wait(timeout=5.0)
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *_args):
+            pass
+
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), SlowBackend)
+    threading.Thread(target=backend.serve_forever, daemon=True).start()
+    server = Server(
+        ("127.0.0.1", 0),
+        Handler,
+        max_connections=2,
+        slot_wait_seconds=0.1,
+    )
+    server.activity = Activity()
+    server.backend = backend.server_address
+    server.wake_paths = set()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        slow_results = []
+
+        def slow_req():
+            c = http.client.HTTPConnection(*server.server_address, timeout=8)
+            try:
+                c.request("GET", "/slow")
+                r = c.getresponse()
+                slow_results.append((r.status, r.read()))
+            finally:
+                c.close()
+
+        t1 = threading.Thread(target=slow_req)
+        t2 = threading.Thread(target=slow_req)
+        t1.start()
+        t2.start()
+        time.sleep(0.15)  # Both slots now occupied
+
+        # Health probe must bypass the proxy concurrency cap immediately.
+        hc = http.client.HTTPConnection(*server.server_address, timeout=2)
+        hc.request("GET", "/_power/healthz")
+        hr = hc.getresponse()
+        assert hr.status == 200 and hr.read() == b"gateway\n"
+        hc.close()
+
+        # Third proxied request must receive graceful 503 with Retry-After: 1 (not TCP drop).
+        oc = http.client.HTTPConnection(*server.server_address, timeout=5)
+        oc.request("GET", "/overflow")
+        orr = oc.getresponse()
+        assert orr.status == 503
+        assert orr.getheader("Retry-After") == "1"
+        orr.read()
+        oc.close()
+
+        hold_open.set()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+        assert slow_results == [(200, b"ok"), (200, b"ok")]
+    finally:
+        hold_open.set()
+        server.shutdown()
+        server.server_close()
+        backend.shutdown()
+        backend.server_close()
+
+
+def test_request_smuggling_and_framing_guards():
+    server = gateway(("127.0.0.1", 1))
+    try:
+        cases = [
+            (b"GET //evil HTTP/1.1\r\nHost: fixture\r\n\r\n", b"HTTP/1.1 400"),
+            (
+                b"POST /a HTTP/1.1\r\nHost: fixture\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
+                b"HTTP/1.1 400",
+            ),
+            (
+                b"POST /a HTTP/1.1\r\nHost: fixture\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n",
+                b"HTTP/1.1 400",
+            ),
+            (
+                b"POST /a HTTP/1.1\r\nHost: fixture\r\nTransfer-Encoding: gzip\r\n\r\n",
+                b"HTTP/1.1 400",
+            ),
+            (
+                b"POST /a HTTP/1.1\r\nHost: fixture\r\nContent-Length: 2000000000\r\n\r\n",
+                b"HTTP/1.1 413",
+            ),
+        ]
+        for raw_req, expected_prefix in cases:
+            with socket.create_connection(server.server_address, timeout=5) as s:
+                s.sendall(raw_req)
+                resp = s.recv(4096)
+                assert resp.startswith(expected_prefix), f"Expected {expected_prefix!r}, got {resp!r}"
+        assert server.activity.begins == 0
+    finally:
+        server.shutdown()
+        server.server_close()
