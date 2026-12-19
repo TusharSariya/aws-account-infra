@@ -3,12 +3,15 @@
 import uuid
 from contextlib import nullcontext
 
+from .chat import APPLICATIONS
 from .config import INVENTORY
 from .policy import AWAKE_ONLY, NODES, PLATFORM
 
 # Quiesce order. Every Deployment in policy.PLATFORM must appear here or its pods
 # survive the quiesce and the host never reaches "quiesced" (blocked at the deadline).
 ORDER = [
+    "open-webui",
+    "litellm",
     "playground-ui",
     "playground-router",
     "nexus",
@@ -121,7 +124,10 @@ class Platform:
             for resource in ["deployments", "statefulsets"]:
                 for obj in objects[resource]:
                     m = obj["metadata"]
-                    if (m["namespace"], m["name"]) in PLATFORM:
+                    if (m["namespace"], m["name"]) in PLATFORM and (
+                        resource == "deployments"
+                        or (m["namespace"], m["name"]) not in APPLICATIONS
+                    ):
                         record["objects"].append({"resource": resource, "object": obj})
             record["cluster"] = next(
                 o
@@ -358,6 +364,7 @@ class Platform:
         # Reconciliation observes readiness without a serial 20-second wait per
         # component. UID/CAS guards and the journal remain authoritative.
         dependencies = {
+            "open-webui": {"local-path-provisioner", "litellm"},
             "cnpg": {"local-path-provisioner"},
             "nexus-postgres": {"local-path-provisioner"},
             "nexus": {"nexus-postgres"},

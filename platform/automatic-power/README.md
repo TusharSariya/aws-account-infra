@@ -1,6 +1,6 @@
 # Retained-worker automatic power management
 
-The live installation uses **automatic** mode with a **300-second idle threshold**.
+The live installation uses **automatic** mode with a **1,800-second idle threshold**.
 Both retained hosts have passed a real timed graceful shutdown; the final cold-wake
 and persistence results are recorded in `evidence-20260922.md`. New installations
 start in read-only `observe` mode and require private commissioning receipts before
@@ -8,7 +8,7 @@ shutdown is permitted. Kueue holds work until its host and dependencies are read
 
 ## Ownership
 
-Ubuntu runs the single power coordinator. It retains worker 01 (VM 102) and worker
+The control-plane VM runs the in-cluster power coordinator. It retains worker 01 (VM 102) and worker
 02 (VM 103), and uses direct management addresses, a restricted Proxmox SSH key,
 and the existing IMM status/wake adapter. No VM creation, deletion, forced power
 off, cluster bootstrap, or storage replacement is part of the controller.
@@ -23,7 +23,7 @@ Transient conflicts retry from fresh observations within the recovery deadline.
 Uncertain shutdowns wait for observed completion without repeating the write;
 unresolved outcomes and identity/storage violations block for explicit inspection. Idle time is monotonic, requires complete
 observations, and resets after process restart, a timeout change, or an observation
-gap. The configured idle period is currently **300 seconds (5 minutes)**. New demand cancels before Talos shutdown;
+gap. The configured idle period is currently **1,800 seconds (30 minutes)**. New demand cancels before Talos shutdown;
 after that point shutdown completes before another wake. Platform snapshots retain
 UIDs, storage bindings, original replicas, schedule settings, and node state.
 
@@ -35,17 +35,11 @@ workloads prevent shutdown. Monitoring and Argo CD remain primary-host services.
 
 ## Idle timeout
 
-The versioned source is `config/environments/kubernetes/homelab/lifecycle-values.yaml`,
-`config.idleTimeoutSeconds`. The management Helm root uses it for AI idling, and
-`render-config.py` copies it to the laptop coordinator's `idle_seconds`. The laptop
-accepts integer values from 60 to 86400 seconds. Update both deployments together.
-The daemon reloads `idle_seconds` and rollout modes between reconciliation cycles;
-a change starts a fresh idle window and leaves an in-progress recovery intact.
-Credential, inventory, and budget changes require a service restart.
-
-Five minutes is the idle threshold, not a forced power-off deadline. Active work,
-backups, maintenance holds, missing telemetry, or unknown workloads block shutdown.
-Graceful application, worker VM, and physical host shutdown follows the idle period.
+The management release sets `coordinator.idleSeconds` in
+`live/kubernetes/homelab-management/always-on.tf`. Graceful shutdown starts after
+30 minutes of verified idle. Mains retirement requires another hour of observed
+host-off time. See the [LLM Chat runbook](../../docs/runbooks/automatic-server-power.md#llm-chat)
+for activity classification, health checks, rollout and recovery.
 
 ## Implementation and acceptance checklist
 

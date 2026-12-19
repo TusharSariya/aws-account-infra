@@ -1,25 +1,25 @@
 # Retained application-server power
 
-The live installation uses automatic mode with a five-minute idle threshold. New
-installations remain in observation until their private acceptance gates pass. The laptop owns the original control-plane
-VM, DNS, access proxies, submission controllers, and power coordinator. Worker VMs
+The live installation uses automatic mode with a 30-minute idle threshold. New
+installations remain in observation until their private acceptance gates pass. The laptop hosts the control-plane VM, which runs DNS, access proxies, submission controllers and the power coordinator. Worker VMs
 102 and 103 and all application disks are retained across physical power cycles.
 
 | Location | Services |
 |---|---|
 | Ubuntu laptop | Main VM, retained-host coordinator, direct IMM/Proxmox management |
 | Laptop control-plane VM | Kubernetes API/etcd, CoreDNS, node networking, Cilium operator, Pi-hole, Tailscale operator/proxies, wake gateways, AI lifecycle, Kueue, ARC controller/listeners, Argo Workflows controller/server |
-| Worker 01 | PostgreSQL/CNPG, Nexus/database, local storage provisioner, backups, capacity collectors, monitoring, Argo CD, preferred job/runner and AI compute |
+| Worker 01 | Open WebUI and LiteLLM, PostgreSQL/CNPG, Nexus/database, local storage provisioner, backups, capacity collectors, monitoring, Argo CD, preferred job/runner and AI compute |
 | Worker 02 | Eligible overflow job/runner compute and node networking while awake |
 
-Run these commands over `ssh laptop-dell-studio`, independently of application DNS:
+Use the main cluster context. The in-cluster coordinator on the control plane
+owns the live journal. The old laptop user service can show stale status.
 
 ```sh
-powerctl="$HOME/.local/share/homelab-capacity/retained/.venv/bin/powerctl"
-config="$HOME/.config/homelab-capacity/coordinator.json"
-"$powerctl" --config "$config" status primary
-"$powerctl" --config "$config" wake primary
-"$powerctl" --config "$config" shutdown secondary
+powerctl() {
+  kubectl -n homelab-platform exec deploy/retained-host-coordinator -- \
+    powerctl --config /run/coordinator-private/private/coordinator.json "$@"
+}
+powerctl status primary
 ```
 
 Normal shutdown leaves demand-driven wake armed. `pause HOST` persists maintenance
@@ -27,14 +27,10 @@ intent and prevents a new wake; `resume HOST` clears it. Pause before physical w
 then request shutdown. An already committed orderly shutdown finishes before wake.
 Active work is never cancelled to satisfy a shutdown request.
 
-The configured idle period is currently **five minutes**. Change
-`config.idleTimeoutSeconds` in
-`config/environments/kubernetes/homelab/lifecycle-values.yaml`, apply the management
-Helm root, and regenerate the coordinator configuration with
-`platform/automatic-power/render-config.py`. Its `idle_seconds` value is reloadable
-without restarting the service. Preserve the intended rollout modes when installing
-a regenerated configuration: the renderer deliberately defaults to observation.
-Idle changes start a fresh window; they never interrupt an in-progress recovery.
+The configured idle period is **30 minutes**. The management release sets
+`coordinator.idleSeconds` in `live/kubernetes/homelab-management/always-on.tf`.
+After orderly host shutdown, mains control requires another **hour** of verified
+off observations before cutting outlet power. Interrupted observations reset that hour.
 
 Only continuous, complete observations count as idle. Active requests, streaming
 connections, user jobs, backups, maintenance holds, and unknown workloads block
@@ -51,27 +47,65 @@ Kueue chooses primary capacity first and secondary capacity for eligible overflo
 secondary CI also waits for primary Nexus. Monitoring and Argo CD remain unavailable
 while primary sleeps, but their retained volumes survive.
 
-For administrative access that also holds primary awake:
+## LLM Chat
+
+The laptop gateway and Tailscale ingress remain available while the primary sleeps.
+Opening or reloading a sleeping chat wakes it. A cold write wakes the server and
+returns 503. Wait for readiness and retry once. The gateway never replays writes.
+Viewing an already loaded conversation, Socket.IO traffic, version checks,
+notifications and browser session renewals do not extend the idle window.
+
+The gateway reports in-flight writes and polls the private Open WebUI run registry
+every five seconds. Runs can outlive the HTTP acknowledgement. The last completion,
+including cancelled tasks and file processing, starts a new idle period on the next
+coordinator observation. Other workloads can extend it. The gateway closes admission
+during drain and acknowledges only after a fresh empty sample. New work cancels
+retirement before shutdown commits. Open WebUI stops before LiteLLM and returns
+after storage and LiteLLM are ready. Keep one Open WebUI replica and one Uvicorn
+worker because the run registry is process-local.
 
 ```sh
-"$powerctl" --config "$config" forward primary --service grafana --local-port 3000 \
-  --admin-kubeconfig "$HOME/.local/share/main-control-plane/private/kubeconfig"
+powerctl status primary | jq '{state: .state | {phase, reason}, primary: .observation.hosts.primary | {demand, blockers, chat}}'
+kubectl -n homelab-services get lease llm-chat-gateway -o json | jq '.metadata.annotations | with_entries(select(.key | startswith("homelab.tfdraw.dev/")))'
 ```
 
-Forwarding explicitly uses the operator credential; the power coordinator credential
-cannot open administrative port forwards. The listener binds only to localhost on the laptop. Use SSH port forwarding from
-your workstation and the service's existing login. Exiting normally releases that
-forward's hold. A crashed client can leave a durable hold, visible in `status`;
-release only its recorded token after confirming the operation has ended.
+The `chat` summary contains epoch seconds for `last_activity`, active HTTP `requests`,
+background `runs`, unfinished writes (`pending`) and `idle_remaining_seconds`.
+A null countdown means the host is not counting down. If activity is unavailable,
+check gateway readiness, Lease owner and renewal, and the configured WebUI wrapper.
+A missing or stale sample while WebUI is expected to run blocks retirement. The
+private endpoint is intentionally inaccessible through the public proxy.
+
+### Rollout and acceptance
+
+1. Reconcile outstanding chat chart changes before deploying. Check the existing
+   PVC identity, models and worker readiness. Avoid restarting a busy WebUI.
+2. Deploy the application chart through the application workflow first. Check that
+   the gateway pod can read `http://open-webui:8080/_power/chat-activity` and
+   that the same path through Tailscale returns 404. Verify authentication.
+3. After the image workflow passes, pin its digest. Apply the management release
+   from main via `homelab-ci-admission` with a primary hold during validation.
+   Use `powerctl hold primary --token chat-rollout --reason chat-validation`
+   before rollout, then check status. Inspect gateway and coordinator readiness,
+   fresh counts while sending a test message, and unchanged activity during
+   background refreshes. Release only this hold with
+   `powerctl release primary --token chat-rollout` when verified.
+4. With no other demand, leave the tab open through the full 30-minute idle
+   period. Confirm orderly worker and host shutdown, then an hour of continuous
+   off before mains retirement. Verify no passive re-wake. Reopen chat and
+   verify the same PVC, conversation history, model list and response streaming.
+5. If validation fails, retain the hold on an awake host and restore the previous
+   management chart and coordinator digest before reverting the WebUI wrapper.
+   Check for an unfinished transition first. Never remove journals or the PVC.
 
 CI infrastructure operations use named Kubernetes Lease holds through
 `scripts/homelab-power-hold.py`. Holds do not expire silently after runner failure.
 An interrupted CI run may therefore keep a host awake until its hold is reviewed
 and explicitly released. Read-only management plans do not require a worker wake.
 
-Recovery uses the laptop's private journals under
-`~/.local/share/homelab-capacity/main/`. Inspect `observations.json`, `HOST.json`,
-`HOST-platform.json`, `HOST-transition.json`, and `journalctl --user -u homelab-coordinator.service` before
+Recovery uses the coordinator PVC mounted under
+`/state/journal/`. Inspect `observations.json`, `HOST.json`,
+`HOST-platform.json`, `HOST-transition.json`, and `kubectl -n homelab-platform logs deploy/retained-host-coordinator` before
 resuming a blocked transition. Restoration checks resource UIDs and storage bindings
 and clears only its own cordon. Never delete a journal to make a blocked transition
 proceed. Never start retired VM100, replace worker disks, or force BMC power off.

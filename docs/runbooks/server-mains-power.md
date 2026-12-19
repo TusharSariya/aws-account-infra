@@ -1,24 +1,25 @@
 # Retained-server mains control
 
-The existing Ubuntu laptop coordinator owns workload retirement, Talos shutdown,
-Proxmox shutdown, IMM wake and optional Globe Suite switching through SmartThings.
+The in-cluster coordinator on the laptop control plane owns workload retirement,
+Talos shutdown, Proxmox shutdown, IMM wake and outlet switching. The live hosts
+use TinyTuya. SmartThings credential guidance below applies to that alternate provider.
 No second controller is installed. Mains control is disabled unless a host has an
-explicit `mains` configuration with `mode: automatic`, verified renewable OAuth
-(or the explicit temporary-credential option below),
+explicit `mains` configuration with `mode: automatic`, valid provider credentials,
 a completed commissioning cycle and matching site evidence. Modes are `disabled`,
 `commissioning`, and `automatic`; legacy `enabled` flags remain readable.
 
 ## Safety contract
 
-Shutdown is: 300 seconds of observed idle; block admissions; quiesce clients before
-databases; confirm database hibernation and pod termination; gracefully shut down
-Talos; observe the worker stopped; verify no other guests, users or active Proxmox
-tasks; request orderly Proxmox shutdown; observe IMM off continuously for 60 seconds;
-then switch each PSU outlet off. Unknown observations reset the off dwell.
+After 30 minutes of verified idle, block admissions, stop clients before databases
+and confirm database hibernation and pod termination. Shut down Talos gracefully.
+Verify the worker has stopped and there are no other guests, users or active
+Proxmox tasks before orderly host shutdown. Automatic operation requires **3,600
+seconds** of continuous verified host-off time before switching the outlets off.
+Unknown observations reset the dwell. Commissioning uses a separate 60-second dwell.
 
-Startup is: confirm all outlets on; wait for IMM; request on only if IMM reports off;
-wait for Proxmox; start the retained worker if needed; verify storage; restore databases
-and dependent applications; reopen admissions and schedules after readiness.
+On startup confirm all outlets are on. Wait for IMM and request power only if it
+reports off. Wait for Proxmox, start the retained worker if needed and verify
+storage. Restore databases and dependent applications before reopening admissions.
 
 New demand before Talos shutdown cancels retirement. After shutdown commits, let it
 finish, then skip mains removal and wake through IMM. Once a cloud write has been
@@ -155,7 +156,7 @@ powerctl --config "$config" commission-mains secondary
 ```
 
 A session needs at least two hours of remaining authorization and lasts 90 minutes.
-It first wakes and verifies readiness, allows normal 300-second idle retirement,
+It first wakes and verifies readiness, allows normal configured idle retirement,
 observes orderly shutdown and mains removal, then automatically requests restoration.
 Only verified restored readiness writes `HOST-mains-acceptance.json`, binding the
 cycle, shutdown operation, timestamps and outlet IDs. No manually asserted success

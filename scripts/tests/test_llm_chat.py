@@ -83,6 +83,16 @@ def test_rendered_chart_enforces_placement_isolation_and_tailscale_ingress():
     assert '@sha256:' in litellm['spec']['template']['spec']['containers'][0]['image']
     assert '@sha256:' in webui['spec']['template']['spec']['containers'][0]['image']
 
+    activity = by_kind_name[('ConfigMap', 'open-webui-activity')]['data']['chat_activity.py']
+    assert activity == (ROOT / 'charts/homelab-llm-chat/chat_activity.py').read_text()
+    pod = webui['spec']['template']
+    assert pod['metadata']['annotations']['checksum/activity']
+    container = pod['spec']['containers'][0]
+    assert container['command'][-1] == 'chat_activity:app'
+    assert container['args'][container['args'].index('--workers') + 1] == '1'
+    assert any(v.get('configMap', {}).get('name') == 'open-webui-activity' for v in pod['spec']['volumes'])
+    assert pod['spec']['automountServiceAccountToken'] is False
+
     pvc = by_kind_name[('PersistentVolumeClaim', 'open-webui-data')]
     assert pvc['metadata']['annotations']['helm.sh/resource-policy'] == 'keep'
     assert pvc['spec']['storageClassName'] == 'worker-local-retain'

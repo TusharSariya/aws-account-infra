@@ -31,6 +31,7 @@ class Observation:
     restore_mains: bool = False
     cloud_healthy: bool = True
     mains_reason: str = ""
+    chat: dict | None = None
 
 
 @dataclass

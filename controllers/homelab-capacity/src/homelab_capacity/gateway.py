@@ -7,6 +7,7 @@ retry response before any request bytes are sent upstream. Never replay a reques
 import asyncio
 import http.client
 import json
+import math
 import os
 import select
 import signal
@@ -15,6 +16,7 @@ import ssl
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid
 from collections import deque
@@ -81,8 +83,62 @@ def _warn(message):
         pass
 
 
+def chat_work(method, target):
+    """Match writes, including uploads and generation, without tracking presence."""
+    path = urllib.parse.unquote(target.split("?", 1)[0]) + "/"
+    return method in {"POST", "PUT", "PATCH", "DELETE"} and not path.startswith(
+        ("/ws/", "/api/v1/auths/sessions/refresh/")
+    )
+
+
+def chat_sample(backend):
+    """No credentials, chat contents, browser traffic or activity side effects."""
+    connection = http.client.HTTPConnection(*backend, timeout=2)
+    try:
+        connection.request("GET", "/_power/chat-activity")
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError("Missing activity endpoint")
+        data = json.loads(response.read(1024))
+        for field in ("runs", "pending"):
+            if type(data[field]) is not int or data[field] < 0:
+                raise ValueError("Invalid activity count")
+        completed = data["completed"]
+        if (
+            type(completed) not in (float, int)
+            or not math.isfinite(completed)
+            or not 0 <= completed <= time.time() + 10
+        ):
+            raise ValueError("Invalid activity timestamp")
+        return {key: data[key] for key in ("runs", "pending", "completed")}
+    finally:
+        connection.close()
+
+
 class Activity:
     """Coalesced Kubernetes Lease publisher with fail-closed 0->1 wake gating."""
+
+    chat_backend = None
+    chat_drain = ""
+    chat_status = ""
+
+    def sample_chat(self):
+        # Acknowledge a drain only after admission has closed, all forwarded
+        # writes finished and a subsequent sample confirms background work ended.
+        with self._cond:
+            drain = self.chat_drain if self.active == 0 else ""
+        try:
+            sample = chat_sample(self.chat_backend)
+            sample["at"] = time.time()
+            sample["drained"] = (
+                drain if not (sample["runs"] or sample["pending"]) else ""
+            )
+            with self._cond:
+                self.last_activity = max(self.last_activity, sample["completed"])
+                self.chat_status = json.dumps(sample)
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+            # Offline is normal when asleep. The coordinator checks replica intent.
+            self.chat_status = ""
 
     def __init__(
         self,
@@ -132,6 +188,11 @@ class Activity:
             {
                 "metadata": {
                     "annotations": {
+                        **(
+                            {"homelab.tfdraw.dev/chat-status": self.chat_status}
+                            if self.chat_backend
+                            else {}
+                        ),
                         "homelab.tfdraw.dev/active": str(active),
                         "homelab.tfdraw.dev/last-activity": str(last_activity),
                     }
@@ -169,9 +230,13 @@ class Activity:
             try:
                 conn.request("PATCH", self.path, body=payload, headers=headers)
                 response = conn.getresponse()
-                response.read(65536)
+                result = response.read(65536)
                 if response.status >= 400:
                     raise RuntimeError(f"Lease patch failed with HTTP {response.status}")
+                if self.chat_backend:
+                    self.chat_drain = json.loads(result)["metadata"]["annotations"].get(
+                        "homelab.tfdraw.dev/chat-drain", ""
+                    )
                 if response.will_close:
                     self._close_conn()
                 return
@@ -303,6 +368,8 @@ class Activity:
                     and now >= self._flush_deadline
                 ):
                     should_flush = True
+            if should_beat and self.chat_backend:
+                self.sample_chat()
             if should_beat or should_flush:
                 try:
                     self.publish()
@@ -894,6 +961,7 @@ class Server:
         self.activity = None
         self.backend = None
         self.wake_paths = set()
+        self.chat_policy = False
         self.wake_message = DEFAULT_WAKE_MESSAGE
         self.start_ai = False
         self.hold = None
@@ -1134,8 +1202,27 @@ class Server:
             req_mode, req_length, is_upgrade, is_expect_100, client_wants_close = (
                 _classify_request_framing(version, headers)
             )
+            navigation = (
+                self.chat_policy
+                and method == "GET"
+                and not is_upgrade
+                and (
+                    "navigate" in _header_values(headers, "sec-fetch-mode")
+                    or (
+                        not _header_values(headers, "sec-fetch-mode")
+                        and any(
+                            "text/html" in v for v in _header_values(headers, "accept")
+                        )
+                    )
+                )
+                and not target.startswith(
+                    ("/_app/", "/static/", "/ws/", "/api/", "/health")
+                )
+            )
             tracked = (
-                not self.wake_paths or target.split("?", 1)[0] in self.wake_paths
+                chat_work(method, target)
+                if self.chat_policy
+                else not self.wake_paths or target.split("?", 1)[0] in self.wake_paths
             )
             if tracked and self.activity is not None:
                 fast = getattr(self.activity, "try_fast_begin", None)
@@ -1148,21 +1235,32 @@ class Server:
 
             use_pool = not (is_upgrade or is_expect_100)
             try:
+                if self.chat_policy and self.activity.chat_drain:
+                    raise OSError("Chat is draining")
                 upstream_reader, upstream_writer = await pool.acquire(
                     self.backend, connect_timeout=3.0, use_pool=use_pool
                 )
             except OSError:
+                if navigation and not acquired:
+                    tracked = True
+                    await asyncio.to_thread(self.activity.begin)
+                    acquired = True
                 note_cold = getattr(self.activity, "note_cold", None)
-                if callable(note_cold):
+                if callable(note_cold) and (acquired or not self.chat_policy):
                     note_cold()
                 try:
                     handler = self.handler_cls(self)
-                    await asyncio.to_thread(handler.start_ai)
+                    if not self.chat_policy:
+                        await asyncio.to_thread(handler.start_ai)
                 except Exception:
                     pass  # Never bypass lifecycle/storage checks.
                 extra = [("Retry-After", "10")]
                 accept_vals = _header_values(headers, "accept")
-                if method == "GET" and any("text/html" in v for v in accept_vals):
+                if navigation or (
+                    not self.chat_policy
+                    and method == "GET"
+                    and any("text/html" in v for v in accept_vals)
+                ):
                     extra.append(("Refresh", "10"))
                 wake_msg = (
                     getattr(self, "wake_message", DEFAULT_WAKE_MESSAGE)
@@ -1523,6 +1621,12 @@ def main():
     )
     server.activity = activity
     server.backend = (os.environ["UPSTREAM_HOST"], int(os.environ["UPSTREAM_PORT"]))
+    policy = os.environ.get("ACTIVITY_POLICY", "")
+    if policy not in ("", "open-webui"):
+        raise ValueError("Unknown activity policy")
+    server.chat_policy = policy == "open-webui"
+    if server.chat_policy:
+        activity.chat_backend = server.backend
     server.start_ai = os.environ.get("START_AI") == "true"
     server.wake_paths = set(filter(None, os.environ.get("WAKE_PATHS", "").split(",")))
     server.wake_message = os.environ.get("WAKE_MESSAGE") or DEFAULT_WAKE_MESSAGE

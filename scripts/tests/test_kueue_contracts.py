@@ -63,6 +63,15 @@ class Contracts(unittest.TestCase):
                 for rule in d['rules']:
                     allowed.update((d['metadata']['namespace'], n) for n in rule['resourceNames'])
         self.assertEqual(sorted(set(PLATFORM) - allowed), [])
+        chat = next(d for d in docs if d['kind'] == 'Role' and d['metadata']['namespace'] == 'homelab-services'
+                    and d['metadata']['name'] == 'retained-host-platform')
+        self.assertEqual(chat['rules'], [
+            {'apiGroups': ['apps'], 'resources': ['deployments'], 'resourceNames': ['open-webui', 'litellm'], 'verbs': ['patch']},
+            {'apiGroups': ['coordination.k8s.io'], 'resources': ['leases'], 'resourceNames': ['llm-chat-gateway'], 'verbs': ['patch']},
+        ])
+        gateway = next(d for d in docs if d['kind'] == 'Deployment' and d['metadata']['name'] == 'llm-chat-gateway')
+        env = gateway['spec']['template']['spec']['containers'][0]['env']
+        self.assertIn({'name': 'ACTIVITY_POLICY', 'value': 'open-webui'}, env)
 
     def test_playground_gateway_owns_one_durable_hold_lease(self):
         live_gateways = json.loads((ROOT/'platform/automatic-power/gateways.json').read_text())

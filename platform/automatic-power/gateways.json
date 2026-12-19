@@ -1,6 +1,7 @@
 [
   {
     "name": "llm-chat-gateway",
+    "activityPolicy": "open-webui",
     "namespace": "homelab-services",
     "host": "primary",
     "upstream": "open-webui.homelab-services.svc.cluster.local",

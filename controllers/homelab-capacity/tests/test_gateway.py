@@ -837,3 +837,89 @@ def test_request_smuggling_and_framing_guards():
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize(
+    "method,path,headers,wakes",
+    [
+        ("GET", "/c/example", {"Accept": "text/html"}, True),
+        ("GET", "/?reload=1", {"Sec-Fetch-Mode": "navigate"}, True),
+        ("GET", "/_app/version.json", {}, False),
+        ("GET", "/api/v1/notifications/inbox/count", {}, False),
+        ("POST", "/api/v1/auths/sessions/refresh/browser?x=1", {}, False),
+        ("POST", "/ws/socket.io/?transport=polling", {}, False),
+        (
+            "GET",
+            "/ws/socket.io/?transport=websocket",
+            {"Upgrade": "websocket", "Connection": "Upgrade"},
+            False,
+        ),
+        ("POST", "/api/chat/completions", {}, True),
+        ("POST", "/api/v1/chat/completions", {}, True),
+        ("POST", "/api/v1/files/", {}, True),
+        ("POST", "/api/v1/chats/example/runs/resume", {}, True),
+    ],
+)
+def test_cold_chat_requests(method, path, headers, wakes):
+    with socket.socket() as unavailable:
+        unavailable.bind(("127.0.0.1", 0))
+        server = gateway(unavailable.getsockname())
+        server.chat_policy = True
+        server.activity.chat_drain = ""
+        client = http.client.HTTPConnection(*server.server_address, timeout=4)
+        try:
+            client.request(method, path, headers=headers)
+            response = client.getresponse()
+            assert response.status == 503 and response.getheader("Retry-After") == "10"
+            response.read()
+            assert server.activity.begins == int(wakes)
+        finally:
+            client.close()
+            server.shutdown()
+            server.server_close()
+
+
+def test_warm_chat_navigation_does_not_extend_idle_and_drain_rejects_writes():
+    received = []
+
+    class Backend(BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append(self.path)
+            self.send_response(204)
+            self.end_headers()
+
+        do_POST = do_GET
+
+        def log_message(self, *_args):
+            pass
+
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), Backend)
+    threading.Thread(target=backend.serve_forever, daemon=True).start()
+    server = gateway(backend.server_address)
+    server.chat_policy = True
+    server.activity.chat_drain = ""
+    try:
+
+        def request(method, path):
+            client = http.client.HTTPConnection(*server.server_address, timeout=4)
+            try:
+                client.request(method, path, headers={"Accept": "text/html"})
+                response = client.getresponse()
+                response.read()
+                return response.status
+            finally:
+                client.close()
+
+        assert request("GET", "/") == 204
+        assert request("GET", "/_power/chat-activity") == 404
+        assert server.activity.begins == 0
+        assert request("POST", "/api/chat/completions") == 204
+        server.activity.chat_drain = "closing"
+        assert request("POST", "/api/chat/completions") == 503
+        assert server.activity.begins == 2
+        assert received == ["/", "/api/chat/completions"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        backend.shutdown()
+        backend.server_close()
