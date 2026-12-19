@@ -1,0 +1,6 @@
+apiVersion: v2
+name: homelab-llm-chat
+description: Private multi-provider LLM chat harness (Open WebUI + LiteLLM Proxy) over Tailscale
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

@@ -1,0 +1,121 @@
+{{- $litellmImage := required "litellm.image is required" .Values.litellm.image }}
+{{- if not (contains "@sha256:" $litellmImage) }}
+{{- fail "litellm.image must carry an immutable @sha256: digest" }}
+{{- end }}
+{{- $configYaml := dict
+  "model_list" .Values.litellm.models
+  "general_settings" (dict "master_key" "os.environ/LITELLM_MASTER_KEY")
+  "litellm_settings" (dict "drop_params" true)
+  | toYaml }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-config
+  namespace: {{ .Release.Namespace }}
+data:
+  config.yaml: |
+{{ $configYaml | indent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm
+  namespace: {{ .Release.Namespace }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: litellm
+  template:
+    metadata:
+      labels:
+        app: litellm
+      annotations:
+        checksum/config: {{ $configYaml | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        homelab.tfdraw.dev/worker-role: primary
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: litellm
+          image: {{ $litellmImage | quote }}
+          args:
+            - --config
+            - /etc/litellm/config.yaml
+            - --port
+            - {{ .Values.litellm.port | quote }}
+            - --host
+            - "0.0.0.0"
+          ports:
+            - name: http
+              containerPort: {{ .Values.litellm.port }}
+          env:
+            - name: HOME
+              value: /tmp
+            - name: TMPDIR
+              value: /tmp
+            - name: XDG_CACHE_HOME
+              value: /tmp/.cache
+            - name: TIKTOKEN_CACHE_DIR
+              value: /tmp/tiktoken
+            - name: LITELLM_TELEMETRY
+              value: "False"
+            - name: LITELLM_LOG
+              value: INFO
+          envFrom:
+            - secretRef:
+                name: {{ .Values.secretName }}
+          resources:
+{{ toYaml .Values.litellm.resources | indent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          readinessProbe:
+            httpGet:
+              path: /health/liveliness
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health/liveliness
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          volumeMounts:
+            - name: config
+              mountPath: /etc/litellm
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: litellm-config
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm
+  namespace: {{ .Release.Namespace }}
+spec:
+  type: ClusterIP
+  selector:
+    app: litellm
+  ports:
+    - name: http
+      port: {{ .Values.litellm.port }}
+      targetPort: http

@@ -1,0 +1,65 @@
+hostname: chat
+secretName: llm-chat-secrets
+gatewayServiceName: llm-chat-gateway
+gatewayServicePort: 8080
+
+storage:
+  className: worker-local-retain
+  size: 10Gi
+
+litellm:
+  image: ""
+  port: 4000
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+      ephemeral-storage: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+      ephemeral-storage: 1Gi
+  models:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: os.environ/OPENAI_API_KEY
+    - model_name: o3-mini
+      litellm_params:
+        model: openai/o3-mini
+        api_key: os.environ/OPENAI_API_KEY
+    - model_name: deepseek-chat
+      litellm_params:
+        model: deepseek/deepseek-chat
+        api_key: os.environ/DEEPSEEK_API_KEY
+    - model_name: deepseek-reasoner
+      litellm_params:
+        model: deepseek/deepseek-reasoner
+        api_key: os.environ/DEEPSEEK_API_KEY
+    - model_name: gemini-2.5-pro
+      litellm_params:
+        model: gemini/gemini-2.5-pro
+        api_key: os.environ/GEMINI_API_KEY
+    - model_name: gemini-2.5-flash
+      litellm_params:
+        model: gemini/gemini-2.5-flash
+        api_key: os.environ/GEMINI_API_KEY
+    - model_name: claude-sonnet-4
+      litellm_params:
+        model: anthropic/claude-sonnet-4-20250514
+        api_key: os.environ/ANTHROPIC_API_KEY
+
+openWebui:
+  image: ""
+  port: 8080
+  authEnabled: true
+  enableSignup: false
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+      ephemeral-storage: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+      ephemeral-storage: 2Gi

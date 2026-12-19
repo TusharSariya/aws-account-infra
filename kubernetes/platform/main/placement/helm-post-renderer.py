@@ -44,6 +44,7 @@ for obj in objects:
     if (obj["kind"], ns, name) in {
         ("Service", "homelab-services", "pihole-dns"),
         ("Ingress", "homelab-services", "pihole"),
+        ("Ingress", "homelab-services", "llm-chat"),
         ("Ingress", "homelab-jobs", "argo"),
         ("Ingress", "homelab-platform", "ai-lifecycle"),
         ("Ingress", "homelab-models", "ollama"),

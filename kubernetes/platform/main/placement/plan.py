@@ -50,6 +50,7 @@ DEPLOYMENTS = {
         "physical-capacity",
         "retained-host-coordinator",
     },
+    "homelab-services": {"litellm", "open-webui"},
     "kueue-system": {"kueue-controller-manager"},
     "local-path-storage": {"local-path-provisioner"},
     "tailscale": {"operator"},

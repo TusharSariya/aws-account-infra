@@ -240,6 +240,7 @@ class GuardTests(unittest.TestCase):
             config = Path(d)
             (config / 'postgres-values.yaml').write_text('postgresImage: test\nbackup: {enabled: false}')
             (config / 'postgres-operator-values.yaml').write_text('image: {tag: test}')
+            (config / 'llm-chat-values.yaml').write_text('litellm: {image: test}\nopenWebui: {image: test}')
             with self.assertRaises(apps.AppError):
                 apps.execute('plan', config)
             run.assert_not_called()
@@ -292,6 +293,7 @@ class GuardTests(unittest.TestCase):
     def test_new_credentials_are_external_and_registry_secret_has_correct_type(self):
         values = dict.fromkeys(apps.SECRET_NAMES, 'a-fixture-only-value-that-is-long-enough')
         values['POSTGRES_BACKUP_CREDENTIALS_B64'] = base64.b64encode(json.dumps({'password': 'p'*43, 'client.crt': 'BEGIN CERTIFICATE fixture', 'client.key': 'PRIVATE KEY fixture'}).encode()).decode()
+        values['LLM_CHAT_SECRETS_B64'] = base64.b64encode(json.dumps({'LITELLM_MASTER_KEY': 'm'*32, 'WEBUI_SECRET_KEY': 'w'*32, 'DEEPSEEK_API_KEY': 'sk-fixture'}).encode()).decode()
         with patch.dict(apps.os.environ, {**values, 'GITHUB_ACTIONS': 'true'}), patch.object(apps, 'run', return_value=b'') as run:
             apps.bootstrap('kubectl')
         manifests = [json.loads(call.args[1]) for call in run.call_args_list if len(call.args) == 2]
@@ -299,8 +301,11 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(registry['type'], 'kubernetes.io/dockerconfigjson')
         config = json.loads(base64.b64decode(registry['data']['.dockerconfigjson']))
         self.assertEqual(base64.b64decode(config['auths']['ghcr.io']['auth']).decode(), values['GHCR_READ_USER'] + ':' + values['GHCR_READ_TOKEN'])
+        llm_chat_secret = next(m for m in manifests if m['metadata']['name'] == 'llm-chat-secrets')
+        self.assertEqual(llm_chat_secret['metadata']['namespace'], 'homelab-services')
+        self.assertEqual(base64.b64decode(llm_chat_secret['data']['DEEPSEEK_API_KEY']).decode(), 'sk-fixture')
         self.assertFalse(any('stringData' in m for m in manifests))
-        for missing in ['GHCR_READ_TOKEN', 'TS_OPERATOR_CLIENT_SECRET', 'POSTGRES_BACKUP_CREDENTIALS_B64']:
+        for missing in ['GHCR_READ_TOKEN', 'TS_OPERATOR_CLIENT_SECRET', 'POSTGRES_BACKUP_CREDENTIALS_B64', 'LLM_CHAT_SECRETS_B64']:
             with patch.dict(apps.os.environ, {**values, 'GITHUB_ACTIONS': 'true', missing: ''}), patch.object(apps, 'run') as run:
                 with self.assertRaises(apps.AppError):
                     apps.bootstrap('kubectl')
