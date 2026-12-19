@@ -20,7 +20,7 @@ jobs:
       units: ${{ steps.select.outputs.units }}
       terraform_dirs: ${{ steps.select.outputs.terraform_dirs }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: ./.github/actions/talos-runner-setup
