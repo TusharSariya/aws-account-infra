@@ -94,6 +94,49 @@ class Contracts(unittest.TestCase):
         self.assertTrue(any(any(t.get('podSelector', {}).get('matchLabels', {}).get('app') == 'ai-lifecycle' for t in rule.get('to', []))
                             for rule in policy['spec']['egress']))
 
+    def test_gateway_chart_exposes_scalable_defaults_and_overrides(self):
+        gateways = [
+            {'name': 'default-gw', 'namespace': 'homelab-services', 'host': 'primary',
+             'upstream': 'app.homelab-services.svc.cluster.local', 'port': 8080},
+            {'name': 'tuned-gw', 'namespace': 'homelab-services', 'host': 'primary',
+             'upstream': 'heavy.homelab-services.svc.cluster.local', 'port': 8080,
+             'maxConnections': 512, 'listenBacklog': 256, 'slotWaitSeconds': 3.5,
+             'idleFlushSeconds': 2.0, 'clientKeepaliveSeconds': 45.0,
+             'upstreamPoolMaxIdle': 64, 'upstreamPoolIdleSeconds': 5.0, 'bridgeIdleSeconds': 900,
+             'resources': {'requests': {'cpu': '25m', 'memory': '64Mi'}, 'limits': {'cpu': '500m', 'memory': '256Mi'}}},
+        ]
+        with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
+            yaml.safe_dump({'gatewayCode': 'pass', 'gateways': gateways}, f)
+        docs = self.render('charts/homelab-always-on', values=f.name, namespace='homelab-platform')
+
+        default_dep = next(d for d in docs if d['kind'] == 'Deployment' and d['metadata']['name'] == 'default-gw')
+        default_c = default_dep['spec']['template']['spec']['containers'][0]
+        default_env = {e['name']: e.get('value') for e in default_c['env']}
+        self.assertEqual(default_env['MAX_CONCURRENT_CONNECTIONS'], '256')
+        self.assertEqual(default_env['LISTEN_BACKLOG'], '128')
+        self.assertEqual(default_env['SLOT_WAIT_SECONDS'], '2.0')
+        self.assertEqual(default_env['IDLE_FLUSH_SECONDS'], '1.0')
+        self.assertEqual(default_env['CLIENT_KEEPALIVE_SECONDS'], '30.0')
+        self.assertEqual(default_env['UPSTREAM_POOL_MAX_IDLE'], '32')
+        self.assertEqual(default_env['UPSTREAM_POOL_IDLE_SECONDS'], '4.0')
+        self.assertNotIn('BRIDGE_IDLE_SECONDS', default_env)
+        self.assertEqual(default_c['resources'], {'requests': {'cpu': '10m', 'memory': '32Mi'},
+                                                  'limits': {'cpu': '250m', 'memory': '128Mi'}})
+
+        tuned_dep = next(d for d in docs if d['kind'] == 'Deployment' and d['metadata']['name'] == 'tuned-gw')
+        tuned_c = tuned_dep['spec']['template']['spec']['containers'][0]
+        tuned_env = {e['name']: e.get('value') for e in tuned_c['env']}
+        self.assertEqual(tuned_env['MAX_CONCURRENT_CONNECTIONS'], '512')
+        self.assertEqual(tuned_env['LISTEN_BACKLOG'], '256')
+        self.assertEqual(tuned_env['SLOT_WAIT_SECONDS'], '3.5')
+        self.assertEqual(tuned_env['IDLE_FLUSH_SECONDS'], '2')
+        self.assertEqual(tuned_env['CLIENT_KEEPALIVE_SECONDS'], '45')
+        self.assertEqual(tuned_env['UPSTREAM_POOL_MAX_IDLE'], '64')
+        self.assertEqual(tuned_env['UPSTREAM_POOL_IDLE_SECONDS'], '5')
+        self.assertEqual(tuned_env['BRIDGE_IDLE_SECONDS'], '900')
+        self.assertEqual(tuned_c['resources'], {'requests': {'cpu': '25m', 'memory': '64Mi'},
+                                                'limits': {'cpu': '500m', 'memory': '256Mi'}})
+
     def test_in_cluster_coordinator_pod_placement_isolation_and_digest_pin(self):
         bad_values = {'coordinator': {'enabled': True, 'image': 'ghcr.io/tusharsariya/homelab-coordinator:latest'}}
         with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
