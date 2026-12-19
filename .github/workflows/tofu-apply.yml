@@ -81,6 +81,7 @@ jobs:
           ODYSSEUS_ADMIN_PASSWORD: ${{ secrets.ODYSSEUS_ADMIN_PASSWORD }}
           SEARXNG_SECRET: ${{ secrets.SEARXNG_SECRET }}
           POSTGRES_BACKUP_CREDENTIALS_B64: ${{ secrets.POSTGRES_BACKUP_CREDENTIALS_B64 }}
+          LLM_CHAT_SECRETS_B64: ${{ secrets.LLM_CHAT_SECRETS_B64 }}
           AI_LIFECYCLE_CREDENTIALS_B64: ${{ secrets.AI_LIFECYCLE_CREDENTIALS_B64 }}
           PLAYGROUND_CREDENTIALS_B64: ${{ secrets.PLAYGROUND_CREDENTIALS_B64 }}
         run: python3 scripts/homelab-apps.py credentials
