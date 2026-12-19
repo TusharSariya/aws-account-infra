@@ -14,6 +14,7 @@ resource "helm_release" "llm_chat" {
     })
   ]
   wait        = true
+  replace     = true
   timeout     = 600
   max_history = 5
   lifecycle {
