@@ -65,6 +65,8 @@ def test_asgi_run_registry_and_file_processing(monkeypatch):
             return json.loads(messages[1]["body"])
 
         await request("/api/v1/auths/sessions/refresh/browser")
+        await request("/api/v1/auths/update/timezone")
+        await request("/api/v1/auths/update/timezone/")
         await request("/ws/socket.io/")
         assert await sample() == {"runs": 0, "pending": 0, "completed": 0}
         assert (

@@ -85,9 +85,11 @@ def _warn(message):
 
 def chat_work(method, target):
     """Match writes, including uploads and generation, without tracking presence."""
-    path = urllib.parse.unquote(target.split("?", 1)[0]) + "/"
-    return method in {"POST", "PUT", "PATCH", "DELETE"} and not path.startswith(
-        ("/ws/", "/api/v1/auths/sessions/refresh/")
+    path = urllib.parse.unquote(target.split("?", 1)[0]).rstrip("/")
+    # WebUI syncs the browser timezone when opening an existing conversation.
+    return method in {"POST", "PUT", "PATCH", "DELETE"} and not (
+        (path + "/").startswith(("/ws/", "/api/v1/auths/sessions/refresh/"))
+        or (method == "POST" and path == "/api/v1/auths/update/timezone")
     )
 
 
