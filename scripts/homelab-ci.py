@@ -32,6 +32,23 @@ def run(args, data=None):
         destination.write_bytes(result.stdout + b'\n' + result.stderr)
         destination.chmod(0o600)
     if result.returncode:
+        diagnostic = ((result.stderr or b'') + b'\n' + (result.stdout or b'')).decode(errors='replace').lower()
+        markers = {'openapi': 'schema-discovery', 'timeout': 'timeout', 'deadline exceeded': 'deadline',
+                   'timed out': 'timeout', 'invalid ownership': 'ownership', 'already exists': 'already-exists',
+                   'another operation': 'pending-operation', 'forbidden': 'forbidden',
+                   'validation': 'validation', 'invalid': 'invalid', 'cannot re-use': 'release-name-in-use',
+                   'not found': 'not-found', 'immutable': 'immutable', 'webhook': 'webhook',
+                   'error while running post render': 'post-render', 'error running post-renderer': 'post-render',
+                   'failed to render': 'render', 'connection refused': 'connection-refused',
+                   'no such host': 'dns', 'state lock': 'state-lock', 'context canceled': 'canceled',
+                   'cannot patch': 'patch', 'conflict': 'conflict'}
+        categories = sorted({value for key, value in markers.items() if key in diagnostic})
+        known = sorted(name for name in (set(RELEASES) | RETIRED_RELEASES)
+                       if f'helm_release.{name}' in diagnostic)
+        if categories:
+            print('CI diagnostic categories: ' + ','.join(categories), file=sys.stderr)
+        if known:
+            print('CI diagnostic releases: ' + ','.join(known), file=sys.stderr)
         # Name only the subcommand words (never paths, flags or output): enough to
         # locate the failing call without exposing private diagnostics.
         words = [str(a) for a in args[1:4] if str(a).isalpha()]
