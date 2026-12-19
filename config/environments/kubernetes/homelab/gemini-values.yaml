@@ -1,0 +1,11 @@
+enabled: false
+migration: false
+gatewayEnabled: false
+expose: false
+syncEnabled: false
+compressionReplicas: 2
+sourceRevision: 9c7349c3232f52e7c59d79a119f9b7f896f9beba
+images:
+  web: ghcr.io/tusharsariya/gemini-studio@sha256:d1ae809f1416ed55713b33de2a869dd9975aa854c7922054e8278e8ed6de83c7
+  compression: ghcr.io/tusharsariya/gemini-studio@sha256:8112ab107b54152674c7ee1aa464fbfbeae868585998ab52b1e074c92ef5bce4
+  sync: ghcr.io/tusharsariya/gemini-studio@sha256:1049c359f830f2c3781a44ea80d1861b33c4b2aedaf62634c2b52e5c5194f749

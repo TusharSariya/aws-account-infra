@@ -14,7 +14,9 @@ resource "helm_release" "always_on" {
         enabled = false
       }
       gatewayCode = file("${path.module}/../../../controllers/homelab-capacity/src/homelab_capacity/gateway.py")
-      gateways    = jsondecode(file("${path.module}/../../../platform/automatic-power/gateways.json"))
+      gateways = [for gateway in jsondecode(file("${path.module}/../../../platform/automatic-power/gateways.json")) :
+        gateway if gateway.name != "gemini-gateway" || yamldecode(file("${local.apps_config}/gemini-values.yaml")).gatewayEnabled
+      ]
       coordinator = {
         idleSeconds = 1800
         capacity = {

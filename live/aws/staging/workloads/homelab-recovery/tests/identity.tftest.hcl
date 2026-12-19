@@ -89,3 +89,24 @@ run "manual_backups_need_no_ca" {
     error_message = "Manual backup mode must expose null identity coordinates."
   }
 }
+
+run "studio_archive_is_upload_only" {
+  command = apply
+  variables {
+    gemini_archive = {
+      bucket  = "fixture-studio-archive"
+      enabled = false
+      ca_pem  = "-----BEGIN CERTIFICATE-----\nmock-public-certificate\n-----END CERTIFICATE-----"
+    }
+  }
+  assert {
+    condition = (
+      !aws_rolesanywhere_profile.gemini["studio"].enabled &&
+      jsondecode(aws_iam_role.gemini["studio"].assume_role_policy).Statement[0].Condition.StringEquals["aws:PrincipalTag/x509Subject/CN"] == "gemini-sync" &&
+      jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[0].Action == "s3:PutObject" &&
+      jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[0].Condition.StringEquals["s3:x-amz-storage-class"] == "DEEP_ARCHIVE" &&
+      alltrue([for path in jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[0].Resource : startswith(path, "arn:aws:s3:::fixture-studio-archive/v1/")])
+    )
+    error_message = "Studio may only upload Deep Archive objects through its own identity."
+  }
+}

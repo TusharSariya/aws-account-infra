@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from homelab_capacity import chat, gateway
-from homelab_capacity.lifecycle import Observation, State, decide
+from homelab_capacity.lifecycle import Observation, State, complete, decide
 from homelab_capacity.platform import ORDER
 from homelab_capacity.policy import classify
 
@@ -290,3 +290,62 @@ def test_coordinator_accepts_only_fresh_chat_observations(tmp_path):
         assert obs.chat["runs"] == runs and obs.demand == bool(runs or pending)
     data["leases"][0]["spec"]["holderIdentity"] = "replaced"
     assert controller.observation("primary", data).blockers
+
+
+def test_studio_batch_extends_idle_without_resetting_foreground_clock():
+    state = State()
+    obs = Observation(
+        power="on",
+        ready=True,
+        identity_ok=True,
+        complete=True,
+        applications={"studio": {"background": 2}},
+    )
+    for t in range(0, 1905, 15):
+        assert decide(state, obs, t, mode="automatic", idle_seconds=1800) is None
+    assert state.idle_since == 0
+    obs.applications["studio"]["background"] = 0
+    assert decide(state, obs, 1905, mode="automatic", idle_seconds=1800) == "quiesce"
+    complete(state, "quiesce")
+    obs.demand = True
+    assert decide(state, obs, 1920, mode="automatic") == "cancel"
+
+
+def test_studio_drain_token_is_specific_to_its_own_gateway():
+    data = objects()
+    data["deployments"].append(
+        {
+            "metadata": {"namespace": chat.NAMESPACE, "name": "gemini-studio"},
+            "spec": {"replicas": 1},
+        }
+    )
+    annotations = {
+        "homelab.tfdraw.dev/last-activity": "3",
+        "homelab.tfdraw.dev/active": "0",
+        chat.DRAIN: "studio",
+    }
+
+    def get(resource, name, namespace):
+        assert (resource, name, namespace) == (
+            chat.LEASE,
+            "gemini-gateway",
+            chat.NAMESPACE,
+        )
+        return {"metadata": {"annotations": annotations}}
+
+    kube = SimpleNamespace(get=get)
+    for token, busy, expected in [
+        ("chat", 0, False),
+        ("studio", 1, False),
+        ("studio", 0, True),
+    ]:
+        annotations[chat.STATUS] = json.dumps(
+            dict(at=time.time(), pending=0, runs=0, background=busy, drained=token)
+        )
+        assert chat.drained(kube, data, 3, "gemini-gateway") is expected
+    assert (
+        ORDER.index("gemini-sync")
+        < ORDER.index("gemini-studio")
+        < ORDER.index("local-path-provisioner")
+    )
+    assert ORDER.index("gemini-compression") < ORDER.index("gemini-studio")

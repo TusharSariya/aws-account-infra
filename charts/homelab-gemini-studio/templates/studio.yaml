@@ -1,0 +1,237 @@
+{{- if .Values.enabled }}
+{{- if not (regexMatch "^ghcr[.]io/tusharsariya/gemini-studio@sha256:[a-f0-9]{64}$" (default "" .Values.images.web)) }}{{ fail "Pin private web digest" }}{{ end }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gemini-data
+  annotations: {helm.sh/resource-policy: keep}
+spec:
+  storageClassName: worker-local-retain
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 64Gi}
+---
+{{- if .Values.migration }}
+{{- if or .Values.expose .Values.syncEnabled }}{{ fail "Migration must be isolated" }}{{ end }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gemini-migration
+  labels: {app: gemini-migration}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  imagePullSecrets: [{name: gemini-ghcr}]
+  nodeSelector:
+    kubernetes.io/hostname: talos-worker-01
+    homelab.tfdraw.dev/storage: local-primary
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: copy
+      image: {{ required "web image required" .Values.images.web }}
+      command: ["sleep", "infinity"]
+      resources:
+        requests: {cpu: 100m, memory: 128Mi}
+        limits: {cpu: "2", memory: 1Gi}
+      securityContext:
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      volumeMounts: [{name: data, mountPath: /data}]
+  volumes:
+    - name: data
+      persistentVolumeClaim: {claimName: gemini-data}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: gemini-migration}
+spec:
+  podSelector: {matchLabels: {app: gemini-migration}}
+  policyTypes: [Ingress, Egress]
+{{- else }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: gemini-studio}
+automountServiceAccountToken: false
+{{- if .Values.expose }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gemini
+  annotations:
+    tailscale.com/proxy-class: primary-applications
+    tailscale.com/tags: tag:gemini
+spec:
+  ingressClassName: tailscale
+  tls: [{hosts: [gemini]}]
+  defaultBackend:
+    service:
+      name: gemini-gateway
+      port: {number: 8080}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: gemini-studio}
+spec:
+  selector: {app: gemini-studio}
+  ports:
+    - {name: http, port: 3000}
+    - {name: activity, port: 3001}
+    - {name: jobs, port: 3002}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: gemini-sync}
+spec:
+  selector: {app: gemini-sync}
+  ports: [{name: sync, port: 8080}]
+{{- range $role, $app := dict "web" "gemini-studio" "compression" "gemini-compression" "sync" "gemini-sync" }}
+{{- $web := eq $role "web" }}
+{{- $sync := eq $role "sync" }}
+{{- $image := required (printf "Missing %s image" $role) (index $.Values.images $role) }}
+{{- if not (regexMatch "^ghcr[.]io/tusharsariya/gemini-studio@sha256:[a-f0-9]{64}$" $image) }}{{ fail "Pin private Studio image digests" }}{{ end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: {{ $app }}}
+spec:
+  replicas: {{ if $web }}1{{ else if $sync }}{{ ternary 1 0 $.Values.syncEnabled }}{{ else }}{{ $.Values.compressionReplicas }}{{ end }}
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: {{ $app }}}
+  template:
+    metadata:
+      labels: {app: {{ $app }}}
+    spec:
+      {{- if $web }}
+      serviceAccountName: gemini-studio
+      {{- end }}
+      automountServiceAccountToken: false
+      imagePullSecrets: [{name: gemini-ghcr}]
+      terminationGracePeriodSeconds: 90
+      nodeSelector:
+        kubernetes.io/hostname: talos-worker-01
+        homelab.tfdraw.dev/worker-role: primary
+        homelab.tfdraw.dev/storage: local-primary
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: {{ $role }}
+          image: {{ $image }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+{{ index $.Values.resources $role | toYaml | indent 12 }}
+          readinessProbe:
+            httpGet: {path: {{ ternary "/live" "/health" $web }}, port: {{ ternary 3000 8080 $web }}}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: {{ ternary 3000 8080 $web }}}
+            initialDelaySeconds: 45
+            periodSeconds: 15
+          env:
+          {{- if not $sync }}
+            - name: CODEC_TOKEN
+              valueFrom: {secretKeyRef: {name: gemini-codec, key: token}}
+          {{- end }}
+          {{- if or $sync $web }}
+            - name: SYNC_TOKEN
+              valueFrom: {secretKeyRef: {name: gemini-transfer, key: token}}
+            - {name: S3_PREFIX, value: v1}
+          {{- end }}
+          {{- if $web }}
+            - {name: GOOGLE_GENAI_USE_VERTEXAI, value: "true"}
+            - {name: GOOGLE_APPLICATION_CREDENTIALS, value: /identity/adc.json}
+            - name: GOOGLE_CLOUD_PROJECT
+              valueFrom: {configMapKeyRef: {name: gemini-federation, key: project}}
+            - {name: STUDIO_ORIGIN, value: "https://gemini.tail2f646b.ts.net"}
+            - {name: SYNC_URL, value: "http://gemini-sync:8080"}
+            - {name: SYNC_ENABLED, value: {{ ternary "1" "" $.Values.syncEnabled | quote }}}
+            - {name: S3_ARCHIVE_ENABLED, value: "true"}
+            - {name: MEGA_ENABLED, value: "true"}
+          {{- else if $sync }}
+            - {name: S3_REGION, value: us-east-1}
+            - {name: AWS_CONFIG_FILE, value: /remote/config}
+            - {name: AWS_EC2_METADATA_DISABLED, value: "true"}
+            - {name: MEGA_STARS_SESSION_FILE, value: /remote/session.json}
+            - name: S3_BUCKET
+              valueFrom: {secretKeyRef: {name: gemini-remote, key: bucket}}
+          {{- else }}
+            - {name: STUDIO_URL, value: "http://gemini-studio:3002"}
+          {{- end }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          {{- if $web }}
+            - {name: data, mountPath: /app/generated-images, subPath: generated-images}
+            - {name: data, mountPath: /app/saved-chats, subPath: saved-chats}
+            - {name: identity, mountPath: /identity, readOnly: true}
+          {{- else if $sync }}
+            - {name: remote, mountPath: /remote, readOnly: true}
+          {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 2Gi}
+      {{- if $web }}
+        - name: data
+          persistentVolumeClaim: {claimName: gemini-data}
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken: {audience: gemini-studio, expirationSeconds: 3600, path: token}
+              - configMap: {name: gemini-federation}
+      {{- else if $sync }}
+        - name: remote
+          secret: {secretName: gemini-remote, defaultMode: 0440}
+      {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: {{ $app }}}
+spec:
+  podSelector: {matchLabels: {app: {{ $app }}}}
+  policyTypes: [Ingress, Egress]
+  {{- if $web }}
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: gemini-gateway}}}]
+      ports: [{port: 3000}, {port: 3001}]
+    - from: [{podSelector: {matchLabels: {app: gemini-compression}}}]
+      ports: [{port: 3002}]
+  {{- else if $sync }}
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: gemini-studio}}}]
+      ports: [{port: 8080}]
+  {{- end }}
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    {{- if or $web $sync }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+      ports: [{port: 443}]
+    {{- end }}
+    {{- if $web }}
+    - to: [{podSelector: {matchLabels: {app: gemini-sync}}}]
+      ports: [{port: 8080}]
+    {{- else if not $sync }}
+    - to: [{podSelector: {matchLabels: {app: gemini-studio}}}]
+      ports: [{port: 3002}]
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

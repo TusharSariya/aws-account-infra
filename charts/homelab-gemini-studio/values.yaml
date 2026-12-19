@@ -1,0 +1,17 @@
+# No ingress or writers until the staged library and identity gates are complete.
+enabled: false
+migration: false
+expose: false
+syncEnabled: false
+compressionReplicas: 2
+images: {}
+resources:
+  web:
+    requests: {cpu: 500m, memory: 1Gi}
+    limits: {cpu: "2", memory: 4Gi}
+  compression:
+    requests: {cpu: "2", memory: 2Gi}
+    limits: {cpu: "4", memory: 6Gi}
+  sync:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "1", memory: 2Gi}

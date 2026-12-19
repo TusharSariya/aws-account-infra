@@ -7,5 +7,16 @@
     "upstream": "open-webui.homelab-services.svc.cluster.local",
     "port": 8080,
     "message": "Waking homelab primary worker for LLM Chat. This page refreshes automatically once ready."
+  },
+  {
+    "name": "gemini-gateway",
+    "activityPolicy": "gemini-studio",
+    "namespace": "homelab-services",
+    "host": "primary",
+    "upstream": "gemini-studio.homelab-services.svc.cluster.local",
+    "port": 3000,
+    "message": "Starting Gemini Studio. This page will refresh automatically.",
+    "ingress": "gemini",
+    "bridgeIdleSeconds": 660
   }
 ]

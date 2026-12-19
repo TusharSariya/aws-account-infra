@@ -13,11 +13,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def tree_digest():
     names = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], cwd=ROOT).split(b'\0')
+    links = {}
+    for record in subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=ROOT).split(b"\0"):
+        if record.startswith(b"160000 "):
+            info, name = record.split(b"\t", 1)
+            links[name] = info.split()[1]
     digest = hashlib.sha256()
     for name in sorted(set(filter(None, names))):
         path = ROOT / os.fsdecode(name)
         digest.update(name + b'\0')
-        digest.update(path.read_bytes() if path.exists() else b'<deleted>')
+        digest.update(links[name] if name in links else path.read_bytes() if path.exists() else b'<deleted>')
         digest.update(b'\0')
     return digest.hexdigest()
 

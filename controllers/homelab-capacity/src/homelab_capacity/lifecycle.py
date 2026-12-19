@@ -32,6 +32,7 @@ class Observation:
     cloud_healthy: bool = True
     mains_reason: str = ""
     chat: dict | None = None
+    applications: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -223,6 +224,9 @@ def decide(
     state.phase = "idle"
     if state.idle_since is None:
         state.idle_since = now
+    if any(app.get("background") for app in obs.applications.values()):
+        state.reason = "Waiting for application background work"
+        return None
     if obs.retirement_ready and (
         state.shutdown_requested or now - state.idle_since >= idle_seconds
     ):

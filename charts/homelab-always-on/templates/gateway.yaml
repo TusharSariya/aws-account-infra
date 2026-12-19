@@ -138,6 +138,10 @@ spec:
             - {name: CLIENT_KEEPALIVE_SECONDS, value: {{ .clientKeepaliveSeconds | default "30.0" | quote }}}
             - {name: UPSTREAM_POOL_MAX_IDLE, value: {{ .upstreamPoolMaxIdle | default 32 | quote }}}
             - {name: UPSTREAM_POOL_IDLE_SECONDS, value: {{ .upstreamPoolIdleSeconds | default "4.0" | quote }}}
+{{- if eq (.activityPolicy | default "") "gemini-studio" }}
+            - name: STUDIO_LOGIN
+              valueFrom: {secretKeyRef: {name: gemini-access, key: login}}
+{{- end }}
 {{- if .bridgeIdleSeconds }}
             - {name: BRIDGE_IDLE_SECONDS, value: {{ .bridgeIdleSeconds | quote }}}
 {{- end }}
@@ -190,6 +194,14 @@ spec:
     - from:
         - namespaceSelector:
             matchLabels: {kubernetes.io/metadata.name: tailscale}
+{{- if .ingress }}
+          podSelector:
+            matchLabels:
+              tailscale.com/managed: "true"
+              tailscale.com/parent-resource-type: ingress
+              tailscale.com/parent-resource-ns: {{ .namespace }}
+              tailscale.com/parent-resource: {{ .ingress }}
+{{- end }}
 {{- range .clients }}
         - podSelector:
             matchLabels: {app: {{ . }}}
@@ -216,5 +228,5 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels: {kubernetes.io/metadata.name: {{ .namespace }}}
-      ports: [{port: {{ .port }}, protocol: TCP}]
+      ports: [{port: {{ .port }}, protocol: TCP}{{ if .ingress }}, {port: 3001, protocol: TCP}{{ end }}]
 {{- end }}

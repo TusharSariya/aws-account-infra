@@ -42,6 +42,10 @@ class GuardTests(unittest.TestCase):
         for path in apps.TF.glob('*.tf'):
             addresses.update('helm_release.' + name for name in
                              re.findall(r'resource "helm_release" "([^"]+)"', path.read_text()))
+        self.assertIn('helm_release.gemini', addresses)
+        addresses.remove('helm_release.gemini')
+        if yaml.safe_load((apps.CONFIG / 'gemini-values.yaml').read_text())['enabled']:
+            addresses.add('helm_release.gemini[0]')
         plan = {'resource_changes': [{'address': address, 'change': {'actions': ['no-op']}}
                                      for address in addresses]}
         self.assertEqual(len(apps.guard_plan(plan)), len(addresses))

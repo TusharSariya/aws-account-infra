@@ -1,0 +1,3 @@
+[submodule "apps/platform/gemini-studio"]
+	path = apps/platform/gemini-studio
+	url = https://github.com/TusharSariya/googleCloudAgentPlatformStudio.git
