@@ -1,10 +1,10 @@
 # Gemini Studio on the primary worker
 
-The deployment switches in `config/environments/kubernetes/homelab/gemini-values.yaml` default to off. The public repository contains only a private Git pointer. Authorized developers can run `git submodule update --init apps/platform/gemini-studio`. Change Studio on its private `homelab/kubernetes` branch, wait for the Homelab Studio workflow and copy all three digests from that same run. Check package visibility and anonymous denial. Update the gitlink and sourceRevision together. Public CI reads the index without cloning Studio.
+Check the active switches in `config/environments/kubernetes/homelab/gemini-values.yaml` before every rollout. The public repository contains only a private Git pointer. Authorized developers can run `git submodule update --init apps/platform/gemini-studio`. Change Studio on its private `homelab/kubernetes` branch, wait for the Homelab Studio workflow and copy all three digests from that same run. Check package visibility and anonymous denial. Update the gitlink and sourceRevision together. Public CI reads the index without cloning Studio.
 
 ## Conditions for rollout
 
-* Repair the secondary host and resolve its Proxmox observation failure. Require the network acceptance and apply gates from #355. Keep its timezone exception. Publish the updated homelab-coordinator image using the existing private image workflow and pin the verified digest in coordinator-values.yaml before registering Studio. Follow [automatic server power](automatic-server-power.md) for the deployment hold, management reconciliation and recovery. Keep the primary held during migration.
+* Studio runs on worker 01. Verify that the primary reports fresh Proxmox observations and that the coordinator sees both gateways. Keep the existing network acceptance and apply gates from #355. Publish the updated homelab-coordinator image using the existing private image workflow and pin the verified digest in coordinator-values.yaml before registering Studio. Follow [automatic server power](automatic-server-power.md) for the deployment hold, management reconciliation and recovery. Keep the primary held during migration.
 * Read current available XFS bytes, project limits, thin pool data and metadata from the capacity collectors while the primary is awake. Require room for a retained 64 GiB claim after the existing reserve, the namespace budget, and current CPU and memory requests plus 4750m and 5632Mi. Recheck under a representative 4K batch. The Kubernetes quota alone cannot establish physical capacity.
 * Back up the active tailnet policy. Give tag:k8s-operator ownership of tag:gemini. Grant only the owner's exact login to tag:gemini on tcp:443. Remove overlapping wildcard, group, network-range and legacy ACL access after reviewing the other services that depend on it. Check the effective policy with Tailscale's policy tests, including a denied non-owner and a denied tagged device. A narrow grant alone cannot override a broad grant. Keep Funnel unavailable. Verify identity headers from the operator and test a spoofed login from a denied device. Compare the gateway Lease before and after denial. The app must stay asleep. See [operator tags](https://tailscale.com/docs/kubernetes-operator/reference/tags).
 * Keep Secrets out of chart values, manifests on disk, workflow output and state. Use the existing private main-cluster kubeconfig for all commands. Create resources in homelab-services. Provision gemini-ghcr as a dockerconfigjson pull Secret with read-only access. Set gemini-access key login to the exact owner login. Create independent random bearer tokens of at least 32 bytes for gemini-codec and gemini-transfer, both under key token. Rotate on a held host with admission closed.
@@ -21,7 +21,7 @@ tofu -chdir=live/google/gemini-studio output -json federation_config |
 
 Before rotating the cluster signer, upload the union of current and replacement public keys through the same root. Verify both key IDs, switch signing, test a newly projected token, wait until old tokens have expired and remove retired keys. Check the subject and audience and verify another service account cannot impersonate Studio. Validate regional Gemini streaming, attachments, Nano Banana edits and Imagen with the new identity and confirm actual billing eligibility before cutover. See [Kubernetes federation](https://cloud.google.com/iam/docs/workload-identity-federation-with-kubernetes).
 
-The homelab-recovery root accepts gemini_archive with the existing bucket, public CA PEM and enabled flag. Use a separate issuer and a leaf with CN gemini-sync. Inspect the resolved trust anchor and policy before enabling. The gemini-remote Secret holds bucket, session.json (a dedicated replayable MEGAJS session), cert.pem, key.pem and config. Use the returned ARNs in the AWS SDK config mounted in the sync worker.
+The homelab-recovery root accepts gemini_archive with the existing bucket, public CA PEM and enabled flag. Use a separate issuer and a leaf with CN gemini-sync. Inspect the resolved trust anchor and policy before enabling. The gemini-remote Secret holds bucket, cert.pem, key.pem, config and a session. With `megaCmd: true`, mount the exported MEGAcmd session as `session`. The sync process copies it into private temporary storage. Never call logout on the shared session. Favorites stay in stars.json and catalog backups. To enable remote favorite sync and explicit starred imports, supply a dedicated MEGAJS session as `session.json` and set `megaCmd: false`. Use the returned ARNs in the AWS SDK config mounted in the sync worker.
 
 ```ini
 [default]
@@ -29,11 +29,11 @@ region = us-east-1
 credential_process = /usr/local/bin/aws_signing_helper credential-process --certificate /remote/cert.pem --private-key /remote/key.pem --trust-anchor-arn TRUST_ANCHOR --profile-arn PROFILE --role-arn ROLE
 ```
 
-Test credential refresh and an upload of a unique disposable original. Confirm DEEP_ARCHIVE and content hash using the independent recovery identity. Exercise a bulk restore with that identity and compare the recovered SHA-256 before accepting backup. Do not grant read, restore or delete to the worker. See the [AWS credential helper](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html).
+Test credential refresh and an upload of a unique disposable original. Confirm DEEP_ARCHIVE and content hash using the independent recovery identity. Exercise a bulk restore with that identity and compare the recovered SHA-256 before accepting backup. The sync role has GetObject on originals for HeadObject verification on lost acknowledgements. This also allows reading temporarily restored originals. Recovery requests belong to a separate operator. The sync role cannot request a restore or delete objects. See the [AWS credential helper](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html).
 
 ## Two-pass migration
 
-1. Set enabled and migration true. Keep expose, gatewayEnabled and syncEnabled false. Apply the application root. Only a network-isolated copy Pod and retained claim should consume primary storage. Verify the claim's node and disk.
+1. For the initial 64 GiB transfer, set enabled and migration true. Keep compact, expose, gatewayEnabled and syncEnabled false. Apply the application root. Only a network-isolated copy Pod and retained claim should consume primary storage. Verify the claim's node and disk.
 2. Prepare the stage and run the transfer below. Keep the source path private. The stage contains personal data, including the review report. The transfer requires Python 3.11 or newer. It rechecks the destination, copies changes, quarantines removed files outside the live trees and verifies all SHA-256 hashes.
 
 ```sh
@@ -45,9 +45,67 @@ python3 scripts/gemini-transfer.py "$stage" --kubeconfig "$KUBECONFIG"
 ```
 
 3. Inspect review.json and failed jobs privately. Preserve unexplained extras. Stop the Mac app and all independent sync or backfill processes, check outstanding operations and repeat both commands. If the source count changed, review the difference before specifying --expected. Never use the old full database reset on this snapshot. Verify the keyword count, SQLite integrity, jobs, stars and chats.
-4. With the updated coordinator pinned, enable the gateway through homelab-management. Keep the hold while telemetry is unavailable. Set migration false and compressionReplicas to zero for the first web start. Keep ingress closed until access checks pass. Verify retained data before raising compressionReplicas to two. Enable sync only after confirming exclusive ownership of both remote destinations. Enable expose last. Confirm https://gemini.tail2f646b.ts.net on the owner's device.
-5. Exercise MEGA upload, favorite/unfavorite conflicts and explicit import twice with a standalone starred fixture. Confirm handle deduplication and preservation of the standalone file. Stop an encoder mid-job and confirm a new token replaces the expired lease. Check dimensions, S2, sidecars and one publication per image.
-6. Release the hold. Confirm no shutdown during active work. Leave both tabs open through 30 minutes of genuine inactivity, check fresh independent drain acknowledgements and worker shutdown before web. Confirm the additional verified-off hour before mains retirement. Cold open, submit a draft while asleep and verify manual resubmission is required. Recheck retained hashes after recovery.
+4. Complete the inventory and catalog cutover below before starting the new web image. With the updated coordinator pinned, enable the gateway through homelab-management. Keep the hold while telemetry is unavailable. Set migration false and compressionReplicas to zero for the first web start. Keep ingress closed until access checks pass. Verify retained data before raising compressionReplicas to two. Enable sync only after confirming exclusive ownership of both remote destinations. Test generation, conditional archive delivery, MEGA retrieval, search, favorites and deletion through a temporary loopback port forward. Restore a fresh backup and complete the volume transition below. Enable expose last. Confirm https://gemini.tail2f646b.ts.net on the owner's device.
+5. In MEGAJS mode, exercise MEGA upload, favorite/unfavorite conflicts and explicit import twice with a standalone starred fixture. Confirm handle deduplication and preservation of the standalone file. Stop an encoder mid-job and confirm a new token replaces the expired lease. Check dimensions, S2, sidecars and one publication per image.
+6. Confirm the operator assigned only tag:gemini, the endpoint is tailnet-only and a tagged client cannot reach it. Release only the primary migration hold using its receipt. Confirm no shutdown during active work. Leave both tabs open through 30 minutes of genuine inactivity, check fresh independent drain acknowledgements and worker shutdown before web. Confirm the additional verified-off hour before mains retirement. Cold open, submit a draft while asleep and verify manual resubmission is required. Recheck retained hashes after recovery.
+
+## JPEG XL catalog cutover
+
+Run the following in the private Studio checkout on the workstation with the original storage configuration and a private working directory. The inventory expects the 7,026-image stage, its SHA256SUMS and a completed transfer. Keep this directory outside Git.
+
+```sh
+set -eu
+umask 077
+work="$HOME/.local/share/gemini-homelab"
+mkdir -p "$work/verify-mega"
+mega-find /banana/jpegxl-max/images --show-handles >"$work/mega.paths"
+mega-get /banana/jpegxl-max/images "$work/verify-mega/"
+node --import tsx cluster/reconcile.ts "$work"
+# After reviewing the missing count and resolving conflicts
+node --import tsx cluster/reconcile.ts "$work" --backfill
+node --import tsx cluster/reconcile.ts "$work"
+node --import tsx cluster/inventory.ts "$work"
+```
+
+For duplicate filenames, fetch each matching handle separately with `mega-get "H:$handle" "$work/$handle/"` into its own empty directory. The inventory selects one matching content hash. Review duplicate nodes manually and leave unrelated nodes alone. Keep the original stage immutable. Compare a sorted `find generated-images saved-chats -type f -exec sha256sum {} +` inventory from /data with the stage manifest to avoid idle timeouts during a silent checksum pass.
+
+Copy catalog.sqlite into /data/catalog.new in the isolated pod. Verify both its SHA-256 and the old database hash against the workstation. Save the old database as /data/before-jxl.sqlite and atomically rename the new file into /data/generated-images/library-index.sqlite. Never repeat the original transfer against the live catalog. Confirm the restored backup and the count of unique verified handles before running the following from the infrastructure repository.
+
+```sh
+kubectl -n homelab-services exec -i gemini-migration -- node - <scripts/gemini-evict.cjs
+kubectl -n homelab-services exec -i gemini-migration -- node - --verified-restore <scripts/gemini-evict.cjs
+```
+
+The eviction pass rechecks local checksums and keeps pending work. The web pod stores only verified JPEG XL data under /cache. Removing that emptyDir is safe. Ordinary downloads use `?download=1`. The standard image URL returns native JPEG XL to clients accepting image/jxl and PNG otherwise. Missing thumbnail sizes use another local size. Never use a gallery request to rebuild an entire thumbnail collection.
+
+## Backup and recovery
+
+The sync role writes conditional encrypted Standard objects under v1/catalog/. OpenTofu expires only that prefix after 30 days. One completed JSON manifest references all SHA-256 checked chunks of a gzip tar bundle. Ignore incomplete bundles. Daily backup runs when Studio is awake. A fresh snapshot gates each coordinator drain. Keep the retained PVC for pending source and encoded bytes.
+
+Run these operations in the private checkout with an independent S3 recovery profile and S3_BUCKET set. Use a new restore directory. Inspect pending uploads against the retained volume before starting any workers.
+
+```sh
+node --import tsx cluster/recover.ts catalog "$manifest_key" "$restore_dir"
+node --import tsx cluster/recover.ts request "$original_name"
+node --import tsx cluster/recover.ts status "$original_name"
+node --import tsx cluster/recover.ts fetch "$original_name" "$new_path" "$restore_dir/generated-images/library-index.sqlite"
+```
+
+Bulk restoration is asynchronous and can incur retrieval and temporary storage charges. Fetch verifies the original against the catalog. Restore thumbnails from the retained copy or run the following once the restored web and sync services are ready. This may download the entire JPEG XL collection.
+
+```sh
+kubectl -n homelab-services exec deploy/gemini-studio -- node --import tsx cluster/rebuild-thumbnails.ts
+```
+
+## Moving to the 10 GiB claim
+
+Measure the working set and backlog. Keep the primary held, close ingress and verify a fresh catalog restore. Drain all queues before copying. Set `compact: true` and `migration: true` with both `syncEnabled` and `expose` false. Apply the application root and wait for the web, compression and sync pods to exit. The isolated migration pod mounts the original gemini-data at /data and the new empty gemini-catalog at /catalog.
+
+```sh
+kubectl -n homelab-services exec -i gemini-migration -- node - <scripts/gemini-compact.cjs
+```
+
+This one-time copy requires 7,026 live entries, a completed backup and no pending files. It checks SQLite integrity and verifies each copied file by SHA-256. Investigate any mismatch before continuing. Keep `compact: true`, set `migration: false` and `syncEnabled: true`, then apply again. Confirm the web pod mounts gemini-catalog, its empty cache repopulates on demand, and all handles and archive receipts remain present. Preserve the old 64 GiB claim and Mac library for rollback. Once the new claim has accepted writes, the old claim is a historical snapshot.
 
 ## Rollback
 

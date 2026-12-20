@@ -1,6 +1,8 @@
 # No ingress or writers until the staged library and identity gates are complete.
 enabled: false
 migration: false
+compact: false
+megaCmd: false
 expose: false
 syncEnabled: false
 compressionReplicas: 2

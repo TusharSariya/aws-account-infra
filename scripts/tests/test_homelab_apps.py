@@ -34,25 +34,31 @@ class GuardTests(unittest.TestCase):
                 apps.schema_readiness('kubectl')
         self.assertEqual(run.call_count, 3)
 
+    def setUp(self):
+        self.addresses = apps.ADDRESSES.copy()
+        if yaml.safe_load((apps.CONFIG / 'gemini-values.yaml').read_bytes())['enabled']:
+            self.addresses.add('helm_release.gemini[0]')
+
     def plan(self, action):
-        return {'resource_changes': [{'address': a, 'change': {'actions': action}} for a in apps.ADDRESSES]}
+        return {'resource_changes': [{'address': a, 'change': {'actions': action}} for a in self.addresses]}
 
     def test_guard_tracks_releases_owned_by_the_application_root(self):
         addresses = set()
         for path in apps.TF.glob('*.tf'):
             addresses.update('helm_release.' + name for name in
                              re.findall(r'resource "helm_release" "([^"]+)"', path.read_text()))
-        self.assertIn('helm_release.gemini', addresses)
-        addresses.remove('helm_release.gemini')
-        if yaml.safe_load((apps.CONFIG / 'gemini-values.yaml').read_text())['enabled']:
-            addresses.add('helm_release.gemini[0]')
+        if 'helm_release.gemini' in addresses:
+            addresses.remove('helm_release.gemini')
+            if yaml.safe_load((apps.CONFIG / 'gemini-values.yaml').read_text())['enabled']:
+                addresses.add('helm_release.gemini[0]')
+        self.assertEqual(addresses, self.addresses)
         plan = {'resource_changes': [{'address': address, 'change': {'actions': ['no-op']}}
                                      for address in addresses]}
         self.assertEqual(len(apps.guard_plan(plan)), len(addresses))
 
     def test_safe_plan_and_forbidden_resource_actions(self):
         for actions in [['create'], ['update'], ['no-op']]:
-            self.assertEqual(len(apps.guard_plan(self.plan(actions))), len(apps.ADDRESSES))
+            self.assertEqual(len(apps.guard_plan(self.plan(actions))), len(self.addresses))
         for actions in [['delete'], ['delete', 'create'], ['forget']]:
             with self.assertRaises(apps.AppError):
                 apps.guard_plan(self.plan(actions))
@@ -120,7 +126,7 @@ class GuardTests(unittest.TestCase):
         plan = self.plan(['no-op'])
         plan['resource_drift'] = [drift]
         with patch.object(Path, 'read_text', return_value=reviews(drift)):
-            self.assertEqual(len(apps.guard_plan(plan)), len(apps.ADDRESSES))
+            self.assertEqual(len(apps.guard_plan(plan)), len(self.addresses))
             changed = deepcopy(plan)
             changed['resource_drift'][0]['change']['after']['metadata']['revision'] = 10
             with self.assertRaises(apps.AppError):
@@ -212,7 +218,7 @@ class GuardTests(unittest.TestCase):
             for address in sorted(apps.RETIRED_ADDRESSES)
         )
         summary = apps.guard_plan(plan)
-        self.assertEqual(len(summary), len(apps.ADDRESSES) + len(apps.RETIRED_ADDRESSES))
+        self.assertEqual(len(summary), len(self.addresses) + len(apps.RETIRED_ADDRESSES))
         for bad_action in (['create'], ['update'], ['delete', 'create']):
             bad = self.plan(['no-op'])
             bad['resource_changes'].append({'address': 'helm_release.ollama', 'change': {'actions': bad_action}})

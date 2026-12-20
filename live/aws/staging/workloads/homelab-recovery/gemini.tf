@@ -38,13 +38,37 @@ resource "aws_iam_policy" "gemini" {
     Statement = [{
       Effect   = "Allow"
       Action   = "s3:PutObject"
-      Resource = [for suffix in ["images/*", "metadata/*", "saved-chats/*", "db/library-index-*.sqlite", "stars.json"] : "arn:aws:s3:::${each.value.bucket}/v1/${suffix}"]
+      Resource = ["arn:aws:s3:::${each.value.bucket}/v1/images/*"]
       Condition = {
-        StringEquals = { "s3:x-amz-storage-class" = "DEEP_ARCHIVE" }
+        StringEquals = { "s3:x-amz-storage-class" = "DEEP_ARCHIVE", "s3:if-none-match" = "*" }
         Bool         = { "aws:SecureTransport" = "true" }
       }
+      }, {
+      Effect   = "Allow"
+      Action   = "s3:PutObject"
+      Resource = ["arn:aws:s3:::${each.value.bucket}/v1/catalog/*"]
+      Condition = {
+        StringEquals = { "s3:x-amz-storage-class" = "STANDARD", "s3:x-amz-server-side-encryption" = "AES256", "s3:if-none-match" = "*" }
+        Bool         = { "aws:SecureTransport" = "true" }
+      }
+      }, {
+      # A lost PUT response requires HeadObject to validate a conditional retry.
+      Effect    = "Allow"
+      Action    = "s3:GetObject"
+      Resource  = ["arn:aws:s3:::${each.value.bucket}/v1/images/*"]
+      Condition = { Bool = { "aws:SecureTransport" = "true" } }
     }]
   })
+}
+resource "aws_s3_bucket_lifecycle_configuration" "gemini_catalog" {
+  for_each = local.gemini
+  bucket   = each.value.bucket
+  rule {
+    id     = "studio-catalog-30-days"
+    status = "Enabled"
+    filter { prefix = "v1/catalog/" }
+    expiration { days = 30 }
+  }
 }
 resource "aws_iam_role" "gemini" {
   for_each             = local.gemini

@@ -90,7 +90,7 @@ run "manual_backups_need_no_ca" {
   }
 }
 
-run "studio_archive_is_upload_only" {
+run "studio_archive_is_conditional_and_catalog_expires" {
   command = apply
   variables {
     gemini_archive = {
@@ -105,8 +105,13 @@ run "studio_archive_is_upload_only" {
       jsondecode(aws_iam_role.gemini["studio"].assume_role_policy).Statement[0].Condition.StringEquals["aws:PrincipalTag/x509Subject/CN"] == "gemini-sync" &&
       jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[0].Action == "s3:PutObject" &&
       jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[0].Condition.StringEquals["s3:x-amz-storage-class"] == "DEEP_ARCHIVE" &&
+      jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[0].Condition.StringEquals["s3:if-none-match"] == "*" &&
+      jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[1].Condition.StringEquals["s3:x-amz-storage-class"] == "STANDARD" &&
+      jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[2].Resource == ["arn:aws:s3:::fixture-studio-archive/v1/images/*"] &&
+      one(one(aws_s3_bucket_lifecycle_configuration.gemini_catalog["studio"].rule).expiration).days == 30 &&
+      one(one(aws_s3_bucket_lifecycle_configuration.gemini_catalog["studio"].rule).filter).prefix == "v1/catalog/" &&
       alltrue([for path in jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[0].Resource : startswith(path, "arn:aws:s3:::fixture-studio-archive/v1/")])
     )
-    error_message = "Studio may only upload Deep Archive objects through its own identity."
+    error_message = "Studio requires conditional archive writes and isolated rolling backups."
   }
 }

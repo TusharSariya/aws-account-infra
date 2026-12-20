@@ -37,12 +37,13 @@ def test_private_source_pointer_matches_release_without_submodule_checkout():
 
 
 def test_isolated_migration_and_production():
-    isolated = render(enabled=True, migration=True, syncEnabled=False, expose=False)
+    isolated = render(enabled=True, migration=True, syncEnabled=False, expose=False, compact=False)
     assert {kind for kind, _ in isolated} == {
         "NetworkPolicy",
         "Pod",
         "PersistentVolumeClaim",
     }
+    assert ("PersistentVolumeClaim", "gemini-catalog") not in isolated
     docs = render(enabled=True, migration=False, expose=True, syncEnabled=True)
     pvc = docs["PersistentVolumeClaim", "gemini-data"]
     assert pvc["spec"]["resources"]["requests"]["storage"] == "64Gi"
@@ -59,12 +60,36 @@ def test_isolated_migration_and_production():
         assert ("persistentVolumeClaim" in str(pod)) == (app == "gemini-studio")
         assert ("gemini-remote" in str(pod)) == (app == "gemini-sync")
         assert ("gemini-federation" in str(pod)) == (app == "gemini-studio")
+    web = docs["Deployment", "gemini-studio"]["spec"]["template"]["spec"]
+    compact = render(enabled=True, migration=False, compact=True, syncEnabled=True)
+    assert compact["PersistentVolumeClaim", "gemini-catalog"]["spec"]["resources"]["requests"]["storage"] == "10Gi"
+    volumes = compact["Deployment", "gemini-studio"]["spec"]["template"]["spec"]["volumes"]
+    assert [v["persistentVolumeClaim"]["claimName"] for v in volumes if "persistentVolumeClaim" in v] == ["gemini-catalog"]
+    assert {"name": "jxl-cache", "emptyDir": {"sizeLimit": "2Gi"}} in web["volumes"]
+    assert {"name": "jxl-cache", "mountPath": "/cache"} in web["containers"][0]["volumeMounts"]
     assert "gemini-transfer" not in str(docs["Deployment", "gemini-compression"])
     assert "ipBlock" not in str(docs["NetworkPolicy", "gemini-compression"])
     ingress = docs["Ingress", "gemini"]
     assert ingress["metadata"]["annotations"]["tailscale.com/tags"] == "tag:gemini"
     assert ingress["spec"]["defaultBackend"]["service"]["name"] == "gemini-gateway"
     assert not any(kind == "Ingress" for kind, _ in render(enabled=True, expose=False))
+
+
+def test_compaction_mounts_both_retained_claims_without_writers_or_ingress():
+    options = dict(enabled=True, migration=True, compact=True, syncEnabled=False, expose=False)
+    docs = render(**options)
+    assert {kind for kind, _ in docs} == {"NetworkPolicy", "Pod", "PersistentVolumeClaim"}
+    pod = docs["Pod", "gemini-migration"]["spec"]
+    claims = {v["name"]: v["persistentVolumeClaim"]["claimName"] for v in pod["volumes"]}
+    mounts = {m["mountPath"]: claims[m["name"]] for m in pod["containers"][0]["volumeMounts"]}
+    assert mounts == {"/data": "gemini-data", "/catalog": "gemini-catalog"}
+    for name in claims.values():
+        claim = docs["PersistentVolumeClaim", name]
+        assert claim["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
+        assert claim["spec"]["storageClassName"] == "worker-local-retain"
+    for flag in ("expose", "syncEnabled"):
+        with pytest.raises(subprocess.CalledProcessError):
+            render(**{**options, flag: True})
 
 
 def test_manifest_disallows_paths_outside_the_stage():
