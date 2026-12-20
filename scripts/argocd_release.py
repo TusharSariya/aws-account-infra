@@ -1,0 +1,656 @@
+"""Guarded Helm adoption and explicit SHA-pinned Argo CD releases."""
+
+import argparse
+import base64
+import hashlib
+import http.client
+import json
+import os
+import re
+import socket
+import ssl
+import subprocess
+import time
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+ARGO = ROOT / "kubernetes/platform/main/argocd"
+TF = ROOT / "live/kubernetes/homelab"
+NS = "homelab-services"
+REPO = "TusharSariya/aws-account-infra"
+UNITS = {"gemini": "helm_release.gemini[0]", "llm-chat": "helm_release.llm_chat"}
+TRACKING = "argocd.argoproj.io/tracking-id"
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def transferred(root=TF):
+    units = []
+    for unit in UNITS:
+        name = unit + ".tf"
+        if (root / name).read_bytes() == (root / "transfers" / name).read_bytes():
+            units.append(unit)
+    require(units != ["llm-chat"], "Gemini must transfer first")
+    return units
+
+
+def application(unit, sha):
+    require(re.fullmatch("[0-9a-f]{40}", sha), "Expected a full Git SHA")
+    obj = yaml.safe_load((ARGO / "applications" / (unit + ".yaml")).read_text())
+    obj["spec"]["source"]["targetRevision"] = sha
+    require(
+        obj["metadata"].get("namespace") == "argocd"
+        and not obj["metadata"].get("finalizers")
+        and not obj.get("operation")
+        and obj["spec"]["project"] == "homelab-apps"
+        and obj["spec"]["syncPolicy"]
+        == {
+            "syncOptions": [
+                "RespectIgnoreDifferences=true",
+                "FailOnSharedResource=true",
+                "Prune=false",
+                "Delete=false",
+            ]
+        },
+        "Unsafe Application settings",
+    )
+    return obj
+
+
+def child_environment():
+    sensitive = {
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "TS_OPERATOR_CLIENT_ID",
+        "TS_OPERATOR_CLIENT_SECRET",
+        "GHCR_READ_USER",
+        "GHCR_READ_TOKEN",
+        "POSTGRES_BACKUP_CREDENTIALS_B64",
+        "LLM_CHAT_SECRETS_B64",
+        "TALOS_SECRETS_B64",
+        "ARGOCD_AUTH_TOKEN",
+        "HOMELAB_RELEASE_TOKEN",
+        "ARGOCD_BACKUP_RECEIPT",
+    }
+    return {k: v for k, v in os.environ.items() if k not in sensitive}
+
+
+def run(*args, data=None, env=None):
+    if env is None:
+        env = child_environment()
+    result = subprocess.run(
+        args, check=False, input=data, capture_output=True, timeout=90, env=env
+    )
+    require(
+        result.returncode == 0,
+        f"{args[0]} {args[1]} failed, private diagnostics suppressed",
+    )
+    return result.stdout
+
+
+def kube(*args, ns=NS, obj=None):
+    data = json.dumps(obj).encode() if obj else None
+    out = run(
+        "kubectl", "-n", ns, "--request-timeout=30s", *args, "-o", "json", data=data
+    )
+    return json.loads(out) if out.strip() else None
+
+
+def documents(data):
+    docs = {}
+    for obj in yaml.safe_load_all(data):
+        if not obj:
+            continue
+        meta = obj["metadata"]
+        key = obj["kind"], meta["name"]
+        require(
+            key not in docs and meta.setdefault("namespace", NS) == NS,
+            "Invalid chart boundary",
+        )
+        require(
+            not meta.get("ownerReferences") and not meta.get("finalizers"),
+            "Unsafe chart ownership",
+        )
+        require(
+            not any(
+                k in meta.get("annotations", {})
+                for k in ("helm.sh/hook", "argocd.argoproj.io/hook")
+            ),
+            "Hooks prohibited",
+        )
+        docs[key] = obj
+    return docs
+
+
+def render(unit):
+    source = application(unit, "0" * 40)["spec"]["source"]
+    chart = ROOT / source["path"]
+    values = chart / source["helm"]["valueFiles"][0]
+    docs = documents(
+        run(
+            "helm",
+            "template",
+            source["helm"]["releaseName"],
+            str(chart),
+            "-n",
+            NS,
+            "-f",
+            str(values),
+        )
+    )
+    rules = next(
+        o["rules"]
+        for o in yaml.safe_load_all((ARGO / "destination.yaml").read_text())
+        if o["kind"] == "Role" and o["metadata"]["name"] == "argocd-adopt"
+    )
+    kinds = {
+        "deployments": "Deployment",
+        "persistentvolumeclaims": "PersistentVolumeClaim",
+        "services": "Service",
+        "ingresses": "Ingress",
+        "serviceaccounts": "ServiceAccount",
+        "configmaps": "ConfigMap",
+        "networkpolicies": "NetworkPolicy",
+    }
+    allowed = {
+        (kinds[r["resources"][0]], n)
+        for r in rules
+        for n in r["resourceNames"]
+        if n.startswith("gemini") == (unit == "gemini")
+    }
+    require(set(docs) == allowed, "Unexpected or missing chart resources")
+    for (kind, name), obj in docs.items():
+        options = (
+            obj["metadata"]
+            .get("annotations", {})
+            .get("argocd.argoproj.io/sync-options")
+        )
+        if kind == "PersistentVolumeClaim":
+            require(options == "Prune=false,Delete=false", "Missing PVC protection")
+        else:
+            require(options is None, "Resource sync overrides prohibited")
+        if kind == "Deployment":
+            pod = obj["spec"]["template"]["spec"]
+            require(
+                pod["nodeSelector"]["homelab.tfdraw.dev/worker-role"] == "primary",
+                "Worker placement changed",
+            )
+            for c in pod["containers"] + pod.get("initContainers", []):
+                require(
+                    re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", c["image"]),
+                    "Image must be pinned",
+                )
+    return docs
+
+
+def snapshot(unit, adopting, after=False):
+    """Verify retained release, API-defaulted dry run, protected identities and credentials."""
+    app = application(unit, "0" * 40)
+    release = app["metadata"]["name"]
+    docs = render(unit)
+    retained = run("helm", "get", "manifest", release, "-n", NS)
+    old = documents(retained)
+    require(old.keys() == docs.keys(), "Retained Helm inventory differs")
+    evidence = {"helm": hashlib.sha256(retained).hexdigest(), "storage": {}, "pods": {}}
+    for key, obj in docs.items():
+        kind, name = key
+        live = kube("get", kind, name)
+        meta = live["metadata"]
+        annotations = meta.get("annotations", {})
+        require(
+            not meta.get("deletionTimestamp")
+            and not meta.get("ownerReferences")
+            and annotations.get("meta.helm.sh/release-name") == release
+            and annotations.get("meta.helm.sh/release-namespace") == NS,
+            f"Unexpected owner for {name}",
+        )
+        group = obj["apiVersion"].split("/")[0] if "/" in obj["apiVersion"] else ""
+        tracking = f"{release}:{group}/{kind}:{NS}/{name}"
+        require(
+            annotations.get(TRACKING) == (None if adopting and not after else tracking),
+            f"Unexpected tracking for {name}",
+        )
+        if adopting or kind == "PersistentVolumeClaim":
+            for field in ("apiVersion", "spec", "data", "automountServiceAccountToken"):
+                require(
+                    obj.get(field) == old[key].get(field),
+                    f"Retained {field} differs for {name}",
+                )
+            expected = kube("apply", "--dry-run=server", "-f", "-", obj=obj)
+            for field in ("spec", "data", "automountServiceAccountToken"):
+                require(
+                    live.get(field) == expected.get(field),
+                    f"Live {field} would change for {name}",
+                )
+        if kind == "PersistentVolumeClaim":
+            spec = live["spec"]
+            volume = kube("get", "pv", spec["volumeName"])
+            pv = volume["spec"]
+            terms = pv["nodeAffinity"]["required"]["nodeSelectorTerms"]
+            require(
+                live["status"]["phase"] == volume["status"]["phase"] == "Bound"
+                and spec["storageClassName"]
+                == pv["storageClassName"]
+                == "worker-local-retain"
+                and pv["claimRef"]["uid"] == meta["uid"]
+                and pv["persistentVolumeReclaimPolicy"] == "Retain"
+                and all(
+                    {
+                        "key": "kubernetes.io/hostname",
+                        "operator": "In",
+                        "values": ["talos-worker-01"],
+                    }
+                    in t.get("matchExpressions", [])
+                    for t in terms
+                )
+                and terms,
+                "Unsafe storage binding",
+            )
+            evidence["storage"][name] = [
+                meta["uid"],
+                spec["volumeName"],
+                volume["metadata"]["uid"],
+            ]
+        if kind == "Deployment":
+            pods = kube("get", "pods", "-l", "app=" + name)["items"]
+            require(
+                live["status"].get("readyReplicas", 0)
+                == live["spec"]["replicas"]
+                == len(pods)
+                > 0
+                and all(
+                    p["spec"]["nodeName"] == "talos-worker-01"
+                    and not p["metadata"].get("deletionTimestamp")
+                    for p in pods
+                ),
+                f"Workload unavailable: {name}",
+            )
+            evidence["pods"][name] = sorted(p["metadata"]["uid"] for p in pods)
+    keys = (
+        {
+            "gemini-ghcr": [".dockerconfigjson"],
+            "gemini-codec": ["token"],
+            "gemini-transfer": ["token"],
+            "gemini-remote": ["bucket", "config"],
+        }
+        if unit == "gemini"
+        else {"llm-chat-secrets": ["WEBUI_SECRET_KEY", "LITELLM_MASTER_KEY"]}
+    )
+    for secret, names in keys.items():
+        data = kube("get", "secret", secret)["data"]
+        require(all(data.get(k) for k in names), f"Missing inputs in {secret}")
+    if unit == "gemini":
+        require(
+            kube("get", "configmap", "gemini-federation")["data"].get("project"),
+            "Federation unavailable",
+        )
+    return evidence
+
+
+def backup(unit, directory, data):
+    """Keep private recovery material outside Git. Data must be an application-consistent export."""
+    require(
+        not directory.is_relative_to(ROOT) and not data.is_relative_to(ROOT),
+        "Use private paths outside Git",
+    )
+    require(
+        data.is_file() and data.stat().st_size > 0,
+        "Missing verified application data export",
+    )
+    directory.mkdir(mode=0o700)
+    state = run("tofu", "-chdir=" + str(TF), "state", "pull")
+    (directory / "state.json").write_bytes(state)
+    release = application(unit, "0" * 40)["metadata"]["name"]
+    history = kube("get", "secrets", "-l", f"owner=helm,name={release}")
+    require(
+        any(h["metadata"]["labels"]["status"] == "deployed" for h in history["items"]),
+        "No deployed Helm revision",
+    )
+    (directory / "helm.json").write_text(json.dumps(history))
+    with data.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    receipt = {
+        "unit": unit,
+        "time": time.time(),
+        "state": hashlib.sha256(state).hexdigest(),
+        "data": digest,
+        "snapshot": snapshot(unit, True),
+    }
+    (directory / "receipt.json").write_text(json.dumps(receipt))
+
+
+def check_backup(receipt, unit, state, before):
+    require(
+        receipt["unit"] == unit
+        and 0 <= time.time() - receipt["time"] < 86400
+        and re.fullmatch("[0-9a-f]{64}", receipt["data"])
+        and receipt["state"] == hashlib.sha256(state).hexdigest()
+        and receipt["snapshot"] == before,
+        "Backup stale or adoption identities changed",
+    )
+
+
+def github(token, endpoint, *args):
+    return json.loads(
+        run(
+            "gh",
+            "api",
+            f"repos/{REPO}/{endpoint}",
+            *args,
+            env={**child_environment(), "GH_TOKEN": token},
+        )
+    )
+
+
+def retain(token, sha):
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    pr = event["pull_request"]
+    live = github(token, "pulls/" + str(pr["number"]))
+    require(
+        live["state"] == "open"
+        and not live["draft"]
+        and live["base"]["ref"] == "main"
+        and live["base"]["repo"]["full_name"] == REPO
+        and event.get("action") == "labeled"
+        and event.get("label", {}).get("name") == "apply"
+        and event.get("sender", {}).get("login") == REPO.split("/")[0]
+        and os.environ.get("GITHUB_ACTOR") == event["sender"]["login"]
+        and live["head"]["repo"]["full_name"] == REPO
+        and live["head"]["sha"] == pr["head"]["sha"]
+        and live["merge_commit_sha"] == sha
+        and "apply" in {label["name"] for label in live["labels"]},
+        "Stale or unapproved apply event",
+    )
+    reviews = github(token, f"pulls/{pr['number']}/reviews?per_page=100")
+    votes = {
+        r["user"]["login"]: r["state"]
+        for r in reviews
+        if r["commit_id"] == live["head"]["sha"]
+        and r["author_association"] in {"OWNER", "MEMBER", "COLLABORATOR"}
+        and r["state"] in {"APPROVED", "DISMISSED", "CHANGES_REQUESTED"}
+    }
+    require(
+        len(reviews) < 100
+        and not any(v in {"CHANGES_REQUESTED", "DISMISSED"} for v in votes.values()),
+        "Current head has an unresolved review",
+    )
+    # The prod environment accepts PR merge refs. Require a fresh owner
+    # label event even when GitHub has no required reviewers configured.
+    require(
+        github(token, "environments/prod")["name"] == "prod",
+        "Missing production environment",
+    )
+    rules = [
+        github(token, "rulesets/" + str(r["id"]))
+        for r in github(token, "rulesets")
+        if r["target"] == "tag" and r["enforcement"] == "active"
+    ]
+    require(
+        any(
+            r["conditions"].get("ref_name")
+            == {"include": ["refs/tags/homelab-release-*"], "exclude": []}
+            and {"update", "deletion"} <= {v["type"] for v in r["rules"]}
+            and not r.get("bypass_actors")
+            for r in rules
+        ),
+        "Missing protected release tag ruleset",
+    )
+    ref = "tags/homelab-release-" + sha
+    if not github(token, "git/matching-refs/" + ref):
+        github(token, "git/refs", "-f", "ref=refs/" + ref, "-f", "sha=" + sha)
+    require(
+        github(token, "git/ref/" + ref)["object"]["sha"] == sha, "Release tag mismatch"
+    )
+
+
+def healthy(app, sha):
+    status = app.get("status", {})
+    sync = status.get("sync", {})
+    operation = status.get("operationState", {})
+    return (
+        not app.get("operation")
+        and sync.get("status") == "Synced"
+        and sync.get("revision") == sha
+        and status.get("health", {}).get("status") == "Healthy"
+        and operation.get("phase") == "Succeeded"
+        and operation.get("syncResult", {}).get("revision") == sha
+    )
+
+
+def api(token, name=None, payload=None):
+    """Use an authenticated localhost tunnel. Keep the Argo token out of process arguments."""
+    cert = kube("get", "secret", "argocd-secret", ns="argocd")["data"]["tls.crt"]
+    context = ssl.create_default_context(cadata=base64.b64decode(cert).decode())
+    with subprocess.Popen(
+        [
+            "kubectl",
+            "-n",
+            "argocd",
+            "port-forward",
+            "--address=127.0.0.1",
+            "svc/argocd-server",
+            ":443",
+        ],
+        env=child_environment(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as proc:
+        try:
+            import select
+
+            require(
+                select.select([proc.stdout], [], [], 20)[0],
+                "Argo CD tunnel unavailable",
+            )
+            port = int(re.search(rb"127.0.0.1:(\d+)", proc.stdout.readline())[1])
+            with (
+                socket.create_connection(("127.0.0.1", port), 30) as raw,
+                context.wrap_socket(raw, server_hostname="argocd-server") as tls,
+            ):
+                conn = http.client.HTTPConnection("argocd-server", timeout=30)
+                conn.sock = tls
+                path = (
+                    "/api/v1/applications/" + name
+                    if name
+                    else "/api/v1/session/userinfo"
+                )
+                conn.request(
+                    "POST" if payload else "GET",
+                    path + ("/sync" if payload else ""),
+                    body=json.dumps(payload) if payload else None,
+                    headers={
+                        "Authorization": "Bearer " + token,
+                        "Content-Type": "application/json",
+                    },
+                )
+                response = conn.getresponse()
+                require(
+                    response.status == 200,
+                    f"Argo CD request failed ({response.status})",
+                )
+                return json.loads(response.read())
+        finally:
+            proc.terminate()
+
+
+def changed(unit, paths):
+    source = application(unit, "0" * 40)["spec"]["source"]
+    targets = {
+        f"config/environments/kubernetes/homelab/{unit}-values.yaml",
+        f"kubernetes/platform/main/argocd/applications/{unit}.yaml",
+    }
+    return any(
+        path.startswith(source["path"] + "/") or path in targets for path in paths
+    )
+
+
+def prepare(private, summary, credentials):
+    units = transferred()
+    if not units:
+        return []
+    require(
+        os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ["GITHUB_REPOSITORY"] == REPO,
+        "Only trusted application CI can synchronize",
+    )
+    sha = os.environ["GITHUB_SHA"]
+    require(
+        run("git", "rev-parse", "HEAD").decode().strip() == sha,
+        "Checkout revision mismatch",
+    )
+    hold = json.loads((private / "power-hold.json").read_text())
+    lease = kube("get", "lease", hold["name"], ns="homelab-platform")
+    require(
+        lease["metadata"]["uid"] == hold["uid"]
+        and lease["spec"]["holderIdentity"] == "github-" + os.environ["GITHUB_RUN_ID"]
+        and hold["hosts"] == "primary"
+        and lease["metadata"]["labels"]["homelab.tfdraw.dev/power-hold"] == "true"
+        and lease["metadata"]["annotations"]["homelab.tfdraw.dev/hosts"] == "primary",
+        "Worker hold missing",
+    )
+    paths = (
+        run("git", "diff", "--name-only", "-z", "HEAD^1", "HEAD").decode().split("\0")
+    )
+    adopting_any = any(x["actions"] == ["forget"] for x in summary)
+    pods = kube("get", "pods", ns="argocd")["items"]
+    require(
+        {p["metadata"]["labels"]["app.kubernetes.io/name"] for p in pods}
+        == {
+            "argocd-application-controller",
+            "argocd-server",
+            "argocd-redis",
+            "argocd-repo-server",
+        }
+        and len(pods) == 4
+        and all(
+            p["spec"].get("nodeName") == "talos-cp-01"
+            and not p["metadata"].get("deletionTimestamp")
+            and any(
+                c["type"] == "Ready" and c["status"] == "True"
+                for c in p["status"]["conditions"]
+            )
+            for p in pods
+        ),
+        "Argo CD placement incomplete",
+    )
+    pending = []
+    for unit in units:
+        desired = application(unit, sha)
+        name = desired["metadata"]["name"]
+        current = kube(
+            "get", "applications.argoproj.io", name, "--ignore-not-found", ns="argocd"
+        )
+        adopting = any(
+            x["resource"] == UNITS[unit] and x["actions"] == ["forget"] for x in summary
+        )
+        require(adopting == (current is None), "Ownership mismatch, freeze and recover")
+        if current:
+            previous = current["spec"]["source"]["targetRevision"]
+            require(
+                not current["metadata"].get("finalizers")
+                and not current.get("operation")
+                and current["spec"] == application(unit, previous)["spec"],
+                "Unexpected live Application policy",
+            )
+            if adopting_any:
+                require(
+                    not changed(unit, paths),
+                    "Do not combine a release with another adoption",
+                )
+                require(
+                    healthy(current, previous),
+                    "Gemini must be healthy before chat transfer",
+                )
+                continue
+            if not changed(unit, paths):
+                continue
+        kube("apply", "--dry-run=server", "-f", "-", ns="argocd", obj=desired)
+        before = snapshot(unit, adopting)
+        if adopting:
+            check_backup(
+                json.loads(credentials["ARGOCD_BACKUP_RECEIPT"]),
+                unit,
+                run("tofu", "-chdir=" + str(TF), "state", "pull"),
+                before,
+            )
+        pending.append((unit, desired, adopting, before))
+    if not pending:
+        return []
+    require(
+        credentials["ARGOCD_AUTH_TOKEN"] and credentials["HOMELAB_RELEASE_TOKEN"],
+        "Missing release credentials",
+    )
+    user = api(credentials["ARGOCD_AUTH_TOKEN"])
+    require(
+        user.get("loggedIn") and user.get("username") == "release-ci",
+        "Expected release-ci identity",
+    )
+    retain(credentials["HOMELAB_RELEASE_TOKEN"], sha)
+    return pending
+
+
+def finish(pending, token):
+    for unit, desired, adopting, before in pending:
+        sha = desired["spec"]["source"]["targetRevision"]
+        name = desired["metadata"]["name"]
+        kube("apply", "-f", "-", ns="argocd", obj=desired)
+        live = api(token, name)
+        require(
+            live["spec"] == desired["spec"]
+            and not live["metadata"].get("finalizers")
+            and not live.get("operation"),
+            "Refusing unsafe synchronization",
+        )
+        api(
+            token,
+            name,
+            {
+                "revision": sha,
+                "prune": False,
+                "dryRun": False,
+                "syncOptions": {"items": desired["spec"]["syncPolicy"]["syncOptions"]},
+            },
+        )
+        deadline = time.monotonic() + 900
+        while time.monotonic() < deadline:
+            app = kube("get", "applications.argoproj.io", name, ns="argocd")
+            operation = app.get("status", {}).get("operationState", {})
+            if healthy(app, sha):
+                break
+            if not app.get("operation") and operation.get("phase") in {
+                "Failed",
+                "Error",
+            }:
+                raise ValueError(
+                    "Argo CD sync failed, freeze releases and follow recovery procedure"
+                )
+            time.sleep(5)
+        else:
+            raise ValueError("Timed out waiting for the pinned revision")
+        after = snapshot(unit, adopting, after=True)
+        require(
+            after["storage"] == before["storage"] and (not adopting or before == after),
+            "Identity changed during synchronization",
+        )
+        print(f"{name} Synced and Healthy at {sha}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("unit", choices=UNITS)
+    parser.add_argument("--backup", type=Path)
+    parser.add_argument("--verified-data", type=Path)
+    args = parser.parse_args()
+    os.umask(0o077)
+    if args.backup and args.verified_data:
+        backup(args.unit, args.backup.resolve(), args.verified_data.resolve())
+    elif args.backup or args.verified_data:
+        parser.error("Backup needs both a new private directory and a verified export")
+    else:
+        snapshot(args.unit, True)
+        print(f"{args.unit} live Helm and storage preflight passed")

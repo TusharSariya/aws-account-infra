@@ -98,6 +98,6 @@ These steps require an explicitly approved temporary host wake:
 
 A configuration change is deployed only after the guarded apply and acceptance
 checks pass; successful rendering alone does not update Helm release metadata.
-The CI/admission root additionally requires an empty follow-up plan. Argo CD has
-no Applications or repository credentials and does not own these releases.
-Monitoring and GitOps pause while primary sleeps.
+The CI/admission root additionally requires an empty follow-up plan. See the
+[Argo CD migration gates](argocd-migration.md) for staged ownership changes.
+Monitoring pauses while primary sleeps.

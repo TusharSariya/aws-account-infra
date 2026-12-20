@@ -38,6 +38,8 @@ class GuardTests(unittest.TestCase):
         self.addresses = apps.ADDRESSES.copy()
         if yaml.safe_load((apps.CONFIG / 'gemini-values.yaml').read_bytes())['enabled']:
             self.addresses.add('helm_release.gemini[0]')
+        from argocd_release import transferred, UNITS
+        self.addresses.difference_update(UNITS[u] for u in transferred())
 
     def plan(self, action):
         return {'resource_changes': [{'address': a, 'change': {'actions': action}} for a in self.addresses]}

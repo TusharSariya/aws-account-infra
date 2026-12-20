@@ -141,6 +141,8 @@
         "live/kubernetes/homelab/",
         "config/environments/kubernetes/homelab/",
         "scripts/homelab-apps.py",
+        "scripts/argocd_release.py",
+        "kubernetes/platform/main/argocd/applications/",
         "scripts/issue-capacity-credentials.py",
         "scripts/quota-acceptance.py",
         ".github/workflows/homelab-quota-acceptance.yml",

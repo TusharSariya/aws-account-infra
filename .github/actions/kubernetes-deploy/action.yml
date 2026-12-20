@@ -25,6 +25,15 @@ inputs:
   llm-chat-secrets-b64:
     description: Dedicated LLM chat internal and provider API keys
     default: ''
+  argocd-token:
+    description: Restricted release-ci token
+    default: ''
+  release-token:
+    description: Repository token for release tag creation and protection checks
+    default: ''
+  backup-receipt:
+    description: Private receipt for the current adoption
+    default: ''
 runs:
   using: composite
   steps:
@@ -98,6 +107,10 @@ runs:
         POSTGRES_BACKUP_CREDENTIALS_B64: ${{ inputs.postgres-credentials-b64 }}
         LLM_CHAT_SECRETS_B64: ${{ inputs.llm-chat-secrets-b64 }}
       run: uv run --with PyYAML==6.0.3 python scripts/homelab-apps.py bootstrap --private "$PRIVATE"
+    - uses: azure/setup-helm@v4.3.1
+      if: inputs.mode == 'apply'
+      with:
+        version: v3.19.0
     - name: Apply exact saved plan and inspect state for credentials
       if: inputs.mode == 'apply'
       shell: bash
@@ -110,7 +123,10 @@ runs:
         GH_TOKEN: ${{ github.token }}
         POSTGRES_BACKUP_CREDENTIALS_B64: ${{ inputs.postgres-credentials-b64 }}
         LLM_CHAT_SECRETS_B64: ${{ inputs.llm-chat-secrets-b64 }}
-      run: uv run --with PyYAML==6.0.3 python scripts/homelab-apps.py apply --private "$PRIVATE"
+        ARGOCD_AUTH_TOKEN: ${{ inputs.argocd-token }}
+        HOMELAB_RELEASE_TOKEN: ${{ inputs.release-token }}
+        ARGOCD_BACKUP_RECEIPT: ${{ inputs.backup-receipt }}
+      run: PATH="$PRIVATE:$PATH" uv run --with PyYAML==6.0.3 python scripts/homelab-apps.py apply --private "$PRIVATE"
     - name: Verify private DNS and HTTPS endpoints
       if: inputs.mode == 'apply'
       shell: bash
@@ -124,6 +140,10 @@ runs:
       env:
         PRIVATE: ${{ steps.private.outputs.path }}
       run: |
+        if [[ -f "$PRIVATE/release-in-progress" ]]; then
+          echo "::error::Argo CD release incomplete. Recover under the retained hold for run $GITHUB_RUN_ID."
+          exit 1
+        fi
         if [[ -f "$PRIVATE/power-hold.json" ]]; then
           PATH="$PRIVATE:$PATH" python3 scripts/homelab-power-hold.py release --kubeconfig "$PRIVATE/kubeconfig" --receipt "$PRIVATE/power-hold.json"
         fi
