@@ -19,14 +19,6 @@ ALLOWED = {
     "local-path-storage": {"local-path-provisioner"},
     "tailscale": {"operator"},
     "monitoring": {"prometheus", "loki", "grafana", "alloy", "alertmanager"},
-    "argocd": {
-        "argocd-server",
-        "argocd-repo-server",
-        "argocd-redis",
-        "argocd-applicationset-controller",
-        "argocd-dex-server",
-        "argocd-notifications-controller",
-    },
 }
 
 
@@ -55,10 +47,11 @@ def main():
             ns, name = obj["metadata"]["namespace"], obj["metadata"]["name"]
             if (kind == "deployments" and name in ALLOWED.get(ns, set())) or (
                 kind == "statefulsets"
-                and (
-                    ns == "tailscale"
-                    or (ns == "argocd" and name == "argocd-application-controller")
-                )
+                and ns == "tailscale"
+                and obj["metadata"]
+                .get("labels", {})
+                .get("tailscale.com/parent-resource-ns")
+                != "argocd"
             ):
                 records.append((kind, ns, name, obj))
 
@@ -211,7 +204,7 @@ def main():
         stop_where(lambda r: r[2] in {"pihole", "nexus"})
         stop_where(lambda r: r[2] == "nexus-postgres")
         hibernate(True)
-        stop_where(lambda r: r[1] not in {"monitoring", "argocd"})
+        stop_where(lambda r: r[1] != "monitoring")
         print(
             call(
                 "-n",
@@ -225,7 +218,6 @@ def main():
             ),
             flush=True,
         )
-        stop_where(lambda r: r[1] == "argocd")
         for name in ["alloy", "grafana", "prometheus", "loki", "alertmanager"]:
             stop_where(lambda r, n=name: r[1] == "monitoring" and r[2] == n)
         assert len(done) == len(records)
@@ -284,7 +276,6 @@ def main():
         for name in ["nexus-postgres", "nexus", "pihole"]:
             restore_where(lambda r, n=name: r[2] == n)
         restore_where(lambda r: r[1] == "monitoring")
-        restore_where(lambda r: r[1] == "argocd")
         restore_where(lambda r: r[1] == "tailscale" and r[0] == "statefulsets")
         restore_where(lambda r: True)
         intent["phase"] = "platform-restored-submissions-paused"

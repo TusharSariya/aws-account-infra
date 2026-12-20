@@ -31,7 +31,9 @@ Kueue's custom admission check waits for the assigned worker and its dependencie
 Secondary CI still depends on primary Nexus. Housekeeping schedules never wake a
 server or reset application idle time; an unfinished housekeeping job must finish
 before shutdown. Unregistered
-workloads prevent shutdown. Monitoring and Argo CD remain primary-host services.
+workloads prevent shutdown. Monitoring stays on primary. After the
+[Argo CD handoff](../../docs/runbooks/argocd-migration.md), the dashboard stays on
+the control plane. Only an explicit release takes a worker maintenance hold.
 
 ## Idle timeout
 

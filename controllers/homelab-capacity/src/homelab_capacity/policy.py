@@ -27,20 +27,6 @@ PLATFORM = {
             for n in ["prometheus", "loki", "grafana", "alloy", "alertmanager"]
         )
     ),
-    *(
-        (
-            ("argocd", n)
-            for n in [
-                "argocd-server",
-                "argocd-repo-server",
-                "argocd-redis",
-                "argocd-application-controller",
-                "argocd-applicationset-controller",
-                "argocd-dex-server",
-                "argocd-notifications-controller",
-            ]
-        )
-    ),
 }
 DAEMONSETS = {("kube-system", n) for n in ["cilium", "cilium-envoy", "kube-proxy"]}
 
@@ -125,6 +111,10 @@ def classify(host, objects, *, verified_ai_idle=False):
             blockers.append("Database backup unfinished")
     if host == "primary":
         for app in objects["applications"]:
+            # A submitted operation can precede status by one observation.
+            phase = (app.get("status", {}).get("operationState") or {}).get("phase")
+            if app.get("operation") is not None or phase in {"Running", "Terminating"}:
+                blockers.append("Argo CD sync in progress")
             if app.get("spec", {}).get("syncPolicy", {}).get("automated") is not None:
                 blockers.append(
                     "Argo automatic reconciliation requires a registered power policy"

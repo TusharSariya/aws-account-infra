@@ -23,13 +23,6 @@ ORDER = [
     "guest-capacity",
     "physical-capacity",
     "local-path-provisioner",
-    "argocd-applicationset-controller",
-    "argocd-application-controller",
-    "argocd-server",
-    "argocd-repo-server",
-    "argocd-redis",
-    "argocd-dex-server",
-    "argocd-notifications-controller",
     "alloy",
     "grafana",
     "prometheus",
@@ -157,6 +150,8 @@ class Platform:
 
     def scale(self, entry, restoring, *, wait=True):
         resource, before = entry["resource"], entry["object"]
+        if before["metadata"].get("namespace") == "argocd":
+            raise RuntimeError("Recover the pre-migration power journal before continuing")
         obj = self.current(resource, before)
         original = before["spec"].get("replicas", 1)
         if obj["spec"].get("replicas", 1) not in {0, original}:
@@ -374,8 +369,6 @@ class Platform:
             "cnpg": {"local-path-provisioner"},
             "nexus-postgres": {"local-path-provisioner"},
             "nexus": {"nexus-postgres"},
-            "argocd-server": {"argocd-redis", "argocd-repo-server"},
-            "argocd-application-controller": {"argocd-redis", "argocd-repo-server"},
         }
         ready = set()
         pending = dict(entries)
