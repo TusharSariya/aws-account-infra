@@ -1,5 +1,7 @@
 import copy
 import importlib.util
+import json
+import re
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -22,6 +24,19 @@ capacity = load("capacity", ROOT / "capacity.py")
 
 
 class SafetyTests(unittest.TestCase):
+    def test_laptop_launcher_matches_reviewed_inventory(self):
+        vm = json.loads((ROOT / "vm.json").read_text())
+        launch = (ROOT / "launch.sh").read_text()
+        self.assertEqual(vm["owner"], "ubuntu-qemu-systemd")
+        self.assertEqual(vm["disks_gib"], [100, 4])
+        self.assertEqual((vm["vcpus"], vm["memory_gib"]), (3, 5.5))
+        self.assertEqual(re.findall(r"-smp (\d+)", launch), [str(vm["vcpus"])])
+        self.assertEqual(
+            re.findall(r"-m (\d+)", launch), [str(int(vm["memory_gib"] * 1024))]
+        )
+        self.assertIn("mac=" + vm["mac_address"], launch)
+        self.assertIn("serial=" + vm["dns_disk_serial"], launch)
+
     def obj(self, kind="Deployment", namespace="homelab-cache", name="nexus"):
         return {
             "kind": kind,
