@@ -63,13 +63,32 @@ keeping limits unchanged. Preserve both CoreDNS replicas and the API server
 requests. The original VM had 2,000m and 4,065,564 KiB allocatable, with
 1,735m and 3,276 MiB requested. Adding 650m/1,024 MiB for Argo CD and
 10m/32 MiB for the proxy after those savings leaves only 105m and about
-54 MiB. After resizing, the projection is 1,105m and about 566 MiB.
-Measure actual headroom and serialize future controller upgrades. A single
-repo-server surge needs 200m and 256 MiB.
+54 MiB. A single repo-server surge needs 200m and 256 MiB. Serialize future
+controller upgrades and verify the remaining capacity against active pods.
 
-The original VM passed the memory and swap checks only. The secondary
-worker had a blocked power operation and failed network readiness. Require
-a settled power journal and fresh green acceptance before maintenance.
+### First resize trial
+
+Worker 02 returned to Ready and passed the network check before maintenance.
+Its automatic mains cutoff remains disabled pending separate recommissioning.
+Do not use a physical power cycle to test this migration.
+
+The 3 vCPU, 5632 MiB guest recovered with the same etcd member, four node
+identities and 30 persistent volume and claim identities. Both DNS replicas
+recovered after transient Cilium endpoint creation throttling. The five Helm
+releases were unchanged after the baseline deployment.
+
+The 605-second trial **failed**. Three of 41 host samples fell below 512 MiB
+between 60 and 90 seconds. The minima were 497 MiB on the host and 1943 MiB
+in Talos. Swap traffic totalled 6980 KiB. All 39 recorded API probes passed.
+There were 80 local Helm renders and up to nine admitted workloads. Startup
+working sets were higher than steady usage. Keep existing limits, check for
+restarts and OOMs and repeat the gate before accepting lower requests.
+
+At 5632 MiB the live scheduling projection left only 605m and 141 MiB after
+Argo CD and its proxy. Returning 256 MiB to the host and applying the proposed
+request changes projects about 1105m and 301 MiB free. Recheck actual
+allocatable memory and pod requests before installation. A projection alone
+does not authorize placement.
 
 ## Platform sequence
 
