@@ -4,7 +4,7 @@
   "name": "talos-cp-01",
   "source_vm_id": 100,
   "vcpus": 3,
-  "memory_gib": 5.5,
+  "memory_gib": 5.25,
   "disks_gib": [
     100,
     4

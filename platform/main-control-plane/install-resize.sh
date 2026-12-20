@@ -14,19 +14,21 @@ trap 'rm -f -- "$tmp"' EXIT
 case "$1" in
   install)
     candidate=$(dirname -- "$0")/launch.sh
-    echo "$original  $current" | sha256sum --check --status
-    if [[ -e $backup ]]; then
-      cmp "$current" "$backup"
-    else
+    if [[ ! -e $backup ]]; then
+      echo "$original  $current" | sha256sum --check --status
       install -m 0700 "$current" "$backup"
     fi
-    sed 's/-smp 2 -m 5120 /-smp 3 -m 5632 /' "$current" > "$tmp"
+    echo "$original  $backup" | sha256sum --check --status
+    if ! cmp -s "$current" "$backup"; then
+      sed 's/-smp 2 -m 5120 /-smp 3 -m 5632 /' "$backup" | cmp - "$current"
+    fi
+    sed 's/-smp 2 -m 5120 /-smp 3 -m 5376 /' "$backup" > "$tmp"
     cmp "$tmp" "$candidate"
-    grep -q -- '-smp 3 -m 5632 ' "$tmp"
+    grep -q -- '-smp 3 -m 5376 ' "$tmp"
     ;;
   rollback)
     echo "$original  $backup" | sha256sum --check --status
-    sed 's/-smp 2 -m 5120 /-smp 3 -m 5632 /' "$backup" | cmp - "$current"
+    sed 's/-smp 2 -m 5120 /-smp 3 -m 5376 /' "$backup" | cmp - "$current"
     cat "$backup" > "$tmp"
     ;;
   *) exit 2 ;;
