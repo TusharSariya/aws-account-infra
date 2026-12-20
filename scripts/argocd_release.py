@@ -427,7 +427,9 @@ def healthy(app, sha):
 def api(token, name=None, payload=None):
     """Use an authenticated localhost tunnel. Keep the Argo token out of process arguments."""
     cert = kube("get", "secret", "argocd-secret", ns="argocd")["data"]["tls.crt"]
-    context = ssl.create_default_context(cadata=base64.b64decode(cert).decode())
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_verify_locations(cadata=base64.b64decode(cert).decode())
     with subprocess.Popen(
         [
             "kubectl",
