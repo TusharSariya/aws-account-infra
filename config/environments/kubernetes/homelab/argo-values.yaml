@@ -37,8 +37,8 @@ controller:
     name: argo-controller
   resources:
     requests:
-      cpu: 100m
-      memory: 128Mi
+      cpu: 25m
+      memory: 64Mi
       ephemeral-storage: 16Mi
     limits:
       cpu: 500m
@@ -90,8 +90,8 @@ server:
     name: argo-server
   resources:
     requests:
-      cpu: 100m
-      memory: 128Mi
+      cpu: 25m
+      memory: 64Mi
       ephemeral-storage: 16Mi
     limits:
       cpu: 500m
