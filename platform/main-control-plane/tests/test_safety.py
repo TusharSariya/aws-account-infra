@@ -29,7 +29,7 @@ class SafetyTests(unittest.TestCase):
         launch = (ROOT / "launch.sh").read_text()
         self.assertEqual(vm["owner"], "ubuntu-qemu-systemd")
         self.assertEqual(vm["disks_gib"], [100, 4])
-        self.assertEqual((vm["vcpus"], vm["memory_gib"]), (3, 5.5))
+        self.assertEqual((vm["vcpus"], vm["memory_gib"]), (3, 5.25))
         self.assertEqual(re.findall(r"-smp (\d+)", launch), [str(vm["vcpus"])])
         self.assertEqual(
             re.findall(r"-m (\d+)", launch), [str(int(vm["memory_gib"] * 1024))]

@@ -189,7 +189,7 @@ finish() {
 TOTAL_STAGES=2
 base=$(cd -- "$(dirname -- "$0")" && pwd)
 stage "Prepare dedicated DNS storage and launcher"
-say "This installs the reviewed 5.5 GiB launcher and creates a 4 GiB DNS disk."
+say "This installs the reviewed 5.25 GiB launcher and creates a 4 GiB DNS disk."
 say "It does not restart the control plane or change server power."
 say "Ubuntu sudo will prompt for your password locally."
 sudo bash "$base/prepare-autopower-host.sh"

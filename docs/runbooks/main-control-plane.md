@@ -10,7 +10,7 @@ Source VM 100 is stopped and must not boot from its stale disk.
 
 Keep cluster `homelab`, node `talos-cp-01`, MAC `02:42:00:00:01:00`, Talos address
 `10.0.0.221`, API VIP `10.0.0.231`, all CA material and etcd state. The destination
-target has 3 vCPUs, 5632 MiB, q35, source UEFI CODE/VARS, virtio-scsi-pci and the copied
+target has 3 vCPUs, 5376 MiB, q35, source UEFI CODE/VARS, virtio-scsi-pci and the copied
 100-GiB system disk. MAC-based Talos link selection preserves guest routes and VIP
 ownership. Never bootstrap, generate replacement secrets, or join main workers
 to the pilot. No images or credentials go into Git.
@@ -242,6 +242,12 @@ existing PostgreSQL, Pi-hole, Nexus or dormant AI data.
 
 Use the merged revision of `platform/main-control-plane`. Keep the system
 and DNS disks, networking, machine identity and Talos configuration intact.
+The 5632 MiB trial left less than 512 MiB available on the laptop under CI
+load. Use the 5376 MiB launcher with the same three CPUs. The installer
+checks the original two-CPU backup, accepts either the original or the
+first trial as its starting point, and always rolls back to the original.
+Keep application migration paused until the ten-minute test passes.
+
 This is a single-member control plane. Expect a temporary API and DNS outage.
 
 1. Verify host CPU, memory and swap under load. Require 512 MiB free on the
@@ -255,7 +261,7 @@ This is a single-member control plane. Expect a temporary API and DNS outage.
    only the CPU and memory delta. It leaves the running guest alone.
 4. Use `sudo /usr/local/lib/main-control-plane/ops.sh restart` once. If ACPI
    shutdown fails, inspect QMP and Talos. Never force a stop or start a second VM.
-5. Require 3 vCPUs, 5632 MiB configured, unchanged identities, healthy etcd,
+5. Require 3 vCPUs, 5376 MiB configured, unchanged identities, healthy etcd,
    ready API, both DNS replicas, routes, gateways and normal worker service.
    Repeat the ten-minute capacity gate during concurrent activity before
    accepting the change. Release the hold only after recovery is verified.
