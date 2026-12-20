@@ -150,9 +150,9 @@ class GuardTests(unittest.TestCase):
                 apps.bootstrap('kubectl')
             run.assert_not_called()
 
-    def test_noop_apply_does_not_require_rollout_capacity_or_reapply_proxy_class(self):
-        for actions in (['no-op'], ['update']):
-            with self.subTest(actions=actions), tempfile.TemporaryDirectory() as directory:
+    def test_capacity_and_proxy_class_required_for_tofu_change_or_pending_sync(self):
+        for actions, pending in ((['no-op'], []), (['update'], []), (['no-op'], ['sync'])):
+            with self.subTest(actions=actions, pending=pending), tempfile.TemporaryDirectory() as directory:
                 private = Path(directory)
                 (private / 'apps.tfplan').write_bytes(b'verified-plan')
                 (private / 'apps-plan.sha256').write_text(hashlib.sha256(b'verified-plan').hexdigest())
@@ -163,11 +163,18 @@ class GuardTests(unittest.TestCase):
                      patch.object(apps, 'check_secrets'), \
                      patch.object(apps, 'reconcile_credential_object'), \
                      patch('main_cluster_guard.require_primary_ready'), \
+                     patch('argocd_release.prepare', return_value=pending) as prepare, \
+                     patch('argocd_release.finish') as finish, \
                      patch('postgres_preflight.verify') as verify:
                     apps.execute('apply', private)
-                self.assertEqual(verify.call_count, int(actions != ['no-op']))
+                prepare.assert_called_once()
+                finish.assert_called_once()
+                self.assertEqual(finish.call_args.args[0], pending)
+                self.assertFalse((private / 'release-in-progress').exists())
+                rollout = actions != ['no-op'] or bool(pending)
+                self.assertEqual(verify.call_count, int(rollout))
                 writes = [call for call in run.call_args_list if '-f' in call.args[0]]
-                self.assertEqual(len(writes), int(actions != ['no-op']))
+                self.assertEqual(len(writes), int(rollout))
 
     def test_changed_saved_plan_cannot_apply(self):
         with tempfile.TemporaryDirectory() as d, patch.dict(apps.os.environ, {'GITHUB_ACTIONS': 'true'}), patch.object(apps, 'run') as run, patch.object(apps, 'guard_images'), patch.object(apps, 'credentials'):
