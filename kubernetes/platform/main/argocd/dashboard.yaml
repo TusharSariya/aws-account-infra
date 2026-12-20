@@ -1,0 +1,16 @@
+# Deliberately outside kustomization.yaml. Verify effective tailnet policy first.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: argocd
+  namespace: argocd
+  annotations:
+    tailscale.com/proxy-class: primary-applications
+    tailscale.com/tags: tag:argocd
+spec:
+  ingressClassName: tailscale
+  tls: [{hosts: [argocd]}]
+  defaultBackend:
+    service:
+      name: argocd-server
+      port: {number: 443}

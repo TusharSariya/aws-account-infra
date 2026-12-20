@@ -1,0 +1,36 @@
+# Render through scripts/argocd_release.py only.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: homelab-llm-chat
+  namespace: argocd
+spec:
+  project: homelab-apps
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: homelab-services
+  source:
+    repoURL: https://github.com/TusharSariya/aws-account-infra.git
+    targetRevision: REVIEWED_SHA
+    path: charts/homelab-llm-chat
+    helm:
+      releaseName: homelab-llm-chat
+      valueFiles: [../../config/environments/kubernetes/homelab/llm-chat-values.yaml]
+      skipCrds: true
+  syncPolicy:
+    syncOptions:
+      - RespectIgnoreDifferences=true
+      - FailOnSharedResource=true
+      - Prune=false
+      - Delete=false
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      name: open-webui
+      namespace: homelab-services
+      jsonPointers: [/spec/replicas]
+    - group: apps
+      kind: Deployment
+      name: litellm
+      namespace: homelab-services
+      jsonPointers: [/spec/replicas]

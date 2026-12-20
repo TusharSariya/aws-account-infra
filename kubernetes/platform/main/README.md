@@ -2,20 +2,20 @@
 
 This directory is the main cluster's monitoring, Argo CD and placement configuration.
 It is independent of the pilot's addresses, credentials and lifecycle controllers.
-It creates no Application and does not adopt existing releases into GitOps.
+The installer creates no Applications. The reviewed release workflow adopts each release separately.
 
 Live status and the ordered migration procedure are in
 [the control-plane runbook](../../../docs/runbooks/main-control-plane.md).
 [Manual sleep/wake](../../../docs/runbooks/manual-server-sleep.md) requires an accepted
-relocation first. Monitoring and GitOps stop when worker 01 sleeps; stored data
-survives, but collection and reconciliation pause. This is not HA.
+relocation first. Monitoring pauses during worker sleep. After placement
+acceptance, Argo CD stays on the control plane while the worker sleeps.
 
 ## Placement and storage
 
 `placement/plan.py` discovers only the named existing main workloads. Without
 `--apply`, it saves originals and UID/spec guarded patches outside
 Git and performs server dry-runs. CoreDNS and Cilium operator stay on the tainted
-control plane. Platform controllers, backups, local storage and persistent apps
+control plane. Backups, local worker storage and persistent applications
 are primary-pinned. Runners with claims remain primary-pinned; eligible compute
 prefers primary while allowing secondary. Merge `compute-template.yaml` into
 eligible Argo workflow templates through their existing Helm/config ownership.
@@ -74,13 +74,12 @@ to advance a blocked cutover.
 
 ## Argo CD and access
 
-The checksum-locked upstream non-HA namespace installation is v3.5.3. Repository,
-server, Redis and application controller are primary-pinned with explicit budgets;
-unused Dex, notifications and ApplicationSet deployments have zero replicas.
-Both projects are closed (`sourceRepos: []`, `destinations: []`), no cluster-wide
-application RBAC is granted, and no repo Secret or Application is installed.
-Manual sync and disabled pruning must be preserved when later onboarding an app.
-Repository egress and target-namespace RBAC are also later-stage changes.
+The checksum-locked v3.5.3 installation targets talos-cp-01. Optional
+controllers stay at zero. The default and platform projects are closed.
+The homelab-apps project is limited to the infrastructure repository and
+homelab-services. Neither Applications nor ingress are bootstrapped.
+Follow the [capacity, access and release gates](../../../docs/runbooks/argocd-migration.md)
+before placement or adoption.
 
 Use administrative Kubernetes credentials and localhost-only forwards:
 
@@ -95,9 +94,9 @@ kubectl --kubeconfig "$KUBECONFIG" -n argocd port-forward --address=127.0.0.1 se
 Retrieve Grafana's `grafana-admin/password` and Argo's initial admin password
 privately with kubectl. Do not publish them in logs or evidence. If forwarding
 on the laptop, use an SSH localhost tunnel from the recovery workstation.
-NetworkPolicies permit internal traffic and API/DNS/metrics only. Validate Cilium's
+Only the repository server has GitHub HTTPS egress. Validate Cilium's
 service-DNAT policy behavior during acceptance; add only exact required endpoints
-if it differs. No ingress or LoadBalancer is installed.
+if it differs. The dashboard Ingress requires separate policy verification.
 
 Rollback monitoring by scaling its five deployments to zero, retaining its namespace,
 Secrets and all PVC/PVs. Roll back Argo by scaling only its controllers/server/repo/Redis
@@ -135,5 +134,4 @@ schemas in a last-applied annotation. It creates the private Redis password once
 so Redis needs neither an API token nor its upstream Secret-initialization Role.
 Do not replace that Secret during an upgrade; Argo components share its value.
 `accept-argocd.py` verifies the local TLS certificate, authenticates through an
-administrative port forward, and asserts zero Applications and repository/cluster
-credential Secrets. Run it again after worker recovery.
+administrative port forward, and verifies the scoped destination before onboarding. Run it before rotating the initial admin password.

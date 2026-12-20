@@ -25,3 +25,20 @@ spec:
   namespaceResourceBlacklist:
   - group: '*'
     kind: '*'
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata: {name: homelab-apps, namespace: argocd}
+spec:
+  sourceRepos: [https://github.com/TusharSariya/aws-account-infra.git]
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: homelab-services}
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - {group: apps, kind: Deployment}
+    - {group: "", kind: ConfigMap}
+    - {group: "", kind: PersistentVolumeClaim}
+    - {group: "", kind: Service}
+    - {group: "", kind: ServiceAccount}
+    - {group: networking.k8s.io, kind: Ingress}
+    - {group: networking.k8s.io, kind: NetworkPolicy}

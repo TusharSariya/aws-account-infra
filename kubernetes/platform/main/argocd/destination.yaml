@@ -1,0 +1,76 @@
+# Applied separately so Kustomize cannot rewrite the target namespace.
+# The in-cluster client uses its mounted ServiceAccount, no static credential.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: homelab-services
+  namespace: argocd
+  labels: {argocd.argoproj.io/secret-type: cluster}
+stringData:
+  name: in-cluster
+  server: https://kubernetes.default.svc
+  namespaces: homelab-services
+  clusterResources: "false"
+  config: "{}"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: argocd-observe, namespace: homelab-services}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, persistentvolumeclaims, services, serviceaccounts, pods, events]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: argocd-observe, namespace: homelab-services}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: argocd-observe}
+subjects:
+  - {kind: ServiceAccount, name: argocd-application-controller, namespace: argocd}
+  - {kind: ServiceAccount, name: argocd-server, namespace: argocd}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: argocd-adopt, namespace: homelab-services}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [gemini-studio, gemini-compression, gemini-sync, litellm, open-webui]
+    verbs: [patch, update]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [litellm-config, open-webui-activity]
+    verbs: [patch, update]
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [gemini-studio, gemini-sync, litellm, open-webui]
+    verbs: [patch, update]
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    resourceNames: [gemini-studio]
+    verbs: [patch, update]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    resourceNames: [gemini-catalog, gemini-data, open-webui-data]
+    verbs: [patch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    resourceNames: [gemini, llm-chat]
+    verbs: [patch, update]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    resourceNames: [gemini-studio, gemini-compression, gemini-sync, litellm, open-webui]
+    verbs: [patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: argocd-adopt, namespace: homelab-services}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: argocd-adopt}
+subjects:
+  - {kind: ServiceAccount, name: argocd-application-controller, namespace: argocd}

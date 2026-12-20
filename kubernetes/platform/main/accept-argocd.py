@@ -9,19 +9,21 @@ import socket
 import ssl
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--output", type=Path, required=True)
-    args = p.parse_args()
     b = Path.home() / ".local/share/main-control-plane/private"
+    p.add_argument("--kubeconfig", type=Path, default=b / "kubeconfig")
+    args = p.parse_args()
     k = [
-        str(b / "kubectl"),
+        str(b / "kubectl") if (b / "kubectl").exists() else "kubectl",
         "--kubeconfig",
-        str(b / "kubeconfig"),
+        str(args.kubeconfig),
+        "--server=https://10.0.0.231:6443",
         "--request-timeout=30s",
         "-n",
         "argocd",
@@ -40,6 +42,10 @@ def main():
             k + ["rollout", "status", kind + "/" + name, "--timeout=300s"], check=True
         )
         live = obj("get", kind, name)
+        assert (
+            live["spec"]["template"]["spec"]["nodeSelector"]["kubernetes.io/hostname"]
+            == "talos-cp-01"
+        )
         assert live["spec"].get("replicas", 1) == 1, name
         assert live.get("status", {}).get("readyReplicas", 0) == 1, name
     assert not obj("get", "applications")["items"]
@@ -47,13 +53,21 @@ def main():
         "get",
         "secrets",
         "-l",
-        "argocd.argoproj.io/secret-type in (repository,repo-creds,cluster)",
+        "argocd.argoproj.io/secret-type in (repository,repo-creds)",
     )["items"]
+    cluster = obj("get", "secret", "homelab-services")["data"]
+    assert base64.b64decode(cluster["namespaces"]) == b"homelab-services"
+    assert base64.b64decode(cluster["config"]) == b"{}"
     projects = obj("get", "appprojects")["items"]
-    assert {x["metadata"]["name"] for x in projects} == {"default", "platform"}
+    assert {x["metadata"]["name"] for x in projects} == {
+        "default",
+        "platform",
+        "homelab-apps",
+    }
     assert all(
         not x["spec"].get("sourceRepos") and not x["spec"].get("destinations")
         for x in projects
+        if x["metadata"]["name"] != "homelab-apps"
     )
     secret = obj("get", "secret", "argocd-secret")["data"]
     cert = base64.b64decode(secret["tls.crt"]).decode()
@@ -94,12 +108,12 @@ def main():
         result = {
             "component": "argocd",
             "passed": True,
-            "completed": datetime.now(timezone.utc).isoformat(),
+            "completed": datetime.now(UTC).isoformat(),
             "checks": [
                 "four active controllers ready",
                 "verified TLS and authenticated admin API",
-                "zero Applications/repositories/cluster credentials",
-                "closed projects",
+                "zero Applications/repository credentials",
+                "scoped in-cluster destination",
             ],
         }
         args.output.write_text(json.dumps(result, indent=2))

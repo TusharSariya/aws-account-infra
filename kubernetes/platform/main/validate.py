@@ -105,6 +105,24 @@ argocd = list(
     )
 )
 verify_nonroot(argocd)
+configs = {
+    o["metadata"]["name"]: o.get("data", {}) for o in argocd if o["kind"] == "ConfigMap"
+}
+assert configs["argocd-cmd-params-cm"]["reposerver.enable.git.submodule"] == "false"
+assert configs["argocd-cm"]["application.resourceTrackingMethod"] == "annotation"
+assert configs["argocd-cm"]["users.anonymous.enabled"] == "false"
+assert configs["argocd-cm"]["accounts.dashboard"] == "login"
+assert configs["argocd-cm"]["accounts.release-ci"] == "apiKey"
+assert {
+    o["metadata"]["name"]
+    for o in argocd
+    if o["kind"] in {"Deployment", "StatefulSet"} and o["spec"].get("replicas", 1)
+} == {
+    "argocd-server",
+    "argocd-application-controller",
+    "argocd-redis",
+    "argocd-repo-server",
+}
 for o in argocd:
     assert o["kind"] not in [
         "Application",
@@ -113,12 +131,33 @@ for o in argocd:
         "Ingress",
     ]
     assert "pilot" not in json.dumps(o)
+    if o["kind"] == "AppProject" and o["metadata"]["name"] == "homelab-apps":
+        assert o["spec"]["sourceRepos"] == [
+            "https://github.com/TusharSariya/aws-account-infra.git"
+        ]
+        assert o["spec"]["destinations"] == [
+            {
+                "server": "https://kubernetes.default.svc",
+                "namespace": "homelab-services",
+            }
+        ]
+        assert not o["spec"]["clusterResourceWhitelist"]
+        continue
     if o["kind"] == "AppProject":
         assert not o["spec"]["sourceRepos"] and not o["spec"]["destinations"]
     if o["kind"] in ["Deployment", "StatefulSet"] and o["spec"].get("replicas", 1):
         pod = o["spec"]["template"]["spec"]
-        assert pod["nodeSelector"] == {"homelab.tfdraw.dev/worker-role": "primary"}
-        assert not pod.get("tolerations")
+        assert pod["nodeSelector"] == {
+            "kubernetes.io/hostname": "talos-cp-01",
+            "node-role.kubernetes.io/control-plane": "",
+        }
+        assert pod["tolerations"] == [
+            {
+                "key": "node-role.kubernetes.io/control-plane",
+                "operator": "Exists",
+                "effect": "NoSchedule",
+            }
+        ]
         assert all("resources" in c for c in pod["containers"])
 print(
     "Main manifests: placement, storage, RBAC, budgets, isolation and vendor checks passed"

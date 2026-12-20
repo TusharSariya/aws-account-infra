@@ -10,57 +10,148 @@ patches:
 - target:
     kind: Deployment
     name: argocd-(applicationset-controller|dex-server|notifications-controller)
-  patch: "- op: add\n  path: /spec/replicas\n  value: 0"
+  patch: |-
+    - op: add
+      path: /spec/replicas
+      value: 0
 - target:
     kind: Deployment
     name: argocd-(repo-server|server|redis)
-  patch: "- op: add\n  path: /spec/template/spec/nodeSelector\n  value:\n    homelab.tfdraw.dev/worker-role:\
-    \ primary\n- op: add\n  path: /spec/template/spec/containers/0/resources\n  value:\n\
-    \    requests: {cpu: 100m, memory: 256Mi}\n    limits: {cpu: '1', memory: 256Mi}"
+  patch: |-
+    - op: add
+      path: /spec/template/spec/nodeSelector
+      value:
+        kubernetes.io/hostname: talos-cp-01
+        node-role.kubernetes.io/control-plane: ""
+    - op: add
+      path: /spec/template/spec/tolerations
+      value:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+    - op: add
+      path: /spec/template/spec/containers/0/resources
+      value:
+        requests: {cpu: 100m, memory: 256Mi}
+        limits: {cpu: '1', memory: 256Mi}
 - target:
     kind: Deployment
     name: argocd-repo-server
-  patch: "- op: replace\n  path: /spec/template/spec/containers/0/resources\n  value:\n\
-    \    requests: {cpu: 200m, memory: 256Mi}\n    limits: {cpu: '1', memory: 512Mi}"
+  patch: |-
+    - op: replace
+      path: /spec/template/spec/containers/0/resources
+      value:
+        requests: {cpu: 200m, memory: 256Mi}
+        limits: {cpu: '1', memory: 512Mi}
 - target:
     kind: StatefulSet
     name: argocd-application-controller
-  patch: "- op: add\n  path: /spec/template/spec/nodeSelector\n  value:\n    homelab.tfdraw.dev/worker-role:\
-    \ primary\n- op: add\n  path: /spec/template/spec/containers/0/resources\n  value:\n\
-    \    requests: {cpu: 250m, memory: 256Mi}\n    limits: {cpu: '1', memory: 512Mi}"
+  patch: |-
+    - op: add
+      path: /spec/template/spec/nodeSelector
+      value:
+        kubernetes.io/hostname: talos-cp-01
+        node-role.kubernetes.io/control-plane: ""
+    - op: add
+      path: /spec/template/spec/tolerations
+      value:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+    - op: add
+      path: /spec/template/spec/containers/0/resources
+      value:
+        requests: {cpu: 250m, memory: 256Mi}
+        limits: {cpu: '1', memory: 512Mi}
 - target:
     kind: ConfigMap
     name: argocd-cm
-  patch: "- op: add\n  path: /data\n  value:\n    resource.inclusions: |\n      -\
-    \ apiGroups: [apps]\n        kinds: [Deployment, ReplicaSet]\n        clusters:\
-    \ ['*']\n      - apiGroups: ['']\n        kinds: [Service, Pod, Event]\n     \
-    \   clusters: ['*']"
+  patch: |-
+    - op: add
+      path: /data
+      value:
+        url: https://argocd.tail2f646b.ts.net
+        admin.enabled: "true"
+        users.anonymous.enabled: "false"
+        accounts.dashboard: login
+        accounts.release-ci: apiKey
+        application.resourceTrackingMethod: annotation
+        resource.inclusions: |
+          - apiGroups: [apps]
+            kinds: [Deployment, ReplicaSet]
+            clusters: ['*']
+          - apiGroups: ['']
+            kinds: [Service, Pod, Event, ConfigMap, PersistentVolumeClaim, ServiceAccount]
+            clusters: ['*']
+          - apiGroups: [networking.k8s.io]
+            kinds: [NetworkPolicy, Ingress]
+            clusters: ['*']
 - target:
     kind: Deployment
     name: argocd-(repo-server|redis)
-  patch: "- op: add\n  path: /spec/template/spec/initContainers/0/resources\n  value:\n\
-    \    requests: {cpu: 50m, memory: 64Mi}\n    limits: {cpu: '1', memory: 256Mi}"
+  patch: |-
+    - op: add
+      path: /spec/template/spec/initContainers/0/resources
+      value:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {cpu: '1', memory: 256Mi}
 - target:
     kind: NetworkPolicy
     name: argocd-.*
-  patch: "$patch: delete\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\n\
-    metadata:\n  name: unused\n"
+  patch: |
+    $patch: delete
+    apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: unused
 - target:
     kind: Deployment
     name: argocd-(repo-server|redis)
-  patch: "- op: add\n  path: /spec/template/spec/automountServiceAccountToken\n  value:\
-    \ false\n"
+  patch: |
+    - op: add
+      path: /spec/template/spec/automountServiceAccountToken
+      value: false
 - target:
     kind: Deployment
     name: argocd-redis
-  patch: "- op: remove\n  path: /spec/template/spec/initContainers\n"
+  patch: |
+    - op: remove
+      path: /spec/template/spec/initContainers
 - target:
     kind: Role
     name: argocd-redis
-  patch: "$patch: delete\napiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n\
-    \  name: argocd-redis\n"
+  patch: |
+    $patch: delete
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata:
+      name: argocd-redis
 - target:
     kind: RoleBinding
     name: argocd-redis
-  patch: "$patch: delete\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\n\
-    metadata:\n  name: argocd-redis\n"
+  patch: |
+    $patch: delete
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata:
+      name: argocd-redis
+- target:
+    kind: ConfigMap
+    name: argocd-cmd-params-cm
+  patch: |-
+    - op: add
+      path: /data
+      value:
+        reposerver.enable.git.submodule: "false"
+- target:
+    kind: ConfigMap
+    name: argocd-rbac-cm
+  patch: |-
+    - op: add
+      path: /data
+      value:
+        policy.default: role:authenticated
+        policy.csv: |
+          p, dashboard, projects, get, homelab-apps, allow
+          p, dashboard, applications, get, homelab-apps/homelab-gemini-studio, allow
+          p, dashboard, applications, get, homelab-apps/homelab-llm-chat, allow
+          p, release-ci, applications, get, homelab-apps/homelab-gemini-studio, allow
+          p, release-ci, applications, sync, homelab-apps/homelab-gemini-studio, allow
+          p, release-ci, applications, get, homelab-apps/homelab-llm-chat, allow
+          p, release-ci, applications, sync, homelab-apps/homelab-llm-chat, allow

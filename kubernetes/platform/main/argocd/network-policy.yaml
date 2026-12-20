@@ -10,6 +10,18 @@ spec:
     - from: [{podSelector: {}}]
   egress:
     - to: [{podSelector: {}}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: private-core-dns, namespace: argocd}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: NotIn
+        values: [argocd-repo-server]
+  policyTypes: [Egress]
+  egress:
     - to:
         - namespaceSelector:
             matchLabels: {kubernetes.io/metadata.name: kube-system}
@@ -18,13 +30,6 @@ spec:
       ports:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
-    - to:
-        - ipBlock: {cidr: 10.96.0.1/32}
-        - ipBlock: {cidr: 10.0.0.221/32}
-        - ipBlock: {cidr: 10.0.0.231/32}
-      ports:
-        - {port: 443}
-        - {port: 6443}
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
@@ -43,3 +48,41 @@ spec:
         - ports:
             - port: "6443"
               protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: repository-github, namespace: argocd}
+spec:
+  endpointSelector:
+    matchLabels: {app.kubernetes.io/name: argocd-repo-server}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports: [{port: "53", protocol: ANY}]
+          rules:
+            dns: [{matchPattern: "*"}]
+    - toFQDNs: [{matchName: github.com}]
+      toPorts:
+        - ports: [{port: "443", protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: dashboard-proxy, namespace: argocd}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: argocd-server}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: tailscale}
+          podSelector:
+            matchLabels:
+              tailscale.com/managed: "true"
+              tailscale.com/parent-resource: argocd
+              tailscale.com/parent-resource-ns: argocd
+              tailscale.com/parent-resource-type: ingress
+      ports: [{port: 8080, protocol: TCP}]
