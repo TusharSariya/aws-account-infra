@@ -78,7 +78,7 @@ def test_handoffs_are_serial_and_nondestructive(tmp_path, monkeypatch):
 
     def transfer(unit):
         name = unit + ".tf"
-        shutil.copyfile(tmp_path / "transfers" / name, tmp_path / name)
+        shutil.copyfile(tmp_path / "transfers" / (name + ".tmpl"), tmp_path / name)
 
     def plan(*changes):
         return {

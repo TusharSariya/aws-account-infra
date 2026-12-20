@@ -183,7 +183,7 @@ Match its UID and GitHub run ID before releasing after verified recovery.
    `receipt.json`. The receipt expires within 24 hours and binds the release,
    state, retained manifest, live pod and storage identities. A changed backup
    or restarted pod requires fresh verification.
-3. In the handoff PR copy `live/kubernetes/homelab/transfers/$unit.tf` over
+3. In the handoff PR copy `live/kubernetes/homelab/transfers/$unit.tf.tmpl` over
    `live/kubernetes/homelab/$unit.tf`. Require exactly one forget and all
    remaining resources unchanged. No deletes, replacements or other deploys.
    The existing apply workflow acquires and verifies the primary hold, checks

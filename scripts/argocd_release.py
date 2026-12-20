@@ -33,7 +33,9 @@ def transferred(root=TF):
     units = []
     for unit in UNITS:
         name = unit + ".tf"
-        if (root / name).read_bytes() == (root / "transfers" / name).read_bytes():
+        if (root / name).read_bytes() == (
+            root / "transfers" / (name + ".tmpl")
+        ).read_bytes():
             units.append(unit)
     require(units != ["llm-chat"], "Gemini must transfer first")
     return units
