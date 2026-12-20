@@ -55,9 +55,6 @@ def test_independent_restoration_progresses_while_cache_database_waits(tmp_path)
         "nexus-postgres",
         "nexus",
         "prometheus",
-        "argocd-redis",
-        "argocd-server",
-        "argocd-repo-server",
     ]
     record["objects"] = [
         {"resource": "deployments", "object": {"metadata": {"name": n}}} for n in names
@@ -65,7 +62,7 @@ def test_independent_restoration_progresses_while_cache_database_waits(tmp_path)
     journal.write("secondary-platform.json", record)
     platform = Platform(kube, management, journal)
     started = []
-    ready = {"local-path-provisioner", "cnpg", "argocd-redis", "argocd-repo-server"}
+    ready = {"local-path-provisioner", "cnpg"}
 
     def scale(entry, restoring, *, wait):
         assert restoring and not wait
@@ -75,7 +72,7 @@ def test_independent_restoration_progresses_while_cache_database_waits(tmp_path)
 
     platform.scale = scale
     platform.restore("secondary", objects)
-    assert {"cnpg", "nexus-postgres", "prometheus", "argocd-server"} <= set(started)
+    assert {"cnpg", "nexus-postgres", "prometheus"} <= set(started)
     assert "nexus" not in started
     assert journal.read("secondary-platform.json")["phase"] != "complete"
     # Resume from the durable journal, with no ordering based on prior memory.

@@ -58,7 +58,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$SERVICE" in
-  argocd) TARGET_NS="argocd"; TARGET_SVC="argocd-server"; TARGET_PORT="443" ;;
+  argocd)
+    exec "$KUBECTL_BIN" "${KUBECONFIG_ARGS[@]}" -n argocd port-forward \
+      --address=127.0.0.1 service/argocd-server "${LOCAL_PORT}:443"
+    ;;
   grafana) TARGET_NS="monitoring"; TARGET_SVC="grafana"; TARGET_PORT="3000" ;;
   prometheus) TARGET_NS="monitoring"; TARGET_SVC="prometheus"; TARGET_PORT="9090" ;;
   loki) TARGET_NS="monitoring"; TARGET_SVC="loki"; TARGET_PORT="3100" ;;

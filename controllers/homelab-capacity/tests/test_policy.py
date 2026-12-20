@@ -113,3 +113,23 @@ def test_housekeeping_pods_are_matched_by_job_identity_and_gate_retirement():
 
 
 
+
+
+def test_manual_gitops_never_wakes_primary_and_sync_blocks_sleep():
+    from homelab_capacity.policy import PLATFORM
+    from homelab_capacity.platform import ORDER
+
+    assert not any(ns == "argocd" for ns, _ in PLATFORM)
+    assert not any(name.startswith("argocd-") for name in ORDER)
+    data = inventory()
+    app = {"status": {"sync": {"status": "OutOfSync"}}}
+    data["applications"] = [app]
+    assert classify("primary", data) == (False, [])
+    app["operation"] = {"sync": {}}
+    assert classify("primary", data) == (False, ["Argo CD sync in progress"])
+    del app["operation"]
+    for phase in ["Running", "Terminating"]:
+        app["status"]["operationState"] = {"phase": phase}
+        assert classify("primary", data) == (False, ["Argo CD sync in progress"])
+    app["status"]["operationState"] = {"phase": "Succeeded"}
+    assert classify("primary", data) == (False, [])
