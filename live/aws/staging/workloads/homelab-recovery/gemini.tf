@@ -68,6 +68,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "gemini_catalog" {
     status = "Enabled"
     filter { prefix = "v1/catalog/" }
     expiration { days = 30 }
+    abort_incomplete_multipart_upload { days_after_initiation = 7 }
   }
 }
 resource "aws_iam_role" "gemini" {

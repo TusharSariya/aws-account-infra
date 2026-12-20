@@ -109,6 +109,7 @@ run "studio_archive_is_conditional_and_catalog_expires" {
       jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[1].Condition.StringEquals["s3:x-amz-storage-class"] == "STANDARD" &&
       jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[2].Resource == ["arn:aws:s3:::fixture-studio-archive/v1/images/*"] &&
       one(one(aws_s3_bucket_lifecycle_configuration.gemini_catalog["studio"].rule).expiration).days == 30 &&
+      one(one(aws_s3_bucket_lifecycle_configuration.gemini_catalog["studio"].rule).abort_incomplete_multipart_upload).days_after_initiation == 7 &&
       one(one(aws_s3_bucket_lifecycle_configuration.gemini_catalog["studio"].rule).filter).prefix == "v1/catalog/" &&
       alltrue([for path in jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[0].Resource : startswith(path, "arn:aws:s3:::fixture-studio-archive/v1/")])
     )
