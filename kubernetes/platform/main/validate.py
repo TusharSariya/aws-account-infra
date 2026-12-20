@@ -105,6 +105,24 @@ argocd = list(
     )
 )
 verify_nonroot(argocd)
+configs = {
+    o["metadata"]["name"]: o.get("data", {}) for o in argocd if o["kind"] == "ConfigMap"
+}
+assert configs["argocd-cmd-params-cm"]["reposerver.enable.git.submodule"] == "false"
+assert configs["argocd-cm"]["application.resourceTrackingMethod"] == "annotation"
+assert configs["argocd-cm"]["users.anonymous.enabled"] == "false"
+assert configs["argocd-cm"]["accounts.dashboard"] == "login"
+assert configs["argocd-cm"]["accounts.release-ci"] == "apiKey"
+assert {
+    o["metadata"]["name"]
+    for o in argocd
+    if o["kind"] in {"Deployment", "StatefulSet"} and o["spec"].get("replicas", 1)
+} == {
+    "argocd-server",
+    "argocd-application-controller",
+    "argocd-redis",
+    "argocd-repo-server",
+}
 for o in argocd:
     assert o["kind"] not in [
         "Application",
@@ -113,13 +131,88 @@ for o in argocd:
         "Ingress",
     ]
     assert "pilot" not in json.dumps(o)
+    if o["kind"] == "AppProject" and o["metadata"]["name"] == "homelab-apps":
+        assert o["spec"]["sourceRepos"] == [
+            "https://github.com/TusharSariya/aws-account-infra.git"
+        ]
+        assert o["spec"]["destinations"] == [
+            {
+                "server": "https://kubernetes.default.svc",
+                "namespace": "homelab-services",
+            }
+        ]
+        assert not o["spec"]["clusterResourceWhitelist"]
+        continue
     if o["kind"] == "AppProject":
         assert not o["spec"]["sourceRepos"] and not o["spec"]["destinations"]
     if o["kind"] in ["Deployment", "StatefulSet"] and o["spec"].get("replicas", 1):
         pod = o["spec"]["template"]["spec"]
-        assert pod["nodeSelector"] == {"homelab.tfdraw.dev/worker-role": "primary"}
-        assert not pod.get("tolerations")
+        assert pod["nodeSelector"] == {
+            "kubernetes.io/hostname": "talos-cp-01",
+            "node-role.kubernetes.io/control-plane": "",
+        }
+        assert pod["tolerations"] == [
+            {
+                "key": "node-role.kubernetes.io/control-plane",
+                "operator": "Exists",
+                "effect": "NoSchedule",
+            }
+        ]
         assert all("resources" in c for c in pod["containers"])
 print(
     "Main manifests: placement, storage, RBAC, budgets, isolation and vendor checks passed"
 )
+
+# Bind the narrowly scoped KSV-0056 exception to the reviewed routing surface.
+destination = list(yaml.safe_load_all((ROOT / "argocd/destination.yaml").read_text()))
+assert [o["kind"] for o in destination] == [
+    "Secret",
+    "Role",
+    "RoleBinding",
+    "Role",
+    "RoleBinding",
+]
+_, observe, observe_binding, adopt, binding = destination
+for o in destination[1:]:
+    assert o["metadata"]["namespace"] == "homelab-services"
+for r in observe["rules"]:
+    assert set(r["verbs"]) <= {"get", "list", "watch"}
+assert binding["roleRef"] == {
+    "apiGroup": "rbac.authorization.k8s.io",
+    "kind": "Role",
+    "name": "argocd-adopt",
+}
+assert binding["subjects"] == [
+    {
+        "kind": "ServiceAccount",
+        "name": "argocd-application-controller",
+        "namespace": "argocd",
+    }
+]
+assert (
+    observe_binding["roleRef"]["name"]
+    == observe["metadata"]["name"]
+    == "argocd-observe"
+)
+assert adopt["metadata"]["name"] == "argocd-adopt"
+apps = {"gemini-studio", "gemini-compression", "gemini-sync", "litellm", "open-webui"}
+expected_patches = {
+    ("apps", "deployments"): apps,
+    ("", "services"): apps - {"gemini-compression"},
+    ("", "configmaps"): {"litellm-config", "open-webui-activity"},
+    ("", "serviceaccounts"): {"gemini-studio"},
+    ("", "persistentvolumeclaims"): {
+        "gemini-catalog",
+        "gemini-data",
+        "open-webui-data",
+    },
+    ("networking.k8s.io", "ingresses"): {"gemini", "llm-chat"},
+    ("networking.k8s.io", "networkpolicies"): apps,
+}
+assert len(adopt["rules"]) == len(expected_patches)
+for rule in adopt["rules"]:
+    assert rule["verbs"] == ["patch"]
+    (group,) = rule["apiGroups"]
+    (resource,) = rule["resources"]
+    assert set(rule["resourceNames"]) == expected_patches.pop((group, resource))
+assert not expected_patches

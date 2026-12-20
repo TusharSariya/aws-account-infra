@@ -3,10 +3,11 @@
 
 import argparse
 import json
+import runpy
 import secrets
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 LOCAL_KUBECTL = Path.home() / ".local/share/main-control-plane/private/kubectl"
@@ -20,15 +21,21 @@ def main():
     parser.add_argument("component", choices=["monitoring", "argocd"])
     parser.add_argument("--kubeconfig", required=True)
     parser.add_argument("--acceptance", required=True, type=Path)
+    parser.add_argument(
+        "--capacity",
+        type=Path,
+        help="Fresh 600s capacity.py evidence during concurrent load",
+    )
     args = parser.parse_args()
     gate = json.loads(args.acceptance.read_text())
     expected = "control-plane" if args.component == "monitoring" else "monitoring"
-    assert gate.get("component") == expected and gate.get("passed") is True, (
-        f"{expected} acceptance required"
-    )
-    assert (
-        datetime.now(timezone.utc) - datetime.fromisoformat(gate["completed"])
-    ).total_seconds() < 86400, "Acceptance older than 24h"
+    if gate.get("component") != expected or gate.get("passed") is not True:
+        raise SystemExit(f"{expected} acceptance required")
+    age = (
+        datetime.now(UTC) - datetime.fromisoformat(gate["completed"])
+    ).total_seconds()
+    if not 0 <= age < 86400:
+        raise SystemExit("Acceptance must be from the past 24 hours")
     k = [
         KUBECTL,
         "--kubeconfig",
@@ -37,6 +44,47 @@ def main():
         "--request-timeout=30s",
     ]
     subprocess.run(["python3", str(ROOT / "validate.py")], check=True)
+    if args.component == "argocd":
+        from argocd_capacity import headroom
+
+        headroom(k)
+        if not args.capacity:
+            raise SystemExit("Argo CD requires representative capacity evidence")
+        samples = json.loads(args.capacity.read_text())["samples"]
+        passes = runpy.run_path(
+            str(ROOT.parents[2] / "platform/main-control-plane/capacity.py")
+        )["passes"]
+        if (
+            not passes(samples)
+            or samples[-1]["time"] - samples[0]["time"] < 600
+            or not 0 <= time.time() - samples[-1]["time"] < 86400
+            or not all(
+                gate.get(key) is True
+                for key in (
+                    "concurrent_ci",
+                    "scheduling",
+                    "helm_rendering",
+                    "services_healthy",
+                )
+            )
+        ):
+            raise SystemExit("Capacity or concurrent workload checks failed")
+        if subprocess.check_output(
+            k
+            + [
+                "-n",
+                "argocd",
+                "get",
+                "role",
+                "retained-host-platform",
+                "--ignore-not-found",
+                "-o",
+                "name",
+            ]
+        ).strip():
+            raise SystemExit(
+                "Upgrade the coordinator and retire its Argo CD scale role first"
+            )
     if args.component == "monitoring":
         # Preserve every existing class, claim and binding.
         subprocess.run(
@@ -148,6 +196,10 @@ def main():
                 capture_output=True,
                 check=True,
             )
+    if args.component == "argocd":
+        subprocess.run(
+            k + ["apply", "-f", str(ROOT / "argocd/destination.yaml")], check=True
+        )
     subprocess.run(k + ["apply", "-k", str(ROOT / args.component)], check=True)
     subprocess.run(
         k
