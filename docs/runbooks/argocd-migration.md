@@ -101,6 +101,29 @@ request changes projects about 1105m and 301 MiB free. Recheck actual
 allocatable memory and pod requests before installation. A projection alone
 does not authorize placement.
 
+## Revised VM and request measurements
+
+After the request reductions, the 5632 MiB trial peaked at 21 runner pods
+and 20 admitted workloads. Minimum available memory was 743 MiB
+on the host and 1909 MiB in Talos. All 40 readiness probes passed.
+
+The revised VM ran with 3 vCPUs and 5376 MiB after a verified etcd snapshot
+and graceful restart. The etcd member, four node UIDs and 30 persistent
+claim and volume pairs matched. Cilium briefly rate-limited endpoint creation
+during startup. Wait for both DNS replicas, all five listeners and gateway
+health before releasing the restart freeze.
+
+The ten-minute pre-placement test had 41 memory samples and 80 Helm renders.
+Minimum available memory was 774 MiB on the host and 1740 MiB in Talos.
+Swap traffic totalled 4 KiB. All 40 API probes passed. Runners and admitted
+work overlapped in 24 samples and both counts peaked at three. This was
+lighter CI traffic than the previous trial. Repeat under load after placement.
+
+Kubernetes reported 4323256 KiB allocatable and requests of 1235m and
+2860 MiB. The four components and proxy leave 1105m CPU and 305 MiB of
+scheduling headroom. A 256 MiB repo-server surge leaves just 49 MiB.
+Serialize upgrades and verify current requests before each rollout.
+
 ## Platform sequence
 
 1. Use the main kubeconfig, VIP `10.0.0.231` and a primary maintenance hold.
