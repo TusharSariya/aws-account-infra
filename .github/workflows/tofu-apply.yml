@@ -42,8 +42,15 @@ jobs:
       - id: units
         run: python3 scripts/ci-relevant-changes.py
   apply:
-    needs: detect
-    if: needs.detect.outputs.units != '[]' && contains(github.event.pull_request.labels.*.name, 'apply') && github.event.pull_request.head.repo.full_name == github.repository
+    # The storage fixture runs on ARC. It must exit before the rollout
+    # preflight checks for other active CI pods on the worker.
+    needs: [detect, storage-foundation]
+    if: >-
+      ${{ !cancelled() && needs.detect.result == 'success' &&
+      ((needs.detect.outputs.storage == 'true' && needs.storage-foundation.result == 'success') ||
+       (needs.detect.outputs.storage == 'false' && needs.storage-foundation.result == 'skipped')) &&
+      needs.detect.outputs.units != '[]' && contains(github.event.pull_request.labels.*.name, 'apply') &&
+      github.event.pull_request.head.repo.full_name == github.repository }}
     concurrency:
       group: tofu-apply
       cancel-in-progress: false

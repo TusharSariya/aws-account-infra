@@ -142,6 +142,17 @@ class GateTests(unittest.TestCase):
 
 
 class StorageSelectionTests(unittest.TestCase):
+    def test_storage_runner_finishes_before_idle_capacity_preflight(self):
+        workflow = Path(__file__).resolve().parents[2] / '.github/workflows/tofu-apply.yml'
+        job = workflow.read_text().split('\n  apply:\n', 1)[1].split('    concurrency:', 1)[0]
+        self.assertIn('needs: [detect, storage-foundation]', job)
+        self.assertIn("!cancelled() && needs.detect.result == 'success'", job)
+        for selected, result in [('true', 'success'), ('false', 'skipped')]:
+            self.assertIn(f"needs.detect.outputs.storage == '{selected}' && "
+                          f"needs.storage-foundation.result == '{result}'", job)
+        self.assertIn("contains(github.event.pull_request.labels.*.name, 'apply')", job)
+        self.assertIn('github.event.pull_request.head.repo.full_name == github.repository', job)
+
     def test_credential_recipes_select_deployment_and_full_checks(self):
         for path in ('scripts/issue-capacity-credentials.py', 'scripts/enroll-capacity-host-key.sh',
                      'scripts/quota-acceptance.py'):
