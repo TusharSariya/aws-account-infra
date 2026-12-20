@@ -224,16 +224,21 @@ def guard_plan(plan):
                 'before_status': before.get('status') if before.get('status') in statuses else 'other',
                 'after_status': after.get('status') if after.get('status') in statuses else 'other'}}))
         raise AppError('Review application drift before deployment')
+    import yaml
+    expected = ADDRESSES.copy()
+    studio = CONFIG / 'gemini-values.yaml'
+    if studio.exists() and yaml.safe_load(studio.read_bytes())['enabled']:
+        expected.add('helm_release.gemini[0]')
     summary = []
     for resource in plan.get('resource_changes', []):
         actions = resource['change']['actions']
         if resource['address'] in RETIRED_ADDRESSES and actions == ['delete']:
             summary.append({'resource': resource['address'], 'actions': actions})
             continue
-        if resource['address'] not in ADDRESSES or actions not in (['no-op'], ['create'], ['update']):
+        if resource['address'] not in expected or actions not in (['no-op'], ['create'], ['update']):
             raise AppError('Unexpected application resource or destructive action')
         summary.append({'resource': resource['address'], 'actions': actions})
-    if {item['resource'] for item in summary if item['actions'] != ['delete']} != ADDRESSES:
+    if {item['resource'] for item in summary if item['actions'] != ['delete']} != expected:
         raise AppError('Plan must retain all application releases')
     return summary
 

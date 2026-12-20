@@ -286,15 +286,18 @@ class Coordinator:
         demand |= host in unreserved_demand(objects, potential)
 
         chat_activity = None
-        if (
-            host == "primary"
-            and not any(map(chat.enabled, self.config.get("gateways", [])))
-            and any(
-                (d["metadata"]["namespace"], d["metadata"]["name"]) in chat.APPLICATIONS
-                for d in objects.get("deployments", [])
-            )
-        ):
-            blockers.append("Chat activity policy is missing")
+        applications = {}
+        registered = {
+            g["name"] for g in self.config.get("gateways", []) if chat.enabled(g)
+        }
+        if host == "primary":
+            for name, workloads in chat.REGISTRY.items():
+                if name not in registered and any(
+                    d["metadata"]["namespace"] == chat.NAMESPACE
+                    and d["metadata"]["name"] in workloads
+                    for d in objects.get("deployments", [])
+                ):
+                    blockers.append("Application activity policy is missing: " + name)
         for gateway in self.config.get("gateways", []):
             if gateway["host"] != host:
                 continue
@@ -331,8 +334,11 @@ class Coordinator:
                     raise ValueError("Invalid activity")
                 demand |= active > 0
                 if chat.enabled(gateway):
-                    chat_activity = chat.observe(objects, annotations, active)
-                    demand |= bool(chat_activity["runs"] or chat_activity["pending"])
+                    sample = chat.observe(objects, annotations, active, gateway["name"])
+                    applications[gateway["namespace"] + "/" + gateway["name"]] = sample
+                    if gateway["name"] == chat.GATEWAY:
+                        chat_activity = sample
+                    demand |= bool(sample["runs"] or sample["pending"])
             except (ValueError, KeyError, TypeError):
                 blockers.append("Gateway activity unavailable: " + gateway["name"])
         holds = self.journal.read(host + "-holds.json", {})
@@ -359,6 +365,7 @@ class Coordinator:
         obs = Observation(
             power=power,
             chat=chat_activity,
+            applications=applications,
             identity_ok=identity,
             demand=demand,
             blockers=blockers,
@@ -478,10 +485,21 @@ class Coordinator:
                 map(chat.enabled, self.config.get("gateways", []))
             ):
                 seen = self.journal.read("gateway-activity.json", {})
-                if not chat.drained(
-                    self.kube, objects, seen.get(chat.NAMESPACE + "/" + chat.GATEWAY, 0)
-                ):
-                    self.states[host].reason = "Waiting for chat gateway to drain"
+                # Close every admission gate in this reconciliation, even if one is busy.
+                acknowledgements = [
+                    chat.drained(
+                        self.kube,
+                        objects,
+                        seen.get(g["namespace"] + "/" + g["name"], 0),
+                        g["name"],
+                    )
+                    for g in self.config["gateways"]
+                    if chat.enabled(g)
+                ]
+                if not all(acknowledgements):
+                    self.states[
+                        host
+                    ].reason = "Waiting for application gateways to drain"
                     return
             return self.platform.quiesce(host, objects)
         with self.interlocks[host].guard():
@@ -529,12 +547,16 @@ class Coordinator:
             self.require_acceptance(host)
             # A fresh observation after quiescing closes the submission race.
             fresh = self.observation(host, self.kube.inventory())
-            if fresh.chat is not None:
-                seen = self.journal.read("gateway-activity.json", {})
-                if fresh.chat["last_activity"] > seen.get(
-                    chat.NAMESPACE + "/" + chat.GATEWAY, 0
-                ):
-                    return "cancel"
+            seen = (
+                self.journal.read("gateway-activity.json", {})
+                if fresh.applications
+                else {}
+            )
+            if any(
+                sample["last_activity"] > seen.get(key, 0) or sample.get("background")
+                for key, sample in fresh.applications.items()
+            ):
+                return "cancel"
             if (
                 fresh.demand
                 or fresh.blockers

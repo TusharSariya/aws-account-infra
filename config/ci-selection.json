@@ -27,6 +27,10 @@
     "scripts/ci-child-markers.py"
   ],
   "homelab-apps-tests": [
+    ".gitmodules",
+    "apps/platform/gemini-studio",
+    "scripts/gemini-transfer.py",
+    "scripts/tests/test_gemini_studio.py",
     "live/kubernetes/**",
     "charts/**",
     "apps/containers/**",
@@ -147,6 +151,10 @@
     "config/environments/kubernetes/homelab/postgres*"
   ],
   "apps-charts": [
+    ".gitmodules",
+    "apps/platform/gemini-studio",
+    "scripts/gemini-transfer.py",
+    "scripts/tests/test_gemini_studio.py",
     "charts/**",
     "live/kubernetes/**",
     "config/environments/kubernetes/**",

@@ -1,4 +1,4 @@
-"""Chat-specific shutdown safeguards. Only the always-on gateway can admit writes."""
+"""Shared application shutdown safeguards. Keep the original Lease keys for rolling upgrades. Only the always-on gateway can admit writes."""
 
 import json
 import math
@@ -7,7 +7,11 @@ import uuid
 
 NAMESPACE = "homelab-services"
 GATEWAY = "llm-chat-gateway"
-APPLICATIONS = {(NAMESPACE, "open-webui"), (NAMESPACE, "litellm")}
+REGISTRY = {
+    GATEWAY: ("open-webui", "litellm"),
+    "gemini-gateway": ("gemini-studio", "gemini-compression", "gemini-sync"),
+}
+APPLICATIONS = {(NAMESPACE, name) for group in REGISTRY.values() for name in group}
 DRAIN = "homelab.tfdraw.dev/chat-drain"
 STATUS = "homelab.tfdraw.dev/chat-status"
 LEASE = "leases.coordination.k8s.io"
@@ -15,18 +19,18 @@ LEASE = "leases.coordination.k8s.io"
 
 def enabled(gateway):
     return (
-        gateway["name"] == GATEWAY
+        gateway["name"] in REGISTRY
         and gateway["namespace"] == NAMESPACE
         and gateway["host"] == "primary"
-        and gateway.get("activityPolicy") == "open-webui"
+        and gateway.get("activityPolicy") == REGISTRY[gateway["name"]][0]
     )
 
 
-def expecting_telemetry(objects):
+def expecting_telemetry(objects, name=GATEWAY):
     """A deliberately scaled-down application cannot report runs."""
     for item in objects["deployments"]:
         meta = item["metadata"]
-        if (meta["namespace"], meta["name"]) == (NAMESPACE, "open-webui"):
+        if (meta["namespace"], meta["name"]) == (NAMESPACE, REGISTRY[name][0]):
             return item["spec"].get("replicas", 1) != 0
     return True  # Missing inventory is not evidence of a safe stop.
 
@@ -40,17 +44,22 @@ def read_status(annotations):
             raise ValueError("Invalid chat work count")
     if not isinstance(status["drained"], str):
         raise ValueError("Invalid drain acknowledgement")
+    background = status.get("background", 0)
+    if type(background) is not int or background < 0:
+        raise ValueError("Invalid background count")
     return status
 
 
-def observe(objects, annotations, active):
+def observe(objects, annotations, active, name=GATEWAY):
     last = float(annotations["homelab.tfdraw.dev/last-activity"])
     if not math.isfinite(last) or last < 0:
         raise ValueError("Invalid chat activity")
     result = {"last_activity": last, "requests": active, "runs": None, "pending": None}
-    if expecting_telemetry(objects):
+    if expecting_telemetry(objects, name):
         status = read_status(annotations)
         result.update(runs=status["runs"], pending=status["pending"])
+        if name != GATEWAY:
+            result["background"] = status["background"]
     return result
 
 
@@ -68,11 +77,11 @@ def set_drain(kube, lease, value):
     )
 
 
-def drained(kube, objects, last_seen):
+def drained(kube, objects, last_seen, name=GATEWAY):
     """Wait one reconciliation for a fresh zero-work sample *after* closing admission."""
-    if not expecting_telemetry(objects):
+    if not expecting_telemetry(objects, name):
         return True
-    lease = kube.get(LEASE, GATEWAY, NAMESPACE)
+    lease = kube.get(LEASE, name, NAMESPACE)
     annotations = lease["metadata"]["annotations"]
     token = annotations.get(DRAIN)
     if not token:
@@ -85,6 +94,7 @@ def drained(kube, objects, last_seen):
             and float(annotations["homelab.tfdraw.dev/last-activity"]) <= last_seen
             and not status["runs"]
             and not status["pending"]
+            and not status.get("background")
             and annotations["homelab.tfdraw.dev/active"] == "0"
         )
     except (ValueError, KeyError, TypeError):

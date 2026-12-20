@@ -89,3 +89,33 @@ run "manual_backups_need_no_ca" {
     error_message = "Manual backup mode must expose null identity coordinates."
   }
 }
+
+run "studio_archive_is_conditional_and_catalog_expires" {
+  command = apply
+  variables {
+    gemini_archive = {
+      bucket  = "fixture-studio-archive"
+      enabled = false
+      ca_pem  = "-----BEGIN CERTIFICATE-----\nmock-public-certificate\n-----END CERTIFICATE-----"
+    }
+  }
+  assert {
+    condition = (
+      !aws_rolesanywhere_profile.gemini["studio"].enabled &&
+      jsondecode(aws_iam_role.gemini["studio"].assume_role_policy).Statement[0].Condition.StringEquals["aws:PrincipalTag/x509Subject/CN"] == "gemini-sync" &&
+      jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[0].Action == "s3:PutObject" &&
+      jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[0].Condition.StringEquals["s3:x-amz-storage-class"] == "DEEP_ARCHIVE" &&
+      jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[0].Condition.StringEquals["s3:if-none-match"] == "*" &&
+      jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[1].Condition.StringEquals["s3:x-amz-storage-class"] == "STANDARD" &&
+      jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[2].Resource == ["arn:aws:s3:::fixture-studio-archive/v1/images/*"] &&
+      length(aws_s3_bucket_lifecycle_configuration.gemini_catalog["studio"].rule) == 2 &&
+      alltrue([for r in aws_s3_bucket_lifecycle_configuration.gemini_catalog["studio"].rule :
+        r.status == "Enabled" && (r.id == "studio-catalog-30-days" ?
+          one(r.filter).prefix == "v1/catalog/" && one(r.expiration).days == 30 && length(r.abort_incomplete_multipart_upload) == 0 :
+        r.id == "studio-incomplete-uploads" && one(r.filter).prefix == "" && length(r.expiration) == 0 && one(r.abort_incomplete_multipart_upload).days_after_initiation == 7)
+      ]) &&
+      alltrue([for path in jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[0].Resource : startswith(path, "arn:aws:s3:::fixture-studio-archive/v1/")])
+    )
+    error_message = "Studio requires conditional archive writes and isolated rolling backups."
+  }
+}

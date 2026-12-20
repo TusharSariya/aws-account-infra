@@ -5,6 +5,7 @@ retry response before any request bytes are sent upstream. Never replay a reques
 """
 
 import asyncio
+import html
 import http.client
 import json
 import math
@@ -93,11 +94,14 @@ def chat_work(method, target):
     )
 
 
-def chat_sample(backend):
+def chat_sample(backend, drain=None):
     """No credentials, chat contents, browser traffic or activity side effects."""
     connection = http.client.HTTPConnection(*backend, timeout=2)
     try:
-        connection.request("GET", "/_power/chat-activity")
+        if drain is None:
+            connection.request("GET", "/_power/chat-activity")
+        else:
+            connection.request("GET", "/activity", headers={"X-Drain": drain})
         response = connection.getresponse()
         if response.status != 200:
             raise ValueError("Missing activity endpoint")
@@ -112,6 +116,16 @@ def chat_sample(backend):
             or not 0 <= completed <= time.time() + 10
         ):
             raise ValueError("Invalid activity timestamp")
+        if drain is not None:
+            if (
+                type(data["background"]) is not int
+                or data["background"] < 0
+                or data["drained"] != drain
+            ):
+                raise ValueError("Invalid Studio activity")
+            return {
+                key: data[key] for key in ("runs", "pending", "completed", "background")
+            }
         return {key: data[key] for key in ("runs", "pending", "completed")}
     finally:
         connection.close()
@@ -120,6 +134,7 @@ def chat_sample(backend):
 class Activity:
     """Coalesced Kubernetes Lease publisher with fail-closed 0->1 wake gating."""
 
+    studio = False
     chat_backend = None
     chat_drain = ""
     chat_status = ""
@@ -130,10 +145,16 @@ class Activity:
         with self._cond:
             drain = self.chat_drain if self.active == 0 else ""
         try:
-            sample = chat_sample(self.chat_backend)
+            sample = (
+                chat_sample(self.chat_backend, drain)
+                if self.studio
+                else chat_sample(self.chat_backend)
+            )
             sample["at"] = time.time()
             sample["drained"] = (
-                drain if not (sample["runs"] or sample["pending"]) else ""
+                drain
+                if not (sample["runs"] or sample["pending"] or sample.get("background"))
+                else ""
             )
             with self._cond:
                 self.last_activity = max(self.last_activity, sample["completed"])
@@ -964,6 +985,7 @@ class Server:
         self.backend = None
         self.wake_paths = set()
         self.chat_policy = False
+        self.studio_login = None
         self.wake_message = DEFAULT_WAKE_MESSAGE
         self.start_ai = False
         self.hold = None
@@ -1204,6 +1226,11 @@ class Server:
             req_mode, req_length, is_upgrade, is_expect_100, client_wants_close = (
                 _classify_request_framing(version, headers)
             )
+            if self.studio_login is not None:
+                logins = _header_values(headers, "tailscale-user-login")
+                if not self.studio_login or logins != [self.studio_login]:
+                    await self._send_reply(client_writer, method, 403, "Forbidden")
+                    return False
             navigation = (
                 self.chat_policy
                 and method == "GET"
@@ -1222,7 +1249,12 @@ class Server:
                 )
             )
             tracked = (
-                chat_work(method, target)
+                (
+                    method not in {"GET", "HEAD", "OPTIONS"}
+                    or "1" in _header_values(headers, "x-studio-action")
+                )
+                if self.studio_login is not None
+                else chat_work(method, target)
                 if self.chat_policy
                 else not self.wake_paths or target.split("?", 1)[0] in self.wake_paths
             )
@@ -1268,11 +1300,23 @@ class Server:
                     getattr(self, "wake_message", DEFAULT_WAKE_MESSAGE)
                     or DEFAULT_WAKE_MESSAGE
                 )
+                page = self.studio_login is not None and navigation
+                if page:
+                    wake_msg = (
+                        '<!doctype html><html lang="en"><meta charset="utf-8">'
+                        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                        '<title>Starting Gemini Studio</title>'
+                        '<style>body{font:1.1rem system-ui;color-scheme:light dark;'
+                        'max-width:34rem;margin:20vh auto;padding:1rem}progress{width:100%}</style>'
+                        '<main><h1>Gemini Studio</h1><progress aria-label="Starting"></progress>'
+                        f'<p>{html.escape(wake_msg)}</p></main></html>'
+                    )
                 await self._send_reply(
                     client_writer,
                     method,
                     503,
                     wake_msg + "\n",
+                    content_type="text/html; charset=utf-8" if page else "text/plain; charset=utf-8",
                     extra_headers=extra,
                     keep_alive=False,
                 )
@@ -1624,11 +1668,15 @@ def main():
     server.activity = activity
     server.backend = (os.environ["UPSTREAM_HOST"], int(os.environ["UPSTREAM_PORT"]))
     policy = os.environ.get("ACTIVITY_POLICY", "")
-    if policy not in ("", "open-webui"):
+    if policy not in ("", "open-webui", "gemini-studio"):
         raise ValueError("Unknown activity policy")
-    server.chat_policy = policy == "open-webui"
+    server.chat_policy = bool(policy)
     if server.chat_policy:
         activity.chat_backend = server.backend
+        if policy == "gemini-studio":
+            server.studio_login = os.environ["STUDIO_LOGIN"]
+            activity.studio = True
+            activity.chat_backend = (server.backend[0], 3001)
     server.start_ai = os.environ.get("START_AI") == "true"
     server.wake_paths = set(filter(None, os.environ.get("WAKE_PATHS", "").split(",")))
     server.wake_message = os.environ.get("WAKE_MESSAGE") or DEFAULT_WAKE_MESSAGE

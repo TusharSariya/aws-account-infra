@@ -132,11 +132,11 @@ metadata: {name: retained-host-platform, namespace: homelab-services}
 rules:
   - apiGroups: [apps]
     resources: [deployments]
-    resourceNames: [open-webui, litellm]
+    resourceNames: [open-webui, litellm, gemini-studio, gemini-compression, gemini-sync]
     verbs: [patch]
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
-    resourceNames: [llm-chat-gateway]
+    resourceNames: [llm-chat-gateway, gemini-gateway]
     verbs: [patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

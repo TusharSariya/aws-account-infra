@@ -927,3 +927,38 @@ def test_warm_chat_navigation_does_not_extend_idle_and_drain_rejects_writes():
         server.server_close()
         backend.shutdown()
         backend.server_close()
+
+
+def test_studio_access_precedes_wake_and_passive_polls_do_not_wake():
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    server = gateway(probe.getsockname())
+    server.chat_policy = True
+    server.studio_login = "owner@example.com"
+    server.activity.chat_drain = ""
+    try:
+        def request(method, path, **headers):
+            client = http.client.HTTPConnection(*server.server_address, timeout=4)
+            try:
+                client.request(method, path, headers=headers)
+                response = client.getresponse()
+                response.read()
+                return response.status, response.getheader("Refresh")
+            finally:
+                client.close()
+
+        owner = {"Tailscale-User-Login": server.studio_login}
+        assert request("POST", "/api/chat/stream")[0] == 403
+        assert request("GET", "/", **{"Tailscale-User-Login": "other"})[0] == 403
+        assert request("GET", "/_power/chat-activity", **owner)[0] == 404
+        assert request("GET", "/api/images/library/stars", **owner)[0] == 503
+        assert request("GET", "/ready", **owner)[0] == 503
+        assert server.activity.begins == 0
+        assert request("GET", "/", Accept="text/html", **owner) == (503, "10")
+        assert request("GET", "/api/images/library", **owner, **{"X-Studio-Action":"1"}) == (503, None)
+        assert request("POST", "/api/images/generate", **owner) == (503, None)
+        assert server.activity.begins == 3
+    finally:
+        server.shutdown()
+        server.server_close()
+        probe.close()

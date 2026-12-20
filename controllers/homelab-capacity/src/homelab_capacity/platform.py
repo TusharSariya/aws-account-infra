@@ -10,6 +10,9 @@ from .policy import AWAKE_ONLY, NODES, PLATFORM
 # Quiesce order. Every Deployment in policy.PLATFORM must appear here or its pods
 # survive the quiesce and the host never reaches "quiesced" (blocked at the deadline).
 ORDER = [
+    "gemini-compression",
+    "gemini-sync",
+    "gemini-studio",
     "open-webui",
     "litellm",
     "playground-ui",
@@ -364,6 +367,9 @@ class Platform:
         # Reconciliation observes readiness without a serial 20-second wait per
         # component. UID/CAS guards and the journal remain authoritative.
         dependencies = {
+            "gemini-studio": {"local-path-provisioner"},
+            "gemini-compression": {"gemini-studio"},
+            "gemini-sync": {"gemini-studio"},
             "open-webui": {"local-path-provisioner", "litellm"},
             "cnpg": {"local-path-provisioner"},
             "nexus-postgres": {"local-path-provisioner"},
