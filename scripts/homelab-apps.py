@@ -225,20 +225,30 @@ def guard_plan(plan):
                 'after_status': after.get('status') if after.get('status') in statuses else 'other'}}))
         raise AppError('Review application drift before deployment')
     import yaml
+    from argocd_release import transferred, UNITS
+    managed = transferred(TF)
     expected = ADDRESSES.copy()
     studio = CONFIG / 'gemini-values.yaml'
     if studio.exists() and yaml.safe_load(studio.read_bytes())['enabled']:
         expected.add('helm_release.gemini[0]')
+    expected.difference_update(UNITS[unit] for unit in managed)
     summary = []
+    forgotten = []
     for resource in plan.get('resource_changes', []):
         actions = resource['change']['actions']
+        if actions == ['forget'] and managed and resource['address'] == UNITS[managed[-1]]:
+            forgotten.append(resource['address'])
+            summary.append({'resource': resource['address'], 'actions': actions})
+            continue
         if resource['address'] in RETIRED_ADDRESSES and actions == ['delete']:
             summary.append({'resource': resource['address'], 'actions': actions})
             continue
         if resource['address'] not in expected or actions not in (['no-op'], ['create'], ['update']):
             raise AppError('Unexpected application resource or destructive action')
         summary.append({'resource': resource['address'], 'actions': actions})
-    if {item['resource'] for item in summary if item['actions'] != ['delete']} != expected:
+    if forgotten and (len(forgotten) != 1 or any(item['actions'] not in (['forget'], ['no-op']) for item in summary)):
+        raise AppError('Transfer exactly one release without other changes')
+    if {item['resource'] for item in summary if item['actions'] not in (['delete'], ['forget'])} != expected:
         raise AppError('Plan must retain all application releases')
     return summary
 
@@ -277,6 +287,8 @@ def guard_images(remote=None):
 
 
 def execute(operation, private):
+    release_credentials = {name: os.environ.pop(name, '') for name in
+                           ('ARGOCD_AUTH_TOKEN', 'HOMELAB_RELEASE_TOKEN', 'ARGOCD_BACKUP_RECEIPT')}
     command = ['tofu', '-chdir=' + str(TF)]
     plan = private / 'apps.tfplan'
     guard_images()
@@ -298,15 +310,20 @@ def execute(operation, private):
         data = run(command + ['show', '-json', plan])
         check_secrets(data, private)
         summary = guard_plan(json.loads(data))
+        from argocd_release import prepare, finish
+        pending = prepare(private, summary, release_credentials)
         # Idle capacity is a rollout prerequisite, not a prerequisite for a
         # verified no-op apply while the same PR's test runners are active.
-        if any(item['actions'] != ['no-op'] for item in summary):
+        if pending or any(item['actions'] != ['no-op'] for item in summary):
             from postgres_preflight import verify
             try:
                 verify(str(Path.home() / '.cache/aws-account-infra/talos/kubectl-v1.36.3'), run)
             except ValueError as error:
                 raise AppError('Application rollout preflight blocked; wait for idle capacity and verify storage/quotas') from error
             run([str(Path.home() / '.cache/aws-account-infra/talos/kubectl-v1.36.3'), 'apply', '-f', str(ROOT / 'kubernetes/platform/main/placement/proxy-class.yaml')])
+        # Retain the durable hold on interrupted handoffs and failed syncs.
+        if pending:
+            (private / 'release-in-progress').touch(exist_ok=False)
         try:
             run(command + ['apply', '-input=false', '-lock-timeout=60s', plan])
         except AppError:
@@ -322,6 +339,9 @@ def execute(operation, private):
                 print('Capacity release state unavailable', file=sys.stderr)
             raise
         check_secrets(run(command + ['state', 'pull']), private)
+        finish(pending, release_credentials['ARGOCD_AUTH_TOKEN'])
+        if pending:
+            (private / 'release-in-progress').unlink()
         print('PASS: exact saved plan applied; application state excludes supplied credentials')
 
 

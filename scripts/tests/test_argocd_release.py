@@ -1,0 +1,415 @@
+"""Exercise rendered releases and fail-closed transfer and sync gates without credentials."""
+
+import importlib.util
+import shutil
+import sys
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+import argocd_release as ar
+
+spec = importlib.util.spec_from_file_location("apps", SCRIPTS / "homelab-apps.py")
+apps = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(apps)
+SHA = "a" * 40
+
+
+def test_project_scope_and_adoption():
+    projects = list(yaml.safe_load_all((ar.ARGO / "projects.yaml").read_text()))
+    project = projects[-1]["spec"]
+    assert all(not p["spec"]["sourceRepos"] for p in projects[:-1])
+    assert not project["clusterResourceWhitelist"]
+    allowed = {rule["kind"] for rule in project["namespaceResourceWhitelist"]}
+    combined = set()
+    for unit in ar.UNITS:
+        docs = ar.render(unit)
+        assert not set(docs) & combined
+        combined.update(docs)
+        app = ar.application(unit, SHA)
+        assert not app["metadata"].get("finalizers")
+        source = app["spec"]["source"]
+        assert source["targetRevision"] == SHA
+        assert source["repoURL"] in project["sourceRepos"]
+        assert app["metadata"]["name"] == source["helm"]["releaseName"]
+        assert app["spec"]["destination"] in project["destinations"]
+        assert app["spec"]["syncPolicy"] == {
+            "syncOptions": [
+                "RespectIgnoreDifferences=true",
+                "FailOnSharedResource=true",
+                "Prune=false",
+                "Delete=false",
+            ]
+        }
+        ignored = app["spec"]["ignoreDifferences"]
+        assert all(
+            i["group"] == "apps"
+            and i["namespace"] == ar.NS
+            and i["kind"] == "Deployment"
+            and i["jsonPointers"] == ["/spec/replicas"]
+            for i in ignored
+        )
+        assert {i["name"] for i in ignored} == {n for k, n in docs if k == "Deployment"}
+    assert len([n for k, n in combined if k == "Deployment"]) == 5
+    assert allowed == {k for k, n in combined}
+    for obj in yaml.safe_load_all((ar.ARGO / "destination.yaml").read_text()):
+        if obj["kind"] == "Role":
+            assert obj["metadata"]["namespace"] == ar.NS
+            for rule in obj["rules"]:
+                assert not set(rule["verbs"]) & {"create", "delete", "*"}
+                assert not set(rule["resources"]) & {
+                    "secrets",
+                    "persistentvolumes",
+                    "*",
+                }
+                if "patch" in rule["verbs"]:
+                    assert rule["resourceNames"]
+
+
+def test_handoffs_are_serial_and_nondestructive(tmp_path, monkeypatch):
+    monkeypatch.setattr(apps, "TF", tmp_path)
+    shutil.copytree(ar.TF / "transfers", tmp_path / "transfers")
+    for unit in ar.UNITS:
+        (tmp_path / (unit + ".tf")).write_text("active")
+
+    def transfer(unit):
+        name = unit + ".tf"
+        shutil.copyfile(tmp_path / "transfers" / (name + ".tmpl"), tmp_path / name)
+
+    def plan(*changes):
+        return {
+            "resource_changes": [
+                {"address": name, "change": {"actions": [action]}}
+                for name, action in [
+                    *((a, "no-op") for a in apps.ADDRESSES - {ar.UNITS["llm-chat"]}),
+                    *changes,
+                ]
+            ]
+        }
+
+    gemini, chat = ar.UNITS.values()
+    with pytest.raises(ValueError):
+        apps.guard_plan(plan((gemini, "forget"), (chat, "no-op")))
+    transfer("llm-chat")
+    with pytest.raises(ValueError):
+        apps.guard_plan(plan((gemini, "no-op"), (chat, "forget")))
+    (tmp_path / "llm-chat.tf").write_text("active")
+    transfer("gemini")
+    apps.guard_plan(plan((gemini, "forget"), (chat, "no-op")))
+    apps.guard_plan(plan((chat, "no-op")))
+    for change in [(gemini, "delete"), (gemini, "create"), (chat, "forget")]:
+        with pytest.raises(ValueError):
+            apps.guard_plan(plan(change, (chat, "no-op")))
+    with pytest.raises(ValueError):
+        apps.guard_plan(plan((gemini, "forget"), (chat, "update")))
+    transfer("llm-chat")
+    with pytest.raises(ValueError):
+        apps.guard_plan(plan((gemini, "forget"), (chat, "forget")))
+    apps.guard_plan(plan((chat, "forget")))
+    apps.guard_plan(plan())
+
+
+def test_backup_bound_to_state_storage_and_pods():
+    receipt = {
+        "time": time.time(),
+        "unit": "gemini",
+        "data": "a" * 64,
+        "state": ar.hashlib.sha256(b"state").hexdigest(),
+        "snapshot": {"id": 1},
+    }
+    ar.check_backup(receipt, "gemini", b"state", {"id": 1})
+    for args in [
+        ("llm-chat", b"state", {"id": 1}),
+        ("gemini", b"new", {"id": 1}),
+        ("gemini", b"state", {"id": 2}),
+    ]:
+        with pytest.raises(ValueError):
+            ar.check_backup(receipt, *args)
+    receipt["time"] -= 86401
+    with pytest.raises(ValueError):
+        ar.check_backup(receipt, "gemini", b"state", {"id": 1})
+
+
+def test_explicit_sync_checks_revision_and_identities(monkeypatch):
+    desired = ar.application("gemini", SHA)
+    observed = {
+        "status": {
+            "sync": {"status": "Synced", "revision": SHA},
+            "health": {"status": "Healthy"},
+            "operationState": {"phase": "Succeeded", "syncResult": {"revision": SHA}},
+        }
+    }
+    assert ar.healthy(observed, SHA)
+    assert not ar.healthy(observed, "b" * 40)
+    assert not ar.healthy(dict(observed, operation={"sync": {}}), SHA)
+    calls = []
+
+    def api(token, name, payload=None):
+        calls.append(payload)
+        return desired
+
+    monkeypatch.setattr(ar, "api", api)
+    monkeypatch.setattr(ar, "kube", lambda *a, **k: observed)
+    identity = {"storage": {"uid": "original"}, "pods": ["old"]}
+    monkeypatch.setattr(ar, "snapshot", lambda *a, **k: identity)
+    ar.finish([("gemini", desired, True, identity)], "test")
+    assert calls[-1]["revision"] == SHA and calls[-1]["prune"] is False
+    assert not {"force", "replace", "strategy"} & calls[-1].keys()
+    with pytest.raises(ValueError):
+        ar.finish([("gemini", desired, True, dict(identity, pods=["new"]))], "test")
+
+
+def test_release_paths_do_not_cross_ownership():
+    assert ar.changed("gemini", ["charts/homelab-gemini-studio/templates/studio.yaml"])
+    assert ar.changed(
+        "llm-chat", ["config/environments/kubernetes/homelab/llm-chat-values.yaml"]
+    )
+    assert not ar.changed(
+        "llm-chat", ["config/environments/kubernetes/homelab/gemini-values.yaml"]
+    )
+    assert not ar.changed("gemini", ["charts/homelab-postgres/templates/network.yaml"])
+
+
+def test_release_ref_requires_trusted_current_approval_and_protection(
+    monkeypatch, tmp_path
+):
+    import json
+
+    head = "b" * 40
+    pr = {
+        "number": 9,
+        "base": {"ref": "main", "repo": {"full_name": ar.REPO}},
+        "state": "open",
+        "draft": False,
+        "head": {"repo": {"full_name": ar.REPO}, "sha": head},
+        "merge_commit_sha": SHA,
+        "labels": [{"name": "apply"}],
+    }
+    event = tmp_path / "event.json"
+    owner = ar.REPO.split("/")[0]
+    payload = {
+        "pull_request": pr,
+        "sender": {"login": owner},
+        "action": "labeled",
+        "label": {"name": "apply"},
+    }
+    event.write_text(json.dumps(payload))
+    monkeypatch.setenv("GITHUB_ACTOR", owner)
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    review = {
+        "user": {"login": "reviewer"},
+        "author_association": "COLLABORATOR",
+        "state": "APPROVED",
+        "commit_id": head,
+    }
+    rule = {
+        "conditions": {
+            "ref_name": {"include": ["refs/tags/homelab-release-*"], "exclude": []}
+        },
+        "rules": [{"type": "update"}, {"type": "deletion"}],
+        "bypass_actors": [],
+    }
+    fixture = {
+        "pulls/9": pr,
+        "pulls/9/reviews?per_page=100": [review],
+        "environments/prod": {"name": "prod"},
+        "rulesets": [{"target": "tag", "enforcement": "active", "id": 1}],
+        "rulesets/1": rule,
+        "git/matching-refs/tags/homelab-release-" + SHA: [],
+        "git/ref/tags/homelab-release-" + SHA: {"object": {"sha": SHA}},
+    }
+    writes = []
+
+    def fake(token, endpoint, *args):
+        if endpoint == "git/refs":
+            writes.append(args)
+            return {}
+        return fixture[endpoint]
+
+    monkeypatch.setattr(ar, "github", fake)
+    for obj, key, value in [
+        (pr, "labels", []),
+        (pr, "merge_commit_sha", head),
+        (pr["base"], "ref", "other"),
+        (review, "state", "CHANGES_REQUESTED"),
+        (review, "state", "DISMISSED"),
+        (rule, "bypass_actors", [{}]),
+        (fixture, "rulesets", []),
+        (fixture["environments/prod"], "name", "test"),
+    ]:
+        with monkeypatch.context() as ctx:
+            ctx.setitem(obj, key, value)
+            with pytest.raises(ValueError):
+                ar.retain("token", SHA)
+    for bad in [
+        {"sender": {"login": "untrusted"}},
+        {"action": "synchronize"},
+        {"label": {"name": "test"}},
+    ]:
+        event.write_text(json.dumps(payload | bad))
+        with pytest.raises(ValueError):
+            ar.retain("token", SHA)
+    event.write_text(json.dumps(payload))
+    fixture["pulls/9/reviews?per_page=100"] = []
+    assert not writes
+    ar.retain("token", SHA)
+    assert writes == [
+        ("-f", "ref=refs/tags/homelab-release-" + SHA, "-f", "sha=" + SHA)
+    ]
+
+
+def test_dashboard_policy_rejects_overlapping_destinations():
+    import runpy
+
+    dashboard = runpy.run_path(str(ar.ARGO.parent / "dashboard.py"))
+    expected = dashboard["fragment"]("owner@example.org", "other@example.org")
+    verify = dashboard["verify"]
+    verify(expected, expected)
+    single = dashboard["fragment"]("owner@example.org")
+    verify(
+        dict(
+            single,
+            grants=single["grants"]
+            + [
+                {
+                    "src": ["*"],
+                    "dst": ["autogroup:member", "10.0.0.231/32", "tag:k8s"],
+                    "ip": ["*"],
+                }
+            ],
+        ),
+        single,
+    )
+    assert {
+        t["src"] for t in single["tests"] if "tag:argocd:443" in t.get("deny", [])
+    } == {"tag:k8s", "tag:github-ci", "tag:k8s-operator"}
+    for dst in [
+        "*",
+        "tag:argocd",
+        "tag:argocd:443",
+        "100.64.0.0/10",
+        "autogroup:tagged",
+    ]:
+        with pytest.raises(ValueError):
+            verify(dict(expected, acls=[{"src": ["*"], "dst": [dst]}]), expected)
+    with pytest.raises(ValueError):
+        verify(dict(expected, tagOwners={}), expected)
+
+
+def test_surge_gate_counts_proxy_and_rejects_reduced_two_cpu_node(monkeypatch):
+    import json
+    import runpy
+
+    capacity = runpy.run_path(str(ar.ARGO.parent / "argocd_capacity.py"))
+    alloc = {"cpu": "2", "memory": "4065564Ki"}
+    node = {
+        "spec": {},
+        "status": {
+            "allocatable": alloc,
+            "conditions": [{"type": "Ready", "status": "True"}],
+        },
+    }
+    pod = {
+        "metadata": {"namespace": "kube-system"},
+        "status": {"phase": "Running"},
+        "spec": {
+            "containers": [
+                {"resources": {"requests": {"cpu": "1185m", "memory": "2796Mi"}}}
+            ]
+        },
+    }
+    monkeypatch.setattr(
+        ar.subprocess,
+        "check_output",
+        lambda cmd: json.dumps(node if "node" in cmd else {"items": [pod]}),
+    )
+    with pytest.raises(SystemExit, match="surge"):
+        capacity["headroom"](["kubectl"])
+    alloc.update(cpu="3", memory="4480Mi")
+    capacity["headroom"](["kubectl"])
+
+
+def test_first_adoption_checks_hold_placement_backup_and_token_before_retention(
+    tmp_path, monkeypatch
+):
+    import json
+
+    (tmp_path / "power-hold.json").write_text(
+        json.dumps({"name": "ci-hold", "uid": "lease-1", "hosts": "primary"})
+    )
+    for key, value in {
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_REPOSITORY": ar.REPO,
+        "GITHUB_SHA": SHA,
+        "GITHUB_RUN_ID": "12",
+    }.items():
+        monkeypatch.setenv(key, value)
+    lease = {
+        "metadata": {
+            "uid": "lease-1",
+            "labels": {"homelab.tfdraw.dev/power-hold": "true"},
+            "annotations": {"homelab.tfdraw.dev/hosts": "primary"},
+        },
+        "spec": {"holderIdentity": "github-12"},
+    }
+    pods = [
+        {
+            "metadata": {"labels": {"app.kubernetes.io/name": "argocd-" + component}},
+            "spec": {"nodeName": "talos-cp-01"},
+            "status": {"conditions": [{"type": "Ready", "status": "True"}]},
+        }
+        for component in ("application-controller", "redis", "repo-server", "server")
+    ]
+
+    def fake_kube(action, kind, *args, **kwargs):
+        assert kwargs["ns"] in {"homelab-platform", "argocd"}
+        if action == "apply":
+            assert kind == "--dry-run=server"
+            return kwargs["obj"]
+        return {
+            "lease": lease,
+            "pods": {"items": pods},
+            "applications.argoproj.io": None,
+        }[kind]
+
+    monkeypatch.setattr(ar, "kube", fake_kube)
+    monkeypatch.setattr(ar, "transferred", lambda: ["gemini"])
+    monkeypatch.setattr(
+        ar, "run", lambda *args: SHA.encode() if args[0] == "git" else b"state"
+    )
+    monkeypatch.setattr(ar, "snapshot", lambda *args: {"storage": {}})
+    monkeypatch.setattr(ar, "api", lambda token: {"loggedIn": True, "username": token})
+    saved = []
+    monkeypatch.setattr(ar, "retain", lambda token, sha: saved.append(sha))
+    summary = [{"resource": ar.UNITS["gemini"], "actions": ["forget"]}]
+    credentials = {
+        "HOMELAB_RELEASE_TOKEN": "test",
+        "ARGOCD_AUTH_TOKEN": "dashboard",
+        "ARGOCD_BACKUP_RECEIPT": json.dumps(
+            {
+                "unit": "gemini",
+                "time": time.time(),
+                "state": ar.hashlib.sha256(b"state").hexdigest(),
+                "data": "b" * 64,
+                "snapshot": {"storage": {}},
+            }
+        ),
+    }
+    with pytest.raises(ValueError, match="identity"):
+        ar.prepare(tmp_path, summary, credentials)
+    credentials["ARGOCD_AUTH_TOKEN"] = "release-ci"
+    lease["metadata"]["uid"] = "stale"
+    with pytest.raises(ValueError, match="hold"):
+        ar.prepare(tmp_path, summary, credentials)
+    lease["metadata"]["uid"] = "lease-1"
+    pods[0]["spec"]["nodeName"] = "talos-worker-01"
+    with pytest.raises(ValueError, match="placement"):
+        ar.prepare(tmp_path, summary, credentials)
+    pods[0]["spec"]["nodeName"] = "talos-cp-01"
+    assert not saved
+    assert ar.prepare(tmp_path, summary, credentials)[0][0] == "gemini"
+    assert saved == [SHA]

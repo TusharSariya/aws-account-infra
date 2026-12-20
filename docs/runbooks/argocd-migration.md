@@ -203,13 +203,17 @@ Check https://argocd.tail2f646b.ts.net with TLS verification, confirm denials
 from a second identity and verify no primary wake lease results from browsing.
 If access differs, remove the dashboard Ingress and restore the saved policy.
 
-Protect prod and require a trusted approval of the exact PR head. Configure an
-active GitHub tag ruleset matching only `refs/tags/homelab-release-*`, without
-exclusions or bypass, prohibiting updates and deletion. Use prod secrets
-`ARGOCD_AUTH_TOKEN` (release-ci only) and `HOMELAB_RELEASE_TOKEN` (this repo
-only, read reviews, rules and environments, create Git references).
-Keep the default workflow token read-only. Verify review and environment
-restrictions before enrolling secrets. No public PR should receive them.
+Use the existing prod job. Require the owner to apply the `apply` label to
+the exact reviewed head, after reviewing the plan. Only that label event
+may release. Pushes require removal and reapplication of the label. Check
+the active merge SHA, same repository, main target and outstanding reviews.
+The existing prod environment permits PR merge refs and has no separate
+required reviewers. Keep the Argo CD token and backup receipt scoped to prod.
+The short-lived apply job token creates the tag. Checkout does not persist it.
+Require an active ruleset matching `refs/tags/homelab-release-*` with no
+bypasses or exclusions and both update and deletion disabled. If a release
+fails after the hold is acquired and handoff begins, the hold remains active.
+Match its UID and GitHub run ID before releasing after verified recovery.
 
 ## Transfer one release
 
@@ -232,7 +236,7 @@ restrictions before enrolling secrets. No public PR should receive them.
    `receipt.json`. The receipt expires within 24 hours and binds the release,
    state, retained manifest, live pod and storage identities. A changed backup
    or restarted pod requires fresh verification.
-3. In the handoff PR copy `live/kubernetes/homelab/transfers/$unit.tf` over
+3. In the handoff PR copy `live/kubernetes/homelab/transfers/$unit.tf.tmpl` over
    `live/kubernetes/homelab/$unit.tf`. Require exactly one forget and all
    remaining resources unchanged. No deletes, replacements or other deploys.
    The existing apply workflow acquires and verifies the primary hold, checks

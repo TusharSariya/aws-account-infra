@@ -51,10 +51,19 @@ jobs:
     # vars.CI_OPERATOR == 'mac', else hosted. Everything else follows CI_EXECUTOR.
     runs-on: ${{ (contains(fromJSON(needs.detect.outputs.units).*.id, 'proxmox-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab')) && (vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest') || fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     environment: prod
+    # Only the production apply job may retain reviewed merge commits.
+    permissions:
+      actions: read
+      id-token: write
+      contents: write
+      pull-requests: read
     outputs:
       needs_worker_reboot: ${{ steps.talos.outputs.needs-worker-reboot }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - uses: ./.github/actions/talos-runner-setup
         with:
           aws: 'true'
@@ -248,6 +257,9 @@ jobs:
           ghcr-token: ${{ secrets.GHCR_READ_TOKEN }}
           postgres-credentials-b64: ${{ secrets.POSTGRES_BACKUP_CREDENTIALS_B64 }}
           llm-chat-secrets-b64: ${{ secrets.LLM_CHAT_SECRETS_B64 }}
+          argocd-token: ${{ secrets.ARGOCD_AUTH_TOKEN }}
+          release-token: ${{ github.token }}
+          backup-receipt: ${{ secrets.ARGOCD_BACKUP_RECEIPT }}
 
       - name: Release Proxmox apply hold
         if: always() && steps.power_hold.outputs.private-path != ''
