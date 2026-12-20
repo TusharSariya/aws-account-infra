@@ -162,3 +162,57 @@ for o in argocd:
 print(
     "Main manifests: placement, storage, RBAC, budgets, isolation and vendor checks passed"
 )
+
+# Bind the narrowly scoped KSV-0056 exception to the reviewed routing surface.
+destination = list(yaml.safe_load_all((ROOT / "argocd/destination.yaml").read_text()))
+assert [o["kind"] for o in destination] == [
+    "Secret",
+    "Role",
+    "RoleBinding",
+    "Role",
+    "RoleBinding",
+]
+_, observe, observe_binding, adopt, binding = destination
+for o in destination[1:]:
+    assert o["metadata"]["namespace"] == "homelab-services"
+for r in observe["rules"]:
+    assert set(r["verbs"]) <= {"get", "list", "watch"}
+assert binding["roleRef"] == {
+    "apiGroup": "rbac.authorization.k8s.io",
+    "kind": "Role",
+    "name": "argocd-adopt",
+}
+assert binding["subjects"] == [
+    {
+        "kind": "ServiceAccount",
+        "name": "argocd-application-controller",
+        "namespace": "argocd",
+    }
+]
+assert (
+    observe_binding["roleRef"]["name"]
+    == observe["metadata"]["name"]
+    == "argocd-observe"
+)
+assert adopt["metadata"]["name"] == "argocd-adopt"
+apps = {"gemini-studio", "gemini-compression", "gemini-sync", "litellm", "open-webui"}
+expected_patches = {
+    ("apps", "deployments"): apps,
+    ("", "services"): apps - {"gemini-compression"},
+    ("", "configmaps"): {"litellm-config", "open-webui-activity"},
+    ("", "serviceaccounts"): {"gemini-studio"},
+    ("", "persistentvolumeclaims"): {
+        "gemini-catalog",
+        "gemini-data",
+        "open-webui-data",
+    },
+    ("networking.k8s.io", "ingresses"): {"gemini", "llm-chat"},
+    ("networking.k8s.io", "networkpolicies"): apps,
+}
+assert len(adopt["rules"]) == len(expected_patches)
+for rule in adopt["rules"]:
+    assert rule["verbs"] == ["patch"]
+    (group,) = rule["apiGroups"]
+    (resource,) = rule["resources"]
+    assert set(rule["resourceNames"]) == expected_patches.pop((group, resource))
+assert not expected_patches
