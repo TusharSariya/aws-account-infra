@@ -847,6 +847,9 @@ def test_request_smuggling_and_framing_guards():
         ("GET", "/_app/version.json", {}, False),
         ("GET", "/api/v1/notifications/inbox/count", {}, False),
         ("POST", "/api/v1/auths/sessions/refresh/browser?x=1", {}, False),
+        ("POST", "/api/v1/auths/update/timezone?x=1", {}, False),
+        ("POST", "/api/v1/auths/update/timezone/", {}, False),
+        ("POST", "/api/v1/auths/update/password", {}, True),
         ("POST", "/ws/socket.io/?transport=polling", {}, False),
         (
             "GET",
@@ -911,13 +914,14 @@ def test_warm_chat_navigation_does_not_extend_idle_and_drain_rejects_writes():
                 client.close()
 
         assert request("GET", "/") == 204
+        assert request("POST", "/api/v1/auths/update/timezone") == 204
         assert request("GET", "/_power/chat-activity") == 404
         assert server.activity.begins == 0
         assert request("POST", "/api/chat/completions") == 204
         server.activity.chat_drain = "closing"
         assert request("POST", "/api/chat/completions") == 503
         assert server.activity.begins == 2
-        assert received == ["/", "/api/chat/completions"]
+        assert received == ["/", "/api/v1/auths/update/timezone", "/api/chat/completions"]
     finally:
         server.shutdown()
         server.server_close()

@@ -60,10 +60,11 @@ async def app(scope, receive, send):
         return await send({"type": "http.response.body", "body": body})
 
     # Track through ASGI background tasks (including file processing), even
-    # after the last HTTP response byte. Ignore session and Socket.IO traffic.
+    # after the last HTTP response byte. Mirror gateway.chat_work for browser sync.
     work = scope["method"] in {"POST", "PUT", "PATCH", "DELETE"} and not (
         path.startswith("/ws/")
         or (path + "/").startswith("/api/v1/auths/sessions/refresh/")
+        or (scope["method"] == "POST" and path.rstrip("/") == "/api/v1/auths/update/timezone")
     )
     if not work:
         return await webui(scope, receive, send)

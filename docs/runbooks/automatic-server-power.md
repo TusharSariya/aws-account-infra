@@ -53,7 +53,8 @@ The laptop gateway and Tailscale ingress remain available while the primary slee
 Opening or reloading a sleeping chat wakes it. A cold write wakes the server and
 returns 503. Wait for readiness and retry once. The gateway never replays writes.
 Viewing an already loaded conversation, Socket.IO traffic, version checks,
-notifications and browser session renewals do not extend the idle window.
+notifications, session renewals and automatic browser timezone updates do
+not extend the idle window.
 
 The gateway reports in-flight writes and polls the private Open WebUI run registry
 every five seconds. Runs can outlive the HTTP acknowledgement. The last completion,
