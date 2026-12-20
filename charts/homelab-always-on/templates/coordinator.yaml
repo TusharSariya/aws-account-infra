@@ -70,13 +70,6 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: retained
 {{- /* Every Deployment in controllers/homelab-capacity policy.PLATFORM needs a scale permission here;
        the quiesce fails at its first patch otherwise (test_kueue_contracts checks the pairing). */}}
 {{- $scalable := dict "homelab-cache" (list "nexus" "nexus-postgres") "cnpg-system" (list "cnpg") "local-path-storage" (list "local-path-provisioner") "homelab-platform" (list "guest-capacity" "physical-capacity") "monitoring" (list "alloy" "grafana" "prometheus" "loki" "alertmanager") }}
-{{- /* Preserve worker-era RBAC until the reviewed coordinator image is pinned.
-       The platform installer refuses placement while this Role still exists. */}}
-{{- if and .Values.coordinator.enabled (has .Values.coordinator.image (list
-  "ghcr.io/tusharsariya/homelab-coordinator@sha256:7b59ced7105bf51dd5f7e270edb60fa9fe311f830cde8c3ff97801994fd75715"
-  "ghcr.io/tusharsariya/homelab-coordinator@sha256:d59c5e15a7769b32c6473b2c9beac9e4b4473e73fea270362148346f632c543e")) }}
-{{- $_ := set $scalable "argocd" (list "argocd-applicationset-controller" "argocd-application-controller" "argocd-server" "argocd-repo-server" "argocd-redis" "argocd-dex-server" "argocd-notifications-controller") }}
-{{- end }}
 {{- range $namespace, $names := $scalable }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
