@@ -1,4 +1,4 @@
-"""The control plane is a 2 vCPU / 5 GiB guest on a laptop; its budget is reviewed here."""
+"""The control plane is a 3 vCPU / 5.5 GiB guest on a laptop; its budget is reviewed here."""
 from pathlib import Path
 import re
 import unittest
