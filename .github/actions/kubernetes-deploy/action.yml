@@ -107,7 +107,7 @@ runs:
         POSTGRES_BACKUP_CREDENTIALS_B64: ${{ inputs.postgres-credentials-b64 }}
         LLM_CHAT_SECRETS_B64: ${{ inputs.llm-chat-secrets-b64 }}
       run: uv run --with PyYAML==6.0.3 python scripts/homelab-apps.py bootstrap --private "$PRIVATE"
-    - uses: azure/setup-helm@v4.3.1
+    - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       if: inputs.mode == 'apply'
       with:
         version: v3.19.0
