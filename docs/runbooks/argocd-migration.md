@@ -84,6 +84,17 @@ There were 80 local Helm renders and up to nine admitted workloads. Startup
 working sets were higher than steady usage. Keep existing limits, check for
 restarts and OOMs and repeat the gate before accepting lower requests.
 
+A second 605-second trial on the same VM passed after the cold start.
+Across 41 samples, minimum available memory was 814 MiB on the laptop and
+1878 MiB in Talos. Swap traffic totalled 7764 KiB without sustained swapping.
+All 40 API probes passed during simultaneous CI and scheduling. There were
+80 local renders, up to 16 runner pods and 15 admitted workloads. The API
+recorded 11960 requests, including 2063 Lease PUTs. The API server peaked
+at 1043m and 1505 MiB, the coordinator at 398m and 77 MiB, and Kueue at
+95m and 167 MiB. The operator peaked at 68 MiB with 27 MiB resident at
+the steady-state spot check. Check memory pressure on rollout. The steady
+result does not erase the cold-start failure.
+
 At 5632 MiB the live scheduling projection left only 605m and 141 MiB after
 Argo CD and its proxy. Returning 256 MiB to the host and applying the proposed
 request changes projects about 1105m and 301 MiB free. Recheck actual
