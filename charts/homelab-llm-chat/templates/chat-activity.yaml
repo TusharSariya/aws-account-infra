@@ -3,6 +3,8 @@ kind: ConfigMap
 metadata:
   name: open-webui-activity
   namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: homelab-llm-chat
 data:
   chat_activity.py: |
 {{ .Files.Get "chat_activity.py" | indent 4 }}
