@@ -70,6 +70,7 @@ jobs:
           uv run --with ruff==0.12.12 ruff format --check platform/main-control-plane kubernetes/platform/main --exclude vendor
           uv run --python 3.13 --with PyYAML==6.0.3 python -m unittest discover -s scripts/tests -p test_main_cluster_iac.py -v
           python3 -m unittest discover -s platform/main-control-plane/tests -v
+          uv run --python 3.13 --with PyYAML==6.0.3 python catalog/validate.py
           uv run --python 3.13 --with PyYAML==6.0.3 python kubernetes/platform/main/validate.py
           shellcheck platform/main-control-plane/ops.sh platform/main-control-plane/launch.sh platform/main-control-plane/install-resize.sh platform/main-control-plane/prepare-host.sh platform/main-control-plane/90-main-control-plane platform/main-control-plane/recovery-test.sh
           echo validation-main-platform >> "$RUNNER_TEMP/validation-ran"

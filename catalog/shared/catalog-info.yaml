@@ -1,0 +1,102 @@
+apiVersion: backstage.io/v1alpha1
+kind: Group
+metadata:
+  name: homelab
+  title: Homelab
+spec:
+  type: team
+  children: []
+  members:
+  - user:default/tusharsariya
+---
+apiVersion: backstage.io/v1alpha1
+kind: User
+metadata:
+  name: tusharsariya
+  title: Tushar Sariya
+spec:
+  memberOf:
+  - group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Domain
+metadata:
+  name: ai
+  title: AI
+spec:
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Domain
+metadata:
+  name: developer-platform
+  title: Developer Platform
+spec:
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Domain
+metadata:
+  name: shared-infrastructure
+  title: Shared Infrastructure
+spec:
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: System
+metadata:
+  name: infrastructure
+  title: Shared Infrastructure
+spec:
+  domain: shared-infrastructure
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: kubernetes
+  title: Kubernetes
+spec:
+  system: infrastructure
+  type: cluster
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: stateless-compute
+  title: Worker Pool
+spec:
+  system: infrastructure
+  type: worker-pool
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: argocd
+  title: Argo CD
+spec:
+  system: infrastructure
+  type: deployment
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: monitoring
+  title: Monitoring
+spec:
+  system: infrastructure
+  type: observability
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: power-coordinator
+  title: Power Coordinator
+spec:
+  system: infrastructure
+  type: power
+  owner: group:default/homelab
