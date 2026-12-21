@@ -117,12 +117,13 @@ def chat_sample(backend, drain=None):
         ):
             raise ValueError("Invalid activity timestamp")
         if drain is not None:
-            if (
-                type(data["background"]) is not int
-                or data["background"] < 0
-                or data["drained"] != drain
-            ):
+            if type(data["background"]) is not int or data["background"] < 0:
                 raise ValueError("Invalid Studio activity")
+            # Studio starts a catalog backup before checkpointing and echoing
+            # the token. Report that work so the coordinator keeps waiting.
+            pending_backup = drain and data["drained"] == "" and data["background"] > 0
+            if data["drained"] != drain and not pending_backup:
+                raise ValueError("Invalid Studio drain acknowledgement")
             return {
                 key: data[key] for key in ("runs", "pending", "completed", "background")
             }

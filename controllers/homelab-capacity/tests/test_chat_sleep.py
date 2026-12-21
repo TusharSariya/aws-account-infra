@@ -349,3 +349,52 @@ def test_studio_drain_token_is_specific_to_its_own_gateway():
         < ORDER.index("local-path-provisioner")
     )
     assert ORDER.index("gemini-compression") < ORDER.index("gemini-studio")
+
+
+def test_studio_backup_is_visible_while_waiting_for_drain_ack(monkeypatch):
+    """A pending catalog backup must neither cancel the drain nor authorize it."""
+    data = objects()
+    data["deployments"].append(
+        {
+            "metadata": {"namespace": chat.NAMESPACE, "name": "gemini-studio"},
+            "spec": {"replicas": 1},
+        }
+    )
+    annotations = {
+        "homelab.tfdraw.dev/last-activity": "3",
+        "homelab.tfdraw.dev/active": "0",
+        chat.DRAIN: "studio",
+    }
+    kube = SimpleNamespace(get=lambda *_: {"metadata": {"annotations": annotations}})
+    sample = dict(runs=0, pending=0, completed=3, background=1, drained="")
+    response = SimpleNamespace(status=200, read=lambda _: json.dumps(sample).encode())
+    conn = SimpleNamespace(
+        request=lambda *a, **kw: None, getresponse=lambda: response, close=lambda: None
+    )
+    monkeypatch.setattr(gateway.http.client, "HTTPConnection", lambda *a, **kw: conn)
+    activity = gateway.Activity.__new__(gateway.Activity)
+    activity._cond = threading.Condition()
+    activity.studio = True
+    activity.chat_backend = ("localhost", 3001)
+    activity.active = 0
+    activity.last_activity = 3
+    activity.chat_drain = "studio"
+
+    def publish():
+        activity.sample_chat()
+        annotations[chat.STATUS] = activity.chat_status
+        return chat.drained(kube, data, 3, "gemini-gateway")
+
+    assert not publish()
+    assert activity.chat_status, "gateway lost a valid pending backup"
+    assert chat.observe(data, annotations, 0, "gemini-gateway")["background"] == 1
+    assert json.loads(activity.chat_status)["drained"] == ""
+    for fields in (
+        dict(drained="wrong"),
+        dict(background=0, drained=""),
+        dict(background=-1, drained="studio"),
+    ):
+        sample.update(fields)
+        assert not publish() and not activity.chat_status
+    sample.update(background=0, drained="studio")
+    assert publish()
