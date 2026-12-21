@@ -65,7 +65,7 @@ def headroom(k):
             continue
         other.append(pod)
     remaining = {}
-    for resource, core, proxy in [("cpu", 650, 10), ("memory", 1024, 32)]:
+    for resource, core, proxy in [("cpu", 650, 10), ("memory", 544, 32)]:
         available = quantity(node["status"]["allocatable"][resource], resource == "cpu")
         used = sum(requests(pod, resource) for pod in other)
         remaining[resource] = math.floor(available - used - core - proxy)

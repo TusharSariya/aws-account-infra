@@ -24,10 +24,7 @@ ORDER = [
     "physical-capacity",
     "local-path-provisioner",
     "alloy",
-    "grafana",
-    "prometheus",
     "loki",
-    "alertmanager",
 ]
 
 
@@ -150,8 +147,14 @@ class Platform:
 
     def scale(self, entry, restoring, *, wait=True):
         resource, before = entry["resource"], entry["object"]
-        if before["metadata"].get("namespace") == "argocd":
-            raise RuntimeError("Recover the pre-migration power journal before continuing")
+        meta = before["metadata"]
+        ns = meta.get("namespace")
+        if ns == "argocd" or (
+            ns == "monitoring" and (ns, meta["name"]) not in PLATFORM
+        ):
+            raise RuntimeError(
+                "Recover the pre-migration power journal before continuing"
+            )
         obj = self.current(resource, before)
         original = before["spec"].get("replicas", 1)
         if obj["spec"].get("replicas", 1) not in {0, original}:
@@ -362,6 +365,7 @@ class Platform:
         # Reconciliation observes readiness without a serial 20-second wait per
         # component. UID/CAS guards and the journal remain authoritative.
         dependencies = {
+            "alloy": {"loki", "local-path-provisioner"},
             "gemini-studio": {"local-path-provisioner"},
             "gemini-compression": {"gemini-studio"},
             "gemini-sync": {"gemini-studio"},

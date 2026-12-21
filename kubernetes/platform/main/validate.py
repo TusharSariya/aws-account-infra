@@ -159,6 +159,15 @@ for o in argocd:
             }
         ]
         assert all("resources" in c for c in pod["containers"])
+        assert (
+            pod["containers"][0]["resources"]["requests"]["memory"]
+            == {
+                "argocd-redis": "64Mi",
+                "argocd-server": "96Mi",
+                "argocd-repo-server": "128Mi",
+                "argocd-application-controller": "256Mi",
+            }[o["metadata"]["name"]]
+        )
 print(
     "Main manifests: placement, storage, RBAC, budgets, isolation and vendor checks passed"
 )

@@ -112,13 +112,13 @@ def test_housekeeping_pods_are_matched_by_job_identity_and_gate_retirement():
     assert classify("primary", data)[1]
 
 
-
-
-
 def test_manual_gitops_never_wakes_primary_and_sync_blocks_sleep():
     from homelab_capacity.policy import PLATFORM
     from homelab_capacity.platform import ORDER
 
+    assert {n for ns, n in PLATFORM if ns == "monitoring"} == {"alloy", "loki"}
+    assert ORDER.index("alloy") < ORDER.index("loki")
+    assert not {"grafana", "prometheus", "alertmanager"}.intersection(ORDER)
     assert not any(ns == "argocd" for ns, _ in PLATFORM)
     assert not any(name.startswith("argocd-") for name in ORDER)
     data = inventory()
