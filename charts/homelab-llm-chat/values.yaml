@@ -71,3 +71,6 @@ openWebui:
       cpu: "2"
       memory: 2Gi
       ephemeral-storage: 2Gi
+
+# Enable together only through the reviewed migration release.
+portable: false
