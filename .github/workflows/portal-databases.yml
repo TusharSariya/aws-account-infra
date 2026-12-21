@@ -3,6 +3,12 @@ on:
   pull_request:
     paths: ['platform/databases/**', '.github/workflows/portal-databases.yml']
   workflow_dispatch:
+    inputs:
+      operation:
+        description: Configure grants or rehearse a pause before first deployment
+        type: choice
+        options: [configure, rehearse-backstage, rehearse-llm-chat]
+        default: configure
 permissions:
   contents: read
 jobs:
@@ -27,7 +33,7 @@ jobs:
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[vars.CI_EXECUTOR || 'github-hosted'] }}
     environment: prod
     concurrency: portal-database-roles
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -41,12 +47,26 @@ jobs:
           uv venv --python 3.13 "$RUNNER_TEMP/portal-client"
           uv pip install --python "$RUNNER_TEMP/portal-client/bin/python" --require-hashes -r apps/containers/postgres-backup/requirements.txt
       - name: Verify private portal schemas
+        if: inputs.operation == 'configure'
         env:
           ADMIN_PASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_DB_PASSWORD }}
           RUNTIME_PASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_RUNTIME_PASSWORD }}
         run: '"$RUNNER_TEMP/portal-client/bin/python" platform/databases/bootstrap.py backstage'
       - name: Verify private Chat schema and pgvector
+        if: inputs.operation == 'configure'
         env:
           ADMIN_PASSWORD: ${{ secrets.SUPABASE_LLM_CHAT_DB_PASSWORD }}
           RUNTIME_PASSWORD: ${{ secrets.SUPABASE_LLM_CHAT_RUNTIME_PASSWORD }}
         run: '"$RUNNER_TEMP/portal-client/bin/python" platform/databases/bootstrap.py llm-chat'
+      - name: Rehearse free project pause and restore for backstage
+        if: inputs.operation == 'rehearse-backstage'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          RUNTIME_PASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_RUNTIME_PASSWORD }}
+        run: '"$RUNNER_TEMP/portal-client/bin/python" platform/databases/recovery.py backstage'
+      - name: Rehearse free project pause and restore for llm-chat
+        if: inputs.operation == 'rehearse-llm-chat'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          RUNTIME_PASSWORD: ${{ secrets.SUPABASE_LLM_CHAT_RUNTIME_PASSWORD }}
+        run: '"$RUNNER_TEMP/portal-client/bin/python" platform/databases/recovery.py llm-chat'

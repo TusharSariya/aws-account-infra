@@ -5,6 +5,7 @@ import subprocess
 import time
 
 import psycopg
+from recovery import preflight
 from bootstrap import PROJECTS, configure, verify
 
 IMAGE = "pgvector/pgvector@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061"
@@ -52,7 +53,15 @@ def run(app):
                 password=password,
                 autocommit=True,
             ) as runtime:
+                preflight(runtime)
                 verify(runtime, app)
+                runtime.execute("CREATE TABLE occupied (id int)")
+                try:
+                    preflight(runtime)
+                except RuntimeError:
+                    pass
+                else:
+                    raise AssertionError("Pause drill accepted a populated project")
             print(app, "passed")
     finally:
         docker("rm", "-fv", db)

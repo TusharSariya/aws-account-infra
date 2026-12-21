@@ -20,3 +20,12 @@ If a free project pauses, pause writes, preserve the existing data and restore
 that project from the Supabase dashboard. Wait for ACTIVE_HEALTHY and verify
 enforced TLS, private sign-in and the application schema before enabling writes.
 Do not recreate a paused project or run data import as a recovery shortcut.
+
+Before initial rollout only, dispatch one rehearse operation at a time. Keep
+deployment held until the check passes. It requires a healthy free project
+under 250 MB, no application tables, and no other active application sessions.
+It checks the existing credential, pauses, waits for INACTIVE, restores and
+verifies the same role, grants, TLS and vector behavior. If interrupted,
+check the dashboard immediately and restore the same project. Never cancel a
+pause drill in progress. Once populated, use the actual pause recovery procedure
+above. See [Supabase pausing](https://supabase.com/docs/guides/platform/free-project-pausing).
