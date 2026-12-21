@@ -62,7 +62,7 @@ def check():
         pod["serviceAccountName"] == "backstage-portal"
         and "imagePullSecrets" not in pod
     )
-    assert pod["containers"][0]["resources"]["requests"]["memory"] == "448Mi"
+    assert pod["containers"][0]["resources"]["requests"]["memory"] == "352Mi"
     namespace, project, policy, *bindings = yaml.safe_load_all(
         (HERE / "bootstrap.yaml").read_text()
     )

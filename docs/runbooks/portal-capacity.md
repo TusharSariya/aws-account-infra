@@ -143,3 +143,28 @@ a replacement always-on host with more memory. A 16 GiB machine with an
 SSD would provide room for the VM, host overhead and disk cache. Verify
 virtualization support, networking, power recovery and actual capacity
 before placement. Hardware acquisition needs separate approval.
+
+## Native sizing after the 6144 MiB trial
+
+After service cleanup the 5632 MiB configuration passed both ten-minute
+tests. Ubuntu reached a minimum of 1036 MiB. Adding 512 MiB seemed possible
+with just 12 MiB above the floor. Trial #410 disproved that projection.
+With 6144 MiB the independent capacity check measured 398 MiB minimum on
+Ubuntu and 1794 MiB in Talos over 605 seconds. The host fell below 512 MiB
+in 31 of 41 observations. The separate pressure run passed 41 readiness
+checks and measured 77,072 KiB of host swap movement. The 5632 MiB launcher
+was restored. Do not repeat the 6144 MiB trial on this hardware.
+
+The AMD64 image running under ARM Mac emulation peaked at 450 MiB. Native
+AMD64 peaked at 217 MiB in #405 and 216 MiB in #411, including 320
+authenticated requests over 122 seconds in the latter. Use 352 MiB for
+the staged app request with the 640 MiB limit unchanged. Require a native
+peak of at most 288 MiB in CI, leaving 64 MiB for variation in the workload.
+Keep the 32 MiB proxy allowance, 256 MiB rollout reserve and both 512 MiB
+availability floors. Recheck actual Pod usage under load before acceptance.
+
+With 157 MiB remaining beyond the reserve and a 384 MiB combined request,
+a 5760 MiB VM is at least 99 MiB short. An extra 256 MiB for 5888 MiB
+projects about 25 MiB spare after allowing for the observed guest overhead.
+Require both the post-rollback host measurement and a separate reversible
+trial before accepting 5888 MiB. Stop if any gate fails.
