@@ -4,6 +4,7 @@ Only explicitly registered background controllers are quiescible. Unknown pods,
 unfinished jobs, and missing observations prevent automatic host retirement.
 """
 
+from . import placement
 from .chat import APPLICATIONS
 from .kueue import dependencies
 
@@ -105,7 +106,9 @@ def classify(host, objects, *, verified_ai_idle=False):
         }:
             demand = True
             blockers.append("Database backup unfinished")
-    if host == "primary":
+    if host == "primary" or (
+        placement.deployments(objects) and placement.owner(objects) == host
+    ):
         for app in objects["applications"]:
             # A submitted operation can precede status by one observation.
             phase = (app.get("status", {}).get("operationState") or {}).get("phase")
@@ -170,6 +173,16 @@ def classify(host, objects, *, verified_ai_idle=False):
             and parent["kind"] == "Deployment"
             and (ns, parent["name"]) == ("homelab-models", "ai-runtime")
         ):
+            continue
+        if (
+            parent
+            and parent["kind"] == "Deployment"
+            and placement.member({"namespace": ns, "name": parent["name"]})
+            and placement.deployments(objects)
+        ):
+            if placement.owner(objects) == host:
+                continue
+            blockers.append("Chat placement mismatch")
             continue
         if host == "primary" and parent:
             if (

@@ -19,3 +19,30 @@ IPMI replies are validated as structured power states. SSH responses are parsed 
 Validation: `python -m pytest` from this directory. Tests cover observed replies, ambiguous/error states, idempotence, per-host locking, uncertain writes, and IPMI result validation. Live proof observed both running hosts and returned `changed:false` for ensure-on. No live off/reset or library-driven off-to-on transition was performed; the previous authorized off-to-on proof used OpenSSH.
 
 Sources: [pyghmi](https://opendev.org/x/pyghmi), [Paramiko changes](https://www.paramiko.org/changelog.html), [IMM2 IPMI](https://pubs.lenovo.com/imm2/dw1lm_t_managingtheimmwithipmi).
+
+## Portable Chat rollout
+
+The default Chat deployments remain primary-local. The coordinator recognizes
+portable mode only when both retained, single-replica Recreate deployments
+require the stateless-compute and llm-chat-owner labels in the homelab.tfdraw.dev
+domain, both set to "true", and neither mounts a claim. The rollback PVC
+remains separately managed. Do not add these selectors before data migration
+and recovery rehearsal. Freeze both workers and finish any pending journal
+before switching between modes.
+
+The coordinator is the sole writer of the owner label. It checks registered
+UIDs and system UUIDs before choosing a Ready worker or scheduling a cold
+wake on worker 02. It records the target and deployment UIDs in
+chat-placement.json before changing labels. A handoff removes the previous
+assignment first and waits for another inventory before adding one. Never
+force-delete pods or remove the label based only on NotReady. Unknown power,
+old bound pods or ambiguous deployment identity block transfer. Confirm
+shutdown through the existing power adapter and resolve stale pods through
+the reviewed maintenance process. An unresolved operation may delay recovery.
+
+Wake starts LiteLLM before Open WebUI. The selected host alone accounts for
+the existing gateway's idle clock and drain handshake. Reconciliation skips
+a stale Chat restore entry if a different host owns the pair. Gemini Studio
+keeps its own activity policy and primary assignment. For acceptance, test
+both worker choices, a short request, a streaming conversation, both workers
+asleep and a fenced failover before accepting production traffic.
