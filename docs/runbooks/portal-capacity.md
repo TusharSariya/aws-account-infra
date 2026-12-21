@@ -168,3 +168,35 @@ a 5760 MiB VM is at least 99 MiB short. An extra 256 MiB for 5888 MiB
 projects about 25 MiB spare after allowing for the observed guest overhead.
 Require both the post-rollback host measurement and a separate reversible
 trial before accepting 5888 MiB. Stop if any gate fails.
+
+## Decision after the 5888 MiB trial on 2026-12-21
+
+Keep the 5632 MiB recovery configuration. Block the Backstage rollout on
+this host. The scheduler could fit the request at 5888 MiB, but the host
+failed its own memory requirement before Backstage even started.
+
+| Gate | Result at 5888 MiB |
+| --- | --- |
+| Ubuntu available memory | 464 MiB minimum, below 512 MiB in 17 of 41 capacity samples over 605 seconds |
+| Independent host checks | 499 MiB pressure minimum, 464 MiB minimum across 285 two-second checks with 65 below 512 MiB |
+| Talos available memory | 1639 MiB capacity minimum, 1637 MiB pressure minimum |
+| Scheduling | 409 MiB and 495m left after the 256 MiB and 200m reserves, 25 MiB and 335m after budgeting the portal and proxy |
+| Stability | 41 of 41 etcd readiness checks passed over 600 seconds, maximum 235 ms, no scheduler or controller manager leadership changes during the test |
+| I/O and swap | 1.75% host and 1.58% guest full I/O stall time, 42.34 MiB guest system reads, no swap movement |
+
+The [encrypted snapshot](https://github.com/TusharSariya/aws-account-infra/actions/runs/50839516734)
+passed exact-version readback. The bounded restart preserved the etcd member,
+4 node identities, 21 namespace identities, 33 PV and 33 PVC identities.
+All five guest data volumes were ready and system read-ahead was 128 KiB.
+[Network, PVC and telemetry checks](https://github.com/TusharSariya/aws-account-infra/actions/runs/50843882842)
+ran on the primary worker. The [secondary hardware incident](https://github.com/TusharSariya/aws-account-infra/issues/416)
+required separate isolation. This run cannot establish two-worker recovery.
+
+Do not lower the reserves, disable monitoring or repeat the 6144 MiB trial.
+The 5760 MiB candidate fails scheduling by calculation and both larger sizes
+failed live host measurements. Before placement, move to an approved host
+with more usable memory, targeting 16 GiB and an SSD as described above.
+Preserve the single control-plane identity and original disks. Repeat the
+loaded capacity, disk pressure and readiness checks before deploying, then
+verify the actual portal footprint and worker-off operation separately.
+No purchase is authorized by this runbook.
