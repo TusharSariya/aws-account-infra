@@ -1,0 +1,58 @@
+name: portal-requests
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Review the server dry run before applying the measured requests
+        type: choice
+        options: [plan, apply, rollback]
+        default: plan
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: tofu-apply
+  cancel-in-progress: false
+jobs:
+  reconcile:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    environment: prod
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          tailscale: 'true'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8
+        if: runner.environment == 'github-hosted'
+        with:
+          use-cache: false
+          oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
+          audience: ${{ vars.TS_OIDC_AUDIENCE }}
+          tags: tag:github-ci
+          version: 1.102.4
+          hostname: gh-portal-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: runner.environment == 'github-hosted'
+        run: sudo tailscale set --accept-routes=true --accept-dns=false
+      - run: uv run scripts/talos-ci.py setup --acceptance --checks-only
+      - name: Reconcile approved memory requests only
+        env:
+          TALOS_SECRETS_B64: ${{ secrets.TALOS_SECRETS_B64 }}
+          OPERATION: ${{ inputs.operation }}
+        run: |
+          set -euo pipefail
+          umask 077
+          private=$(mktemp -d "$RUNNER_TEMP/portal.XXXXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          uv run scripts/talos-ci.py prepare --private "$private"
+          unset TALOS_SECRETS_B64
+          uv run scripts/talos-ci.py connect --private "$private"
+          export KUBECONFIG="$private/kubeconfig"
+          export KUBECTL="$HOME/.cache/aws-account-infra/talos/kubectl-v1.36.3"
+          python3 kubernetes/platform/main/portal_requests.py "$OPERATION"

@@ -132,8 +132,8 @@ for o in items:
                 "secrets" not in rule["resources"]
                 and "nodes/proxy" not in rule["resources"]
             )
-assert sum(v[1] for v in module.BUDGETS.values()) == 1120
-assert sum(module.BUDGETS[n][1] for n in module.LAPTOP) == 736
+assert sum(v[1] for v in module.BUDGETS.values()) == 1056
+assert sum(module.BUDGETS[n][1] for n in module.LAPTOP) == 672
 assert len([o for o in items if o["kind"] == "PersistentVolume"]) == 3
 assert sum(v[2] for v in module.BUDGETS.values()) == 3584
 for name, lock in json.loads((ROOT / "argocd/release.json").read_text())[
@@ -213,9 +213,9 @@ for o in argocd:
         assert (
             pod["containers"][0]["resources"]["requests"]["memory"]
             == {
-                "argocd-redis": "64Mi",
+                "argocd-redis": "32Mi",
                 "argocd-server": "96Mi",
-                "argocd-repo-server": "128Mi",
+                "argocd-repo-server": "96Mi",
                 "argocd-application-controller": "256Mi",
             }[o["metadata"]["name"]]
         )
