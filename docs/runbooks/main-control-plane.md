@@ -294,11 +294,17 @@ Use the protected Talos plan and apply. Verify
 and all five user mounts are ready. Repeat the pressure comparison. If worse,
 restore 8192 in the same field through a reviewed apply. Keep all five volumes.
 
-Only after profiling the production build and confirming reserves, follow
-the existing offline resize procedure with a fresh etcd backup and verified
-rollback. Run the helper with `stage 5760`, then 5888 or 6144 only if indicated
-by measurements. Check the current launcher matches the running size first.
-The helper edits the next boot launcher only. Use `rollback` for the verified
-5632 MiB launcher with all disks attached. Stop after the smallest safe
-trial and reconcile launch.sh, installer checksum, tests and vm.json through
-review before accepting it. Do not use the pre-monitoring rollback.
+The [placement measurements](portal-capacity.md) exclude all three
+candidate sizes on this laptop. Keep 5632 MiB as the recovery configuration
+with all five data volumes attached. Do not repeat a failed trial or place
+the portal until host capacity changes and the full load gate passes.
+
+For recovery from a staged trial, use the reviewed portal-host.sh helper
+with `rollback` on the laptop. It checks the saved original before installing
+the 5632 MiB launcher. Compare the file with launch.sh on main. Check the
+running QEMU allocation separately. A staged change only affects the next
+start. If the trial VM is running, follow the offline procedure above after
+confirming idle gateways, no running jobs, a verified snapshot and acknowledged
+maintenance protection. Use one bounded ACPI restart. Preserve all disks and
+repeat the identity and loaded health checks before releasing protection.
+Never run the historical pre-monitoring rollback for a portal resize.
