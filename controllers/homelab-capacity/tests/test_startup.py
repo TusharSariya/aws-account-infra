@@ -54,7 +54,8 @@ def test_independent_restoration_progresses_while_cache_database_waits(tmp_path)
         "cnpg",
         "nexus-postgres",
         "nexus",
-        "prometheus",
+        "loki",
+        "alloy",
     ]
     record["objects"] = [
         {"resource": "deployments", "object": {"metadata": {"name": n}}} for n in names
@@ -72,8 +73,8 @@ def test_independent_restoration_progresses_while_cache_database_waits(tmp_path)
 
     platform.scale = scale
     platform.restore("secondary", objects)
-    assert {"cnpg", "nexus-postgres", "prometheus"} <= set(started)
-    assert "nexus" not in started
+    assert {"cnpg", "nexus-postgres", "loki"} <= set(started)
+    assert "nexus" not in started and "alloy" not in started
     assert journal.read("secondary-platform.json")["phase"] != "complete"
     # Resume from the durable journal, with no ordering based on prior memory.
     ready.update(names)
@@ -81,7 +82,7 @@ def test_independent_restoration_progresses_while_cache_database_waits(tmp_path)
     platform = Platform(kube, management, journal)
     platform.scale = scale
     platform.restore("secondary", objects)
-    assert "nexus" in started
+    assert "nexus" in started and started.index("loki") < started.index("alloy")
     assert journal.read("secondary-platform.json")["phase"] == "complete"
 
 
@@ -97,3 +98,32 @@ def test_active_polling_and_first_observation_timestamps(tmp_path):
     first = journal.read("primary-startup.json")
     coordinator.milestone("primary", "power_on_request")
     assert journal.read("primary-startup.json") == first
+
+
+@pytest.mark.parametrize("name", ["prometheus", "grafana", "alertmanager"])
+def test_laptop_monitoring_refuses_stale_journals_and_forwards_without_hold(
+    name, monkeypatch
+):
+    from types import SimpleNamespace
+    from homelab_capacity.control import forward
+
+    entry = {
+        "resource": "deployments",
+        "object": {"metadata": {"namespace": "monitoring", "name": name}},
+    }
+    with pytest.raises(RuntimeError, match="pre-migration"):
+        Platform(None, None, None).scale(entry, True)
+    calls = []
+    monkeypatch.setattr(
+        "homelab_capacity.control.subprocess.run",
+        lambda args, check: calls.append(args),
+    )
+    forward(
+        SimpleNamespace(
+            host="primary", service=name, admin_kubeconfig="private", local_port=9999
+        ),
+        {"kubectl": "kubectl"},
+        None,
+    )
+    assert calls[0][-2] == "service/" + name
+    assert "--address=127.0.0.1" in calls[0]

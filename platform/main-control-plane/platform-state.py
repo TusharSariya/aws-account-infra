@@ -18,7 +18,7 @@ ALLOWED = {
     "kueue-system": {"kueue-controller-manager"},
     "local-path-storage": {"local-path-provisioner"},
     "tailscale": {"operator"},
-    "monitoring": {"prometheus", "loki", "grafana", "alloy", "alertmanager"},
+    "monitoring": {"loki", "alloy"},
 }
 
 
@@ -218,7 +218,7 @@ def main():
             ),
             flush=True,
         )
-        for name in ["alloy", "grafana", "prometheus", "loki", "alertmanager"]:
+        for name in ["alloy", "loki"]:
             stop_where(lambda r, n=name: r[1] == "monitoring" and r[2] == n)
         assert len(done) == len(records)
         intent["phase"] = "platform-stopped"
@@ -275,7 +275,8 @@ def main():
         hibernate(False)
         for name in ["nexus-postgres", "nexus", "pihole"]:
             restore_where(lambda r, n=name: r[2] == n)
-        restore_where(lambda r: r[1] == "monitoring")
+        for name in ["loki", "alloy"]:
+            restore_where(lambda r, n=name: r[1] == "monitoring" and r[2] == n)
         restore_where(lambda r: r[1] == "tailscale" and r[0] == "statefulsets")
         restore_where(lambda r: True)
         intent["phase"] = "platform-restored-submissions-paused"

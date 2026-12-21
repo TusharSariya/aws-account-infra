@@ -32,7 +32,7 @@ if [[ "$ACTION" != "forward" ]]; then
   exit 0
 fi
 
-# Local workstation port-forward: hold primary inside the coordinator Pod while forwarding locally.
+# Local workstation port-forward: only worker-local Loki requires a hold.
 if [[ "$HOST" != "primary" ]]; then
   echo "forward is only supported for primary administrative services." >&2
   exit 2
@@ -71,6 +71,11 @@ case "$SERVICE" in
     exit 2
     ;;
 esac
+
+if [[ "$SERVICE" != loki ]]; then
+  exec "$KUBECTL_BIN" "${KUBECONFIG_ARGS[@]}" -n "$TARGET_NS" port-forward \
+    --address=127.0.0.1 "service/$TARGET_SVC" "${LOCAL_PORT}:${TARGET_PORT}"
+fi
 
 HOLD_TOKEN="forward-$(python3 -c 'import uuid; print(uuid.uuid4())')"
 cleanup() {

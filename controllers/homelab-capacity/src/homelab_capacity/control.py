@@ -23,18 +23,25 @@ def forward(args, config, journal):
         raise ValueError(
             "Forward requires primary, an administrative service, --admin-kubeconfig and a local port >=1024"
         )
-    if args.service == "argocd":
+    direct = {
+        "argocd": ("argocd", "argocd-server", 443),
+        "grafana": ("monitoring", "grafana", 3000),
+        "prometheus": ("monitoring", "prometheus", 9090),
+        "alertmanager": ("monitoring", "alertmanager", 9093),
+    }
+    if args.service in direct:
+        namespace, service, port = direct[args.service]
         subprocess.run(
             [
                 str(Path(config["kubectl"]).expanduser()),
                 "--kubeconfig",
                 str(Path(args.admin_kubeconfig).expanduser()),
                 "-n",
-                "argocd",
+                namespace,
                 "port-forward",
                 "--address=127.0.0.1",
-                "service/argocd-server",
-                f"{args.local_port}:443",
+                "service/" + service,
+                f"{args.local_port}:{port}",
             ],
             check=True,
         )
@@ -58,12 +65,6 @@ def forward(args, config, journal):
             time.sleep(2)
         else:
             raise RuntimeError("Host did not become ready within 20 minutes")
-        ports = {
-            "grafana": 3000,
-            "prometheus": 9090,
-            "loki": 3100,
-            "alertmanager": 9093,
-        }
         subprocess.run(
             [
                 str(Path(config["kubectl"]).expanduser()),
@@ -74,7 +75,7 @@ def forward(args, config, journal):
                 "port-forward",
                 "--address=127.0.0.1",
                 "service/" + args.service,
-                str(args.local_port) + ":" + str(ports[args.service]),
+                f"{args.local_port}:3100",
             ],
             check=True,
         )

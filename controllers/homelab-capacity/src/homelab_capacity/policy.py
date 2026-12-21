@@ -21,12 +21,8 @@ PLATFORM = {
     ("local-path-storage", "local-path-provisioner"),
     ("homelab-platform", "guest-capacity"),
     ("homelab-platform", "physical-capacity"),
-    *(
-        (
-            ("monitoring", n)
-            for n in ["prometheus", "loki", "grafana", "alloy", "alertmanager"]
-        )
-    ),
+    ("monitoring", "loki"),
+    ("monitoring", "alloy"),
 }
 DAEMONSETS = {("kube-system", n) for n in ["cilium", "cilium-envoy", "kube-proxy"]}
 

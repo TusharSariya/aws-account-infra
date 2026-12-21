@@ -274,3 +274,12 @@ checkout. Preview an import block for `helm_release.gemini[0]` with ID
 replacement. Reimport the retained release through the controlled recovery
 procedure and verify a second empty plan. Never run Helm uninstall, delete
 claims, force-push state, or use a normal deployment to recreate missing state.
+
+## Monitoring capacity adjustment
+
+The subsequent laptop rollout measured peak working sets of 6.7 MiB for
+Redis, 29.7 MiB for the API, 30.2 MiB for repo-server and 186.5 MiB for the
+application controller. Reserve 64, 96, 128 and 256 MiB respectively. These
+544 MiB free 480 MiB compared with the initial reservations above. Keep CPU
+and memory limits unchanged and continue to budget 200m and 256 MiB extra
+for a serialized rollout. Check live headroom before adopting monitoring.
