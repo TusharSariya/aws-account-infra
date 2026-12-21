@@ -47,3 +47,12 @@ drained capture, real S3 readback for every object, verified TLS to the
 dedicated project, an empty destination and the unchanged signing Secret.
 Keep the PVC through recovery acceptance. If any new writes have reached
 PostgreSQL, freeze and reconcile those writes before considering PVC rollback.
+
+The rehearsal now also boots two independent containers in sequence against
+the restored PostgreSQL copy. Each uses the same activity adapter, restored
+signing material, fresh in-memory caches, offline models and the pgvector
+client. Neither can reach an external network. The test requires readiness,
+an idle activity report, denial of anonymous conversation access, preserved
+settings, authentication and association records and an empty initialized
+vector table. Startup output stays on tmpfs. This does not test a live user
+login, remote S3 access or a worker failover.

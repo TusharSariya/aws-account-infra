@@ -26,8 +26,14 @@ run_isolated() {
     docker run -i --rm --platform linux/amd64 --network "container:$id" --log-driver none \
         -e DATABASE_URL=postgresql://chat_runtime@127.0.0.1/postgres -e DATABASE_SCHEMA=chat \
         -e PYTHONPATH=/app/backend -e OFFLINE_MODE=true -e PYTHONDONTWRITEBYTECODE=1 --tmpfs /objects:rw,size=128m \
+        --read-only --tmpfs /tmp:rw,size=256m --tmpfs /app/backend/data:rw,size=256m \
+        -v "$PWD/../../../charts/homelab-llm-chat/chat_activity.py:/opt/chat-activity/chat_activity.py:ro" \
         -v "$PWD:/rehearsal:ro" --entrypoint python3 "$webui" "/rehearsal/$1"
 }
 run_isolated migrate.py </dev/null
 python3 backup.py verify --identity "$key" "$snapshot"
 age -d -i "$key" "$snapshot" | run_isolated transfer.py
+
+for _ in 1 2; do
+    age -d -i "$key" "$snapshot" | run_isolated boot.py
+done
