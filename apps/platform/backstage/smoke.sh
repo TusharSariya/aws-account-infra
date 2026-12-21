@@ -25,7 +25,9 @@ for _ in {1..60}; do
 done
 sql 'CREATE ROLE portal LOGIN' >/dev/null
 sql "ALTER ROLE portal PASSWORD '$POSTGRES_PASSWORD'" >/dev/null
-sql 'GRANT CREATE ON DATABASE postgres TO portal' >/dev/null
+for plugin in app auth catalog kubernetes permission search user-settings; do
+  sql "CREATE SCHEMA \"portal_$plugin\" AUTHORIZATION portal" >/dev/null
+done
 export PGPASSWORD="$POSTGRES_PASSWORD" PG_CA_PEM
 PG_CA_PEM=$(docker exec "$db" cat /tmp/crt)
 docker run -d --platform linux/amd64 --name "$app" --network "$network" --read-only \
@@ -50,10 +52,10 @@ done
 [[ $(status /api/catalog/entities) == 401 ]]
 [[ $(sql "SELECT bool_and(ssl) FROM pg_stat_ssl JOIN pg_stat_activity USING (pid) WHERE usename='portal'") == t ]]
 for _ in {1..90}; do
-  if [[ $(sql 'SELECT count(*) FROM search.documents') -ge 22 ]]; then break; fi
+  if [[ $(sql 'SELECT count(*) FROM portal_search.documents') -ge 22 ]]; then break; fi
   sleep 2
 done
-[[ $(sql 'SELECT count(*) FROM catalog.final_entities') -ge 22 ]]
-[[ $(sql 'SELECT count(*) FROM search.documents') -ge 22 ]]
+[[ $(sql 'SELECT count(*) FROM portal_catalog.final_entities') -ge 22 ]]
+[[ $(sql 'SELECT count(*) FROM portal_search.documents') -ge 22 ]]
 echo "Portal peak memory in bytes"
 docker exec "$app" cat /sys/fs/cgroup/memory.peak

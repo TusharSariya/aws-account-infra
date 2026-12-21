@@ -15,6 +15,8 @@ backend:
   database:
     client: pg
     pluginDivisionMode: schema
+    schemaPrefix: portal_
+    ensureExists: false
     connection:
       host: ${PGHOST}
       port: 5432
