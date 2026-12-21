@@ -21,7 +21,9 @@ spec:
     spec:
       serviceAccountName: backstage-portal
       automountServiceAccountToken: false
+      {{- if .Values.imagePullSecret }}
       imagePullSecrets: [{name: {{ .Values.imagePullSecret | quote }}}]
+      {{- end }}
       nodeSelector:
         kubernetes.io/hostname: talos-cp-01
       tolerations:

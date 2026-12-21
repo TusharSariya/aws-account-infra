@@ -1,0 +1,19 @@
+# Stage separately. Substitute a reviewed main commit only after acceptance.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: homelab-backstage, namespace: argocd}
+spec:
+  project: homelab-portal
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: backstage
+  source:
+    repoURL: https://github.com/TusharSariya/aws-account-infra.git
+    targetRevision: REVIEWED_SHA
+    path: charts/homelab-backstage
+    helm:
+      releaseName: homelab-backstage
+      valueFiles: [../../config/environments/kubernetes/homelab/backstage-values.yaml]
+      skipCrds: true
+  syncPolicy:
+    syncOptions: [FailOnSharedResource=true, Prune=false, Delete=false]

@@ -1,0 +1,2 @@
+image: ghcr.io/tusharsariya/homelab-backstage@sha256:49be6d5a4878973aa5e93ff7875897e5ce1872f7dcc3569c1d7e2040cece4dcb
+imagePullSecret: ""
