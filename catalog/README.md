@@ -12,3 +12,6 @@ acceptance. A catalog entry grants no cloud or cluster access. Keep links on
 the control plane or GitHub. Never crawl an application gateway to check
 availability. Validate with
 `uv run --with PyYAML==6.0.3 python catalog/validate.py`.
+
+The GitHub resolver matches the opaque node_id returned by the GitHub users
+API. Keep github.com/user-id pinned to that value in both YAML and validation.

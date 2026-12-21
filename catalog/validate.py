@@ -29,7 +29,7 @@ def validate(root=ROOT):
                 raise ValueError(f"Invalid or duplicate entity {key}")
             if kind == "user" and (
                 name != "tusharsariya"
-                or m["annotations"]["github.com/user-id"] != "40722173"
+                or m["annotations"]["github.com/user-id"] != "MDQ6VXNlcjQwNzIyMTcz"
             ):
                 raise ValueError("Unapproved portal identity")
             entities[key] = e
