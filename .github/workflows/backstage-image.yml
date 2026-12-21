@@ -1,0 +1,58 @@
+name: backstage-image
+on:
+  pull_request:
+    paths:
+      - 'apps/platform/backstage/**'
+      - 'charts/homelab-backstage/**'
+      - 'catalog/**'
+      - '.github/workflows/backstage-image.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-docker-small"}')[vars.CI_EXECUTOR || 'github-hosted'] }}
+    timeout-minutes: 45
+    environment: prod
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          docker: 'true'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4
+        with:
+          version: v3.19.0
+      - name: Validate chart and build production bundle
+        working-directory: apps/platform/backstage
+        run: |
+          set -euo pipefail
+          helm lint ../../../charts/homelab-backstage -n backstage --set image="ghcr.io/tusharsariya/homelab-backstage@sha256:$(printf '%064d' 1)"
+          corepack yarn install --immutable
+          corepack yarn tsc
+          corepack yarn build:backend
+          mkdir -p catalog
+          cp -R ../../../catalog/{applications,shared} catalog/
+          docker build --platform linux/amd64 -t "ghcr.io/tusharsariya/homelab-backstage:$GITHUB_SHA" -f packages/backend/Dockerfile .
+          bash smoke.sh "ghcr.io/tusharsariya/homelab-backstage:$GITHUB_SHA"
+      - name: Publish only a reviewed main revision
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/backstage-docker"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          image=ghcr.io/tusharsariya/homelab-backstage
+          docker push "$image:$GITHUB_SHA"
+          docker inspect --format '{{index .RepoDigests 0}}' "$image:$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

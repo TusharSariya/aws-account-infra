@@ -1,0 +1,28 @@
+# Private homelab catalog
+
+Node 24 and the pinned Yarn release build the app. Use the backstage-image
+workflow to check PRs. Dispatch it on reviewed main to publish a GHCR digest.
+The image carries the Git-managed catalog. Rebuild it for catalog changes.
+Never bake credentials into the bundle. See the chart for the exact Secret
+keys. The TLS CA is a PEM string from the database provider. Use a dedicated
+role and the session pooler on port 5432. The PostgreSQL search index and
+plugin tables use separate private schemas in the same project.
+
+Register the private GitHub OAuth app with homepage
+`https://backstage.tail2f646b.ts.net` and callback
+`https://backstage.tail2f646b.ts.net/api/auth/github/handler/frame`.
+Only users with a matching GitHub node ID in the reviewed local catalog
+can resolve an identity. No guest provider, scaffolder or catalog registration
+API is enabled. The service account needs namespace-scoped read grants from
+the platform release. Never grant access to secrets, exec, logs or proxy
+subresources. The portal must not request Chat URLs to determine status.
+
+## Local check
+
+Run `corepack yarn install --immutable`, `corepack yarn tsc`, then
+`corepack yarn build:backend`. Copy the reviewed catalog/applications and
+catalog/shared directories into the ignored catalog directory here before
+running `docker build -f packages/backend/Dockerfile .`. Test with a separate
+PostgreSQL instance, valid CA and test-only OAuth values. Check readiness,
+unauthenticated API rejection, catalog relations, PostgreSQL search documents,
+cgroup memory.peak and memory.current. Remove the test database after use.

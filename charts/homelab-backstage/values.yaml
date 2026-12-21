@@ -1,0 +1,5 @@
+image: ""
+host: backstage
+tailnet: tail2f646b.ts.net
+secretName: backstage-runtime
+imagePullSecret: backstage-registry
