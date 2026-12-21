@@ -1,0 +1,129 @@
+{{- if not (regexMatch "^ghcr[.]io/tusharsariya/homelab-backstage@sha256:[a-f0-9]{64}$" .Values.image) }}
+{{- fail "A reviewed immutable homelab-backstage image digest is required" }}
+{{- end }}
+{{- if ne .Release.Namespace "backstage" }}{{ fail "Use the dedicated backstage namespace" }}{{ end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: backstage-portal}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: backstage-portal}
+spec:
+  strategy: {type: Recreate}
+  replicas: 1
+  selector:
+    matchLabels: {app: backstage-portal}
+  template:
+    metadata:
+      labels: {app: backstage-portal, homelab.tfdraw.dev/application: backstage}
+    spec:
+      serviceAccountName: backstage-portal
+      automountServiceAccountToken: false
+      imagePullSecrets: [{name: {{ .Values.imagePullSecret | quote }}}]
+      nodeSelector:
+        kubernetes.io/hostname: talos-cp-01
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: portal
+          image: {{ .Values.image | quote }}
+          ports: [{containerPort: 7007, name: http}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - name: PORTAL_URL
+              value: "https://{{ .Values.host }}.{{ .Values.tailnet }}"
+            - name: NODE_OPTIONS
+              value: --max-old-space-size=320
+            {{- range list "PGHOST" "PGUSER" "PGPASSWORD" "PG_CA_PEM" "GITHUB_CLIENT_ID" "GITHUB_CLIENT_SECRET" }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef: {name: {{ $.Values.secretName | quote }}, key: {{ . }}}
+            {{- end }}
+          resources:
+            requests: {cpu: 150m, memory: 448Mi, ephemeral-storage: 128Mi}
+            limits: {cpu: "1", memory: 640Mi, ephemeral-storage: 256Mi}
+          startupProbe:
+            httpGet: {path: /.backstage/health/v1/readiness, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 36
+          readinessProbe:
+            httpGet: {path: /.backstage/health/v1/readiness, port: http}
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {path: /.backstage/health/v1/liveness, port: http}
+            timeoutSeconds: 3
+            periodSeconds: 30
+          volumeMounts:
+            - {name: temp, mountPath: /tmp}
+            - {name: api-access, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+      volumes:
+        - name: temp
+          emptyDir: {sizeLimit: 128Mi}
+        - name: api-access
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef: {fieldPath: metadata.namespace}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: backstage-portal}
+spec:
+  selector: {app: backstage-portal}
+  ports: [{port: 7007, name: http, targetPort: http}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: backstage
+  annotations:
+    tailscale.com/proxy-class: primary-applications
+spec:
+  ingressClassName: tailscale
+  tls: [{hosts: [{{ .Values.host | quote }}]}]
+  defaultBackend:
+    service:
+      name: backstage-portal
+      port: {number: 7007}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: backstage-private}
+spec:
+  podSelector:
+    matchLabels: {app: backstage-portal}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: tailscale}
+          podSelector:
+            matchLabels: {tailscale.com/parent-resource-ns: backstage}
+      ports: [{port: 7007, protocol: TCP}]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16]}
+      ports: [{port: 443, protocol: TCP}, {port: 5432, protocol: TCP}]

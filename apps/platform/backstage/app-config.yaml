@@ -1,0 +1,68 @@
+app:
+  title: Homelab
+  baseUrl: ${PORTAL_URL}
+  packages: all
+  extensions:
+    - page:catalog:
+        config:
+          path: /
+organization:
+  name: Homelab
+backend:
+  baseUrl: ${PORTAL_URL}
+  listen:
+    port: 7007
+  database:
+    client: pg
+    pluginDivisionMode: schema
+    schemaPrefix: portal_
+    ensureExists: false
+    connection:
+      host: ${PGHOST}
+      port: 5432
+      user: ${PGUSER}
+      password: ${PGPASSWORD}
+      database: postgres
+      ssl:
+        rejectUnauthorized: true
+        ca: ${PG_CA_PEM}
+    pool:
+      min: 0
+      max: 2
+  cors:
+    origin: ${PORTAL_URL}
+    credentials: true
+auth:
+  environment: production
+  providers:
+    github:
+      production:
+        clientId: ${GITHUB_CLIENT_ID}
+        clientSecret: ${GITHUB_CLIENT_SECRET}
+        signIn:
+          resolvers:
+            - resolver: userIdMatchingUserEntityAnnotation
+permission:
+  enabled: true
+catalog:
+  readonly: true
+  rules:
+    - allow: [User, Group, Domain, System, Component, Resource]
+  locations:
+    - type: file
+      target: /catalog/shared/catalog-info.yaml
+    - type: file
+      target: /catalog/applications/llm-chat/catalog-info.yaml
+    - type: file
+      target: /catalog/applications/backstage/catalog-info.yaml
+kubernetes:
+  serviceLocatorMethod:
+    type: multiTenant
+  clusterLocatorMethods:
+    - type: config
+      clusters:
+        - name: homelab
+          url: https://kubernetes.default.svc
+          authProvider: serviceAccount
+          skipTLSVerify: false
+          caFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
