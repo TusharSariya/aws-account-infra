@@ -27,3 +27,15 @@ a new current version. Compare SHA-256 against the encrypted backup
 manifest, then check the application association before releasing the
 freeze. Noncurrent versions expire after 30 days. Never empty the bucket
 to resolve a failed deletion plan.
+
+## Expiration alarm
+
+The hosted chat-certificate workflow checks the registered public leaf and
+issuing CA daily at 13:19 UTC. A failed run is an operator alert, including
+when credentials are missing, invalid or within 14 days of expiration. Keep
+GitHub Actions failure notifications enabled. The check never contacts the
+gateway. On each rotation register the identical public leaf with
+`gh secret set LLM_CHAT_RA_CERT --env prod < tls.crt`, run
+`gh workflow run chat-certificate.yml --ref main` and verify the workload
+secret contains that certificate before accepting the rollout. Never upload
+the CA private key. Use the leaf private key only in the WebUI volume.

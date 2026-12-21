@@ -1,0 +1,22 @@
+name: chat-certificate
+on:
+  schedule:
+    - cron: '19 13 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    # Expiry monitoring must work with both application hosts asleep.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: prod
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify issuer, workload identity and expiry
+        env:
+          LEAF_CERTIFICATE: ${{ secrets.LLM_CHAT_RA_CERT }}
+        run: bash live/aws/staging/workloads/llm-chat/check-certificate.sh <<< "$LEAF_CERTIFICATE"
