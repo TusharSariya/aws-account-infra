@@ -32,5 +32,11 @@ def test_ci_refreshes_after_apply_without_repeating_retired_migration():
     initialize = workflow.index("- name: Initialize iRacing calendar after apply")
     assert apply < initialize
     refresh = workflow[initialize:].split("\n      - ", 1)[0]
-    assert "contains(fromJSON(needs.detect.outputs.units).*.id, 'aws-staging-iracing-calendar')" in refresh
-    assert "python -m iracing_calendar.cli sync --function iracing-calendar-sync" in refresh
+    assert (
+        "contains(fromJSON(needs.detect.outputs.units).*.id, 'aws-staging-iracing-calendar')"
+        in refresh
+    )
+    assert (
+        "python -m iracing_calendar.cli sync --function iracing-calendar-sync"
+        in refresh
+    )
