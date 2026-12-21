@@ -30,26 +30,68 @@
       },
       "data": {
         "prometheus.yml": "global:\n  scrape_interval: 30s\n  evaluation_interval: 30s\nrule_files: [/etc/monitoring/alerts.yml]\nalerting:\n  alertmanagers:\n    - static_configs:\n        - targets: ['alertmanager:9093']\nscrape_configs:\n  - job_name: monitoring\n    static_configs:\n      - targets: ['prometheus:9090', 'loki:3100', 'alloy:12345', 'grafana:3000', 'alertmanager:9093']\n  - job_name: kubelet\n    scheme: https\n    authorization:\n      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token\n    tls_config:\n      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\n    kubernetes_sd_configs:\n      - role: node\n    relabel_configs:\n      - source_labels: [__meta_kubernetes_node_name]\n        regex: talos-cp-01|talos-worker-01|talos-worker-02\n        action: keep\n      - source_labels: [__meta_kubernetes_node_name]\n        target_label: node\n      - source_labels: [__meta_kubernetes_node_annotation_homelab_tfdraw_dev_power_intent]\n        target_label: power_intent\n    metric_relabel_configs:\n      - source_labels: [__name__]\n        regex: 'kubelet_volume_stats_.*|kubelet_running_pods|kubelet_running_containers|process_.*'\n        action: keep\n",
-        "alerts.yml": "groups:\n  - name: platform\n    rules:\n      - alert: MonitoringTargetDown\n        expr: up{job=\"monitoring\"} == 0\n        for: 3m\n        labels: {severity: warning}\n        annotations: {summary: 'Monitoring target {{ $labels.instance }} is unavailable'}\n      - alert: WorkerUnavailable\n        expr: up{job=\"kubelet\",node=~\"talos-worker-.*\",power_intent!=\"sleep\"} == 0\n        for: 5m\n        labels: {severity: warning}\n        annotations: {summary: 'Worker {{ $labels.node }} is unexpectedly unavailable; inspect the laptop power journal'}\n      - alert: ControlPlaneUnavailable\n        expr: up{job=\"kubelet\",node=\"talos-cp-01\"} == 0\n        for: 2m\n        labels: {severity: critical}\n        annotations: {summary: 'Control-plane kubelet cannot be scraped'}\n      - alert: PlatformVolumeNearlyFull\n        expr: kubelet_volume_stats_available_bytes{namespace=\"monitoring\"} / kubelet_volume_stats_capacity_bytes{namespace=\"monitoring\"} < 0.2\n        for: 5m\n        labels: {severity: warning}\n        annotations: {summary: 'Monitoring volume has less than 20 percent free'}\n"
+        "alerts.yml": "groups:\n  - name: platform\n    rules:\n      - alert: MonitoringTargetDown\n        expr: |\n          (up{job=\"monitoring\",instance!~\"loki:3100|alloy:12345\"} == 0)\n          or\n          ((up{job=\"monitoring\",instance=~\"loki:3100|alloy:12345\"} == 0)\n            unless on() up{job=\"kubelet\",node=\"talos-worker-01\",power_intent=\"sleep\"})\n        for: 3m\n        labels: {severity: warning}\n        annotations: {summary: 'Monitoring target {{ $labels.instance }} is unavailable'}\n      - alert: WorkerUnavailable\n        expr: up{job=\"kubelet\",node=~\"talos-worker-.*\",power_intent!=\"sleep\"} == 0\n        for: 5m\n        labels: {severity: warning}\n        annotations: {summary: 'Worker {{ $labels.node }} is unexpectedly unavailable; inspect the laptop power journal'}\n      - alert: ControlPlaneUnavailable\n        expr: up{job=\"kubelet\",node=\"talos-cp-01\"} == 0\n        for: 2m\n        labels: {severity: critical}\n        annotations: {summary: 'Control-plane kubelet cannot be scraped'}\n      - alert: PlatformVolumeNearlyFull\n        expr: kubelet_volume_stats_available_bytes{namespace=\"monitoring\"} / kubelet_volume_stats_capacity_bytes{namespace=\"monitoring\"} < 0.2\n        for: 5m\n        labels: {severity: warning}\n        annotations: {summary: 'Monitoring volume has less than 20 percent free'}\n"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolume",
+      "metadata": {
+        "name": "monitoring-prometheus"
+      },
+      "spec": {
+        "capacity": {
+          "storage": "10Gi"
+        },
+        "accessModes": [
+          "ReadWriteOnce"
+        ],
+        "persistentVolumeReclaimPolicy": "Retain",
+        "storageClassName": "laptop-local-retain",
+        "claimRef": {
+          "namespace": "monitoring",
+          "name": "laptop-prometheus"
+        },
+        "local": {
+          "path": "/var/mnt/prometheus"
+        },
+        "nodeAffinity": {
+          "required": {
+            "nodeSelectorTerms": [
+              {
+                "matchExpressions": [
+                  {
+                    "key": "kubernetes.io/hostname",
+                    "operator": "In",
+                    "values": [
+                      "talos-cp-01"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
       }
     },
     {
       "apiVersion": "v1",
       "kind": "PersistentVolumeClaim",
       "metadata": {
-        "name": "prometheus",
+        "name": "laptop-prometheus",
         "namespace": "monitoring"
       },
       "spec": {
         "accessModes": [
           "ReadWriteOnce"
         ],
-        "storageClassName": "local-primary",
+        "storageClassName": "laptop-local-retain",
         "resources": {
           "requests": {
             "storage": "10Gi"
           }
-        }
+        },
+        "volumeName": "monitoring-prometheus"
       }
     },
     {
@@ -100,9 +142,16 @@
             "serviceAccountName": "prometheus",
             "automountServiceAccountToken": true,
             "nodeSelector": {
-              "homelab.tfdraw.dev/worker-role": "primary",
-              "homelab.tfdraw.dev/storage": "local-primary"
+              "kubernetes.io/hostname": "talos-cp-01",
+              "node-role.kubernetes.io/control-plane": ""
             },
+            "tolerations": [
+              {
+                "key": "node-role.kubernetes.io/control-plane",
+                "operator": "Exists",
+                "effect": "NoSchedule"
+              }
+            ],
             "securityContext": {
               "runAsNonRoot": true,
               "runAsUser": 65534,
@@ -131,7 +180,7 @@
                 "resources": {
                   "requests": {
                     "cpu": "250m",
-                    "memory": "512Mi"
+                    "memory": "288Mi"
                   },
                   "limits": {
                     "cpu": "2",
@@ -191,7 +240,7 @@
               {
                 "name": "data",
                 "persistentVolumeClaim": {
-                  "claimName": "prometheus"
+                  "claimName": "laptop-prometheus"
                 }
               },
               {
@@ -430,21 +479,63 @@
     },
     {
       "apiVersion": "v1",
+      "kind": "PersistentVolume",
+      "metadata": {
+        "name": "monitoring-grafana"
+      },
+      "spec": {
+        "capacity": {
+          "storage": "2Gi"
+        },
+        "accessModes": [
+          "ReadWriteOnce"
+        ],
+        "persistentVolumeReclaimPolicy": "Retain",
+        "storageClassName": "laptop-local-retain",
+        "claimRef": {
+          "namespace": "monitoring",
+          "name": "laptop-grafana"
+        },
+        "local": {
+          "path": "/var/mnt/grafana"
+        },
+        "nodeAffinity": {
+          "required": {
+            "nodeSelectorTerms": [
+              {
+                "matchExpressions": [
+                  {
+                    "key": "kubernetes.io/hostname",
+                    "operator": "In",
+                    "values": [
+                      "talos-cp-01"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
       "kind": "PersistentVolumeClaim",
       "metadata": {
-        "name": "grafana",
+        "name": "laptop-grafana",
         "namespace": "monitoring"
       },
       "spec": {
         "accessModes": [
           "ReadWriteOnce"
         ],
-        "storageClassName": "local-primary",
+        "storageClassName": "laptop-local-retain",
         "resources": {
           "requests": {
             "storage": "2Gi"
           }
-        }
+        },
+        "volumeName": "monitoring-grafana"
       }
     },
     {
@@ -495,9 +586,16 @@
             "serviceAccountName": "grafana",
             "automountServiceAccountToken": false,
             "nodeSelector": {
-              "homelab.tfdraw.dev/worker-role": "primary",
-              "homelab.tfdraw.dev/storage": "local-primary"
+              "kubernetes.io/hostname": "talos-cp-01",
+              "node-role.kubernetes.io/control-plane": ""
             },
+            "tolerations": [
+              {
+                "key": "node-role.kubernetes.io/control-plane",
+                "operator": "Exists",
+                "effect": "NoSchedule"
+              }
+            ],
             "securityContext": {
               "runAsNonRoot": true,
               "runAsUser": 65534,
@@ -521,7 +619,7 @@
                 "resources": {
                   "requests": {
                     "cpu": "100m",
-                    "memory": "256Mi"
+                    "memory": "384Mi"
                   },
                   "limits": {
                     "cpu": "2",
@@ -640,7 +738,7 @@
               {
                 "name": "data",
                 "persistentVolumeClaim": {
-                  "claimName": "grafana"
+                  "claimName": "laptop-grafana"
                 }
               },
               {
@@ -880,21 +978,63 @@
     },
     {
       "apiVersion": "v1",
+      "kind": "PersistentVolume",
+      "metadata": {
+        "name": "monitoring-alertmanager"
+      },
+      "spec": {
+        "capacity": {
+          "storage": "1Gi"
+        },
+        "accessModes": [
+          "ReadWriteOnce"
+        ],
+        "persistentVolumeReclaimPolicy": "Retain",
+        "storageClassName": "laptop-local-retain",
+        "claimRef": {
+          "namespace": "monitoring",
+          "name": "laptop-alertmanager"
+        },
+        "local": {
+          "path": "/var/mnt/alertmanager"
+        },
+        "nodeAffinity": {
+          "required": {
+            "nodeSelectorTerms": [
+              {
+                "matchExpressions": [
+                  {
+                    "key": "kubernetes.io/hostname",
+                    "operator": "In",
+                    "values": [
+                      "talos-cp-01"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
       "kind": "PersistentVolumeClaim",
       "metadata": {
-        "name": "alertmanager",
+        "name": "laptop-alertmanager",
         "namespace": "monitoring"
       },
       "spec": {
         "accessModes": [
           "ReadWriteOnce"
         ],
-        "storageClassName": "local-primary",
+        "storageClassName": "laptop-local-retain",
         "resources": {
           "requests": {
             "storage": "1Gi"
           }
-        }
+        },
+        "volumeName": "monitoring-alertmanager"
       }
     },
     {
@@ -945,9 +1085,16 @@
             "serviceAccountName": "alertmanager",
             "automountServiceAccountToken": false,
             "nodeSelector": {
-              "homelab.tfdraw.dev/worker-role": "primary",
-              "homelab.tfdraw.dev/storage": "local-primary"
+              "kubernetes.io/hostname": "talos-cp-01",
+              "node-role.kubernetes.io/control-plane": ""
             },
+            "tolerations": [
+              {
+                "key": "node-role.kubernetes.io/control-plane",
+                "operator": "Exists",
+                "effect": "NoSchedule"
+              }
+            ],
             "securityContext": {
               "runAsNonRoot": true,
               "runAsUser": 65534,
@@ -1036,7 +1183,7 @@
               {
                 "name": "data",
                 "persistentVolumeClaim": {
-                  "claimName": "alertmanager"
+                  "claimName": "laptop-alertmanager"
                 }
               },
               {

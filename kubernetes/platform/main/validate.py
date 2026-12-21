@@ -53,8 +53,33 @@ for o in items:
     )
     if o["kind"] == "Deployment":
         pod = o["spec"]["template"]["spec"]
-        assert pod["nodeSelector"]["homelab.tfdraw.dev/storage"] == "local-primary"
-        assert not pod.get("tolerations")
+        name = o["metadata"]["name"]
+        claim = next(
+            v["persistentVolumeClaim"]["claimName"]
+            for v in pod["volumes"]
+            if v["name"] == "data"
+        )
+        assert o["spec"]["strategy"]["type"] == "Recreate"
+        if name in {"prometheus", "alertmanager", "grafana"}:
+            assert claim == "laptop-" + name
+            assert pod["nodeSelector"] == {
+                "kubernetes.io/hostname": "talos-cp-01",
+                "node-role.kubernetes.io/control-plane": "",
+            }
+            assert pod["tolerations"] == [
+                {
+                    "key": "node-role.kubernetes.io/control-plane",
+                    "operator": "Exists",
+                    "effect": "NoSchedule",
+                }
+            ]
+        else:
+            assert name in {"loki", "alloy"} and claim == name
+            assert pod["nodeSelector"] == {
+                "homelab.tfdraw.dev/storage": "local-primary",
+                "homelab.tfdraw.dev/worker-role": "primary",
+            }
+            assert not pod.get("tolerations")
         assert o["spec"]["replicas"] == 1
         for c in pod["containers"]:
             assert re.search(r"@sha256:[a-f0-9]{64}$", c["image"])
@@ -67,13 +92,37 @@ for o in items:
                     "startupProbe",
                 ]
             )
-    if o["kind"] == "PersistentVolumeClaim":
-        assert o["spec"]["storageClassName"] == "local-primary"
-        assert "volumeName" not in o["spec"]
+    if o["kind"] == "PersistentVolume":
+        pv = o["spec"]
+        name = o["metadata"]["name"].removeprefix("monitoring-")
+        assert name in module.LAPTOP and "namespace" not in o["metadata"]
+        assert pv["claimRef"] == {"namespace": "monitoring", "name": "laptop-" + name}
+        assert pv["local"]["path"] == "/var/mnt/" + name
         assert (
-            o["spec"]["resources"]["requests"]["storage"]
-            == module.SIZES[o["metadata"]["name"]]
+            pv["storageClassName"] == "laptop-local-retain"
+            and pv["persistentVolumeReclaimPolicy"] == "Retain"
         )
+        assert pv["capacity"]["storage"] == module.SIZES[name]
+        assert pv["nodeAffinity"]["required"]["nodeSelectorTerms"] == [
+            {
+                "matchExpressions": [
+                    {
+                        "key": "kubernetes.io/hostname",
+                        "operator": "In",
+                        "values": ["talos-cp-01"],
+                    }
+                ]
+            }
+        ]
+    if o["kind"] == "PersistentVolumeClaim":
+        name = o["metadata"]["name"].removeprefix("laptop-")
+        if name in module.LAPTOP:
+            assert o["spec"]["storageClassName"] == "laptop-local-retain"
+            assert o["spec"]["volumeName"] == "monitoring-" + name
+        else:
+            assert o["spec"]["storageClassName"] == "local-primary"
+            assert "volumeName" not in o["spec"]
+        assert o["spec"]["resources"]["requests"]["storage"] == module.SIZES[name]
     if o["kind"] == "Service":
         assert o["spec"]["type"] == "ClusterIP"
     if o["kind"].endswith("Role"):
@@ -83,7 +132,9 @@ for o in items:
                 "secrets" not in rule["resources"]
                 and "nodes/proxy" not in rule["resources"]
             )
-assert sum(v[1] for v in module.BUDGETS.values()) == 1216
+assert sum(v[1] for v in module.BUDGETS.values()) == 1120
+assert sum(module.BUDGETS[n][1] for n in module.LAPTOP) == 736
+assert len([o for o in items if o["kind"] == "PersistentVolume"]) == 3
 assert sum(v[2] for v in module.BUDGETS.values()) == 3584
 for name, lock in json.loads((ROOT / "argocd/release.json").read_text())[
     "files"

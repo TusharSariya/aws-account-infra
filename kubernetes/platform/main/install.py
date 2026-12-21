@@ -86,6 +86,25 @@ def main():
                 "Upgrade the coordinator and retire its Argo CD scale role first"
             )
     if args.component == "monitoring":
+        # Existing worker data must be copied offline before changing writers.
+        existing = json.loads(
+            subprocess.check_output(
+                k + ["get", "deployments", "-n", "monitoring", "-o", "json"]
+            )
+        )
+        for obj in existing["items"]:
+            name = obj["metadata"]["name"]
+            if name in {"prometheus", "grafana", "alertmanager"}:
+                volumes = obj["spec"]["template"]["spec"]["volumes"]
+                if not any(
+                    v["name"] == "data"
+                    and v.get("persistentVolumeClaim", {}).get("claimName")
+                    == "laptop-" + name
+                    for v in volumes
+                ):
+                    raise SystemExit(
+                        "Worker storage in use. Follow monitoring-placement.md first"
+                    )
         # Preserve every existing class, claim and binding.
         subprocess.run(
             k + ["apply", "-f", str(ROOT / "placement/storage-class.yaml")], check=True

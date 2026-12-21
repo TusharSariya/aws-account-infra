@@ -7,8 +7,8 @@ installations remain in observation until their private acceptance gates pass. T
 | Location | Services |
 |---|---|
 | Ubuntu laptop | Main VM, retained-host coordinator, direct IMM/Proxmox management |
-| Laptop control-plane VM | Kubernetes API/etcd, CoreDNS, node networking, Cilium operator, Pi-hole, Tailscale operator/proxies, wake gateways, AI lifecycle, Kueue, ARC controller/listeners, Argo Workflows controller/server, Argo CD after placement acceptance |
-| Worker 01 | Open WebUI and LiteLLM, PostgreSQL/CNPG, Nexus/database, local storage provisioner, backups, capacity collectors, monitoring, preferred job/runner and AI compute |
+| Laptop control-plane VM | Kubernetes API/etcd, CoreDNS, node networking, Cilium operator, Pi-hole, Tailscale operator/proxies, wake gateways, AI lifecycle, Kueue, ARC controller/listeners, Argo Workflows controller/server, Argo CD, Prometheus, Alertmanager and Grafana after placement acceptance |
+| Worker 01 | Open WebUI and LiteLLM, PostgreSQL/CNPG, Nexus/database, local storage provisioner, backups, capacity collectors, Loki and Alloy, preferred job/runner and AI compute |
 | Worker 02 | Eligible overflow job/runner compute and node networking while awake |
 
 Use the main cluster context. The in-cluster coordinator on the control plane
@@ -44,8 +44,10 @@ gets HTTP 503 with `Retry-After: 10`; browser GET requests may refresh automatic
 Uploads and API writes are never replayed. Retry them after startup. Existing
 authentication passes through unchanged. Health probes do not wake an application.
 Kueue chooses primary capacity first and secondary capacity for eligible overflow;
-secondary CI also waits for primary Nexus. Monitoring sleeps with primary. After the
-[Argo CD migration](argocd-migration.md), the dashboard remains available.
+secondary CI also waits for primary Nexus. After the
+[monitoring migration](monitoring-placement.md), only Loki and Alloy sleep
+with primary. The other three monitoring forwards and Argo CD use localhost
+without a wake hold. Use the Loki forward for logs during a sleep cycle.
 An active sync blocks retirement. Drift and dashboard reads do not request wake.
 
 ## LLM Chat

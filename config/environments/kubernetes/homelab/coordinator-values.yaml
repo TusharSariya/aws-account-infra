@@ -11,7 +11,7 @@ subnetRouter:
     - 10.0.0.222/32
 coordinator:
   enabled: true
-  image: ghcr.io/tusharsariya/homelab-coordinator@sha256:860d216433a4964ff05a2da3ae5fbfc89a1f5282667df5ec3f65dcd419a33f90
+  image: ghcr.io/tusharsariya/homelab-coordinator@sha256:21936357e71a02f1779e1f2e7b7991c7d449fa3e58d3db7280e06d576bdf5bd2
   imagePullSecrets:
     - name: ghcr-read
   secretName: retained-host-coordinator-secrets

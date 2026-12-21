@@ -1,0 +1,26 @@
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: prometheus
+provisioning:
+  diskSelector:
+    match: "!system_disk && '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_homelab-metrics' in disk.symlinks"
+  minSize: 12GiB
+  maxSize: 12GiB
+---
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: grafana
+provisioning:
+  diskSelector:
+    match: "!system_disk && '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_homelab-metrics' in disk.symlinks"
+  minSize: 3GiB
+  maxSize: 3GiB
+---
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: alertmanager
+provisioning:
+  diskSelector:
+    match: "!system_disk && '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_homelab-metrics' in disk.symlinks"
+  minSize: 2GiB
+  maxSize: 2GiB

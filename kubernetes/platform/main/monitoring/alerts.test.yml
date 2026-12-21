@@ -1,0 +1,29 @@
+rule_files: [config/alerts.yml]
+evaluation_interval: 30s
+tests:
+  - name: Only explicit primary sleep suppresses logging outages
+    interval: 1m
+    input_series:
+      - series: 'up{job="monitoring",instance="loki:3100"}'
+        values: '0+0x20'
+      - series: 'up{job="monitoring",instance="alloy:12345"}'
+        values: '0+0x20'
+      - series: 'up{job="monitoring",instance="grafana:3000"}'
+        values: '0+0x20'
+      - series: 'up{job="kubelet",node="talos-worker-02",power_intent="sleep"}'
+        values: '0+0x20'
+      - series: 'up{job="kubelet",node="talos-worker-01",power_intent="sleep"}'
+        values: '_ _ _ _ _ 0 0 0 0 0 stale'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="MonitoringTargetDown",alertstate="firing"})
+        eval_time: 4m
+        exp_samples: [{labels: '{}', value: 3}]
+      - expr: count(ALERTS{alertname="MonitoringTargetDown",alertstate="firing"})
+        eval_time: 8m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="MonitoringTargetDown",alertstate="firing",instance="grafana:3000"})
+        eval_time: 8m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="MonitoringTargetDown",alertstate="firing"})
+        eval_time: 14m
+        exp_samples: [{labels: '{}', value: 3}]

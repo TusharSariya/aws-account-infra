@@ -5,6 +5,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 NS = "monitoring"
+LAPTOP = {"prometheus", "alertmanager", "grafana"}
+NODE = "talos-cp-01"
 SIZES = {
     "prometheus": "10Gi",
     "loki": "10Gi",
@@ -20,9 +22,9 @@ PORTS = {
     "alertmanager": 9093,
 }
 BUDGETS = {
-    "prometheus": (250, 512, 1536),
+    "prometheus": (250, 288, 1536),
     "loki": (200, 256, 1024),
-    "grafana": (100, 256, 512),
+    "grafana": (100, 384, 512),
     "alloy": (100, 128, 384),
     "alertmanager": (50, 64, 128),
 }
@@ -42,7 +44,12 @@ def render():
             "RoleBinding": "rbac.authorization.k8s.io/v1",
         }.get(kind, "v1")
         obj = {"apiVersion": api, "kind": kind, "metadata": {"name": name}}
-        if kind not in ("Namespace", "ClusterRole", "ClusterRoleBinding"):
+        if kind not in (
+            "Namespace",
+            "ClusterRole",
+            "ClusterRoleBinding",
+            "PersistentVolume",
+        ):
             obj["metadata"]["namespace"] = NS
         if spec is not None:
             obj["spec"] = spec
@@ -89,13 +96,46 @@ def render():
             name,
             data={f: (ROOT / "config" / f).read_text() for f in files[name]},
         )
+        laptop = name in LAPTOP
+        claim = "laptop-" + name if laptop else name
+        volume = "monitoring-" + name
+        storage = "laptop-local-retain" if laptop else "local-primary"
+        if laptop:
+            add(
+                "PersistentVolume",
+                volume,
+                {
+                    "capacity": {"storage": size},
+                    "accessModes": ["ReadWriteOnce"],
+                    "persistentVolumeReclaimPolicy": "Retain",
+                    "storageClassName": storage,
+                    "claimRef": {"namespace": NS, "name": claim},
+                    "local": {"path": "/var/mnt/" + name},
+                    "nodeAffinity": {
+                        "required": {
+                            "nodeSelectorTerms": [
+                                {
+                                    "matchExpressions": [
+                                        {
+                                            "key": "kubernetes.io/hostname",
+                                            "operator": "In",
+                                            "values": [NODE],
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    },
+                },
+            )
         add(
             "PersistentVolumeClaim",
-            name,
+            claim,
             {
                 "accessModes": ["ReadWriteOnce"],
-                "storageClassName": "local-primary",
+                "storageClassName": storage,
                 "resources": {"requests": {"storage": size}},
+                **({"volumeName": volume} if laptop else {}),
             },
         )
         port = PORTS[name]
@@ -193,10 +233,28 @@ def render():
                     "spec": {
                         "serviceAccountName": name,
                         "automountServiceAccountToken": name in ("alloy", "prometheus"),
-                        "nodeSelector": {
-                            "homelab.tfdraw.dev/worker-role": "primary",
-                            "homelab.tfdraw.dev/storage": "local-primary",
-                        },
+                        **(
+                            {
+                                "nodeSelector": {
+                                    "kubernetes.io/hostname": NODE,
+                                    "node-role.kubernetes.io/control-plane": "",
+                                },
+                                "tolerations": [
+                                    {
+                                        "key": "node-role.kubernetes.io/control-plane",
+                                        "operator": "Exists",
+                                        "effect": "NoSchedule",
+                                    }
+                                ],
+                            }
+                            if laptop
+                            else {
+                                "nodeSelector": {
+                                    "homelab.tfdraw.dev/worker-role": "primary",
+                                    "homelab.tfdraw.dev/storage": "local-primary",
+                                }
+                            }
+                        ),
                         "securityContext": {
                             "runAsNonRoot": True,
                             "runAsUser": 65534,
@@ -209,7 +267,7 @@ def render():
                         "volumes": [
                             {
                                 "name": "data",
-                                "persistentVolumeClaim": {"claimName": name},
+                                "persistentVolumeClaim": {"claimName": claim},
                             },
                             {"name": "config", "configMap": {"name": name}},
                             {"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}},

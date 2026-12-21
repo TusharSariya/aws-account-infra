@@ -69,8 +69,7 @@ refuses without that receipt and a running local main control-plane service.
    matcher, an operator/comment containing the journal ID and a bounded end time
    longer than planned maintenance. Record the silence ID privately. For both-host
    sleep, silence both worker names while Alertmanager is still available. Keep
-   `intent.json` as the authoritative maintenance record on the laptop: monitoring
-   is itself unavailable while primary sleeps. Reconcile/extend silences before
+   `intent.json` as the authoritative maintenance record on the laptop. After migration only Loki and Alloy sleep. Reconcile/extend silences before
    their expiry; do not permanently suppress unexpected failure alerts.
 6. Cordon the target worker. For secondary, use Pod eviction respecting PDBs and
    wait for eligible work to finish; never use force or delete emptyDir data without
@@ -93,8 +92,8 @@ refuses without that receipt and a running local main control-plane service.
    users before `systemctl poweroff` over direct PVE SSH. If anything remains,
    stop and inspect. Never use IMM forced power-off for routine maintenance.
 9. Verify IMM reports host off. Update the journal phase to `sleeping` with time.
-   Check laptop API/etcd/DNS continuously. For primary sleep, monitoring and Argo
-   are intentionally unavailable. Do not interpret their absence as data loss.
+   Check laptop API/etcd/DNS continuously. After migration, also check Prometheus,
+   Alertmanager and Grafana. Expect a gap in Loki while primary sleeps.
 
 ## Wake and restore
 
@@ -114,7 +113,7 @@ refuses without that receipt and a running local main control-plane service.
    hibernation annotation introduced by this operation, preserving any prior
    value, and wait for database readiness. Restore Nexus PostgreSQL, Nexus,
    Pi-hole and other saved persistent apps in dependency order.
-4. Restore monitoring and check its retained historical metric/log marker and
+4. Restore Loki then Alloy and check the retained historical log marker and
    unchanged claims. Import/reconcile the laptop maintenance intent with retained
    Alertmanager silences before enabling worker-down alerts. Restore Argo and
    confirm it makes no application changes. Restore other platform controllers
