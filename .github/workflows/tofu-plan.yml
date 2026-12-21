@@ -163,7 +163,11 @@ jobs:
           tofu_wrapper: false
       - name: Accept the laptop management subnet route
         if: runner.os != 'macOS'
-        run: sudo tailscale set --accept-routes=true --accept-dns=false
+        run: |
+          # Match apply: retain TLS hostname verification when opting out of MagicDNS.
+          pve_ip=$(python3 ../../../scripts/homelab-apps.py resolve --hostname pve.tail2f646b.ts.net)
+          printf '%s pve.tail2f646b.ts.net\n' "$pve_ip" | sudo tee -a /etc/hosts > /dev/null
+          sudo tailscale set --accept-routes=true --accept-dns=false
       - name: Wake and hold both retained Proxmox hosts
         id: power_hold
         uses: ./.github/actions/host-power-hold
