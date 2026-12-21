@@ -190,11 +190,13 @@ Do not check these off based on a rendered manifest or process start:
   host and guest MemAvailable >=512 MiB every sample; no sustained swap I/O
   >=64 KiB/s for 60 seconds; no gaps >45 seconds. Check Ready nodes, healthy
   controllers, no OOMs and no unexpected restarts separately. Sample again with
-  monitoring, then with Argo; keep the graphical desktop running.
+  monitoring and Argo CD under concurrent load. Keep Ubuntu headless after
+  adopting the [laptop monitoring layout](monitoring-placement.md).
 - Write a private `control-plane` acceptance receipt only after the above checks.
   Install monitoring with its gated installer. Prove all scrape targets expected
-  awake are up, provisioned dashboards have samples, all five claims bind to
-  primary storage, and logs are searchable after replacing an opted-in canary Pod.
+  awake are up and provisioned dashboards have samples. Check the three laptop
+  claims and both active worker claims against their respective local volumes.
+  Verify logs remain searchable after replacing an opted-in canary Pod.
   Ordinary unsanitized canary output must not appear in Loki.
 - Exercise an explicit temporary alert, observe firing and resolution in Prometheus
   and Alertmanager, then remove it. Alerts are UI-only until notification routing

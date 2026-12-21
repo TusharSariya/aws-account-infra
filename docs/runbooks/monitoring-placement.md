@@ -93,3 +93,41 @@ cutover before reverting. Restore the original release, claim references,
 controller ownership and alert rules as a set. Verify all five original
 volume identities and application health before releasing the hold. Never
 delete the source volumes as part of the transfer.
+
+## December 20, 2026 cutover
+
+The laptop boots to `multi-user.target` with NetworkManager and SSH enabled.
+The original single-member VM now runs with 3 vCPUs and 5632 MiB RAM.
+The VM restart preserved the etcd member, all four node UIDs and 60 PV/PVC
+identities. The API answered ready after 97 seconds. Cilium rate-limited
+endpoint creation on startup. Wait for both DNS replicas and the controllers
+to recover before making placement decisions.
+
+| Check | Before resize | After resize, before transfer |
+| --- | ---: | ---: |
+| Lowest host available memory in ten minutes | 1120 MiB | 776 MiB |
+| Lowest Talos available memory | 1341 MiB | 1630 MiB |
+| Successful API probes | 40/40 | 40/40 |
+| Helm renders | 80 | 80 |
+| Scheduling margin after 736 MiB and 256 MiB reserve | -207 MiB | 45 MiB |
+
+After transfer the control plane retains 705m CPU and 301 MiB of unrequested
+memory including the reserve. Serialize rollouts. Use
+`argocd_capacity.py` for the live check after migration. The pre-transfer
+check deliberately refuses already-moved workloads.
+
+The new disk has three XFS filesystems with 12, 3 and 2 GiB for Prometheus,
+Grafana and Alertmanager. Verify by serial and mount name, since partition
+order is not a contract. The original worker volumes stay bound and offline.
+The copy used non-root, tokenless pods with read-only sources and fresh
+destinations. Keep archives private, including the Grafana database. A
+stream interrupted on the workstation was excluded from the restore. Staging the archive
+on the laptop first allowed the transfer to finish. Check each archive's
+digest off-host, compare every file on the mounted destination with the
+source, and run SQLite integrity checks before starting any new writers.
+
+The three destination volumes matched 99 source files. The first replay
+returned the original five timestamped monitoring samples. All eight
+targets reported up with both workers running. The existing Grafana Viewer
+connection could query Prometheus. The coordinator can patch only Loki and
+Alloy in the monitoring namespace. Normal idle shutdown remains enabled.
