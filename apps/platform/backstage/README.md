@@ -26,3 +26,11 @@ running `docker build -f packages/backend/Dockerfile .`. Test with a separate
 PostgreSQL instance, valid CA and test-only OAuth values. Check readiness,
 unauthenticated API rejection, catalog relations, PostgreSQL search documents,
 cgroup memory.peak and memory.current. Remove the test database after use.
+
+The AI Chat system card reads only named Deployments and the Argo CD
+Application via the authenticated Kubernetes plugin. It uses the rotating
+projected token and the cluster CA. An unknown state means the control plane
+could not be read. Sleeping requires both deployments observed at zero, a
+ready gateway, synchronized desired state and healthy Argo status. Worker
+health and provider availability still need their separate acceptance tests.
+No status handler connects to an application URL or performs a wake request.

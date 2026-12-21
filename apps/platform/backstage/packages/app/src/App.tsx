@@ -1,3 +1,4 @@
+import { EntityCardBlueprint } from '@backstage/plugin-catalog-react/alpha';
 import { createApp } from '@backstage/frontend-defaults';
 import { createFrontendModule } from '@backstage/frontend-plugin-api';
 import { SignInPageBlueprint } from '@backstage/plugin-app-react';
@@ -22,6 +23,19 @@ const signIn = SignInPageBlueprint.make({
   },
 });
 
+const chat = EntityCardBlueprint.make({
+  name: 'chat-status',
+  params: {
+    filter: entity =>
+      entity.kind.toLowerCase() === 'system' &&
+      entity.metadata.name === 'llm-chat',
+    loader: async () => import('./ChatCard').then(m => <m.ChatCard />),
+  },
+});
+
 export default createApp({
-  features: [createFrontendModule({ pluginId: 'app', extensions: [signIn] })],
+  features: [
+    createFrontendModule({ pluginId: 'catalog', extensions: [chat] }),
+    createFrontendModule({ pluginId: 'app', extensions: [signIn] }),
+  ],
 });

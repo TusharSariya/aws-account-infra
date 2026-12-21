@@ -39,6 +39,7 @@ jobs:
           helm lint ../../../charts/homelab-backstage -n backstage --set image="ghcr.io/tusharsariya/homelab-backstage@sha256:$(printf '%064d' 1)"
           corepack yarn install --immutable
           corepack yarn tsc
+          node --test chat-state.test.mjs
           corepack yarn build:backend
           mkdir -p catalog
           cp -R ../../../catalog/{applications,shared} catalog/
