@@ -185,7 +185,7 @@ jobs:
           if tail != expected or (tail and non_aws[-len(tail):] != tail):
               raise SystemExit('Unsupported foundation/application dependency order')
           for unit in units:
-              if unit["cloud"] not in {"aws", "github", "proxmox", "talos", "kubernetes"}:
+              if unit["cloud"] not in {"supabase", "aws", "github", "proxmox", "talos", "kubernetes"}:
                   raise SystemExit(f"CI apply is not configured for cloud {unit['cloud']!r}")
               print(f"{unit['id']}\t{unit['path']}\t{unit['var_file']}\t{unit['cloud']}")
           PY
@@ -196,7 +196,7 @@ jobs:
           mkdir -p "$TF_PLUGIN_CACHE_DIR"
           while IFS=$'\t' read -r id path var_file cloud; do
             echo "::group::Apply $id"
-            if [[ "$cloud" == talos || "$cloud" == kubernetes ]]; then
+            if [[ "$cloud" == supabase || "$cloud" == talos || "$cloud" == kubernetes ]]; then
               echo "::endgroup::"
               continue
             fi
@@ -218,6 +218,14 @@ jobs:
             echo "::endgroup::"
           done < "$RUNNER_TEMP/deploy-units.tsv"
 
+      - name: Verify free tier and apply selected Supabase projects
+        if: contains(fromJSON(needs.detect.outputs.units).*.cloud, 'supabase')
+        env:
+          UNITS_JSON: ${{ needs.detect.outputs.units }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_BACKSTAGE_DB_PASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_DB_PASSWORD }}
+          SUPABASE_LLM_CHAT_DB_PASSWORD: ${{ secrets.SUPABASE_LLM_CHAT_DB_PASSWORD }}
+        run: python3 scripts/supabase-unit.py apply
       - name: Initialize iRacing calendar after apply
         if: contains(fromJSON(needs.detect.outputs.units).*.id, 'aws-staging-iracing-calendar')
         continue-on-error: true

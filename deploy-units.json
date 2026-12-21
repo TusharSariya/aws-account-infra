@@ -19,6 +19,40 @@
       ]
     },
     {
+      "id": "supabase-llm-chat",
+      "cloud": "supabase",
+      "environment": "homelab",
+      "path": "live/supabase/llm-chat",
+      "var_file": "config/environments/supabase/llm-chat.tfvars",
+      "region": "us-east-1",
+      "dependencies": [
+        "aws-staging-account"
+      ],
+      "ci": true,
+      "watch": [
+        "live/supabase/llm-chat/",
+        "config/environments/supabase/llm-chat.tfvars",
+        "scripts/supabase-unit.py"
+      ]
+    },
+    {
+      "id": "supabase-backstage",
+      "cloud": "supabase",
+      "environment": "homelab",
+      "path": "live/supabase/backstage",
+      "var_file": "config/environments/supabase/backstage.tfvars",
+      "region": "us-east-1",
+      "dependencies": [
+        "aws-staging-account"
+      ],
+      "ci": true,
+      "watch": [
+        "live/supabase/backstage/",
+        "config/environments/supabase/backstage.tfvars",
+        "scripts/supabase-unit.py"
+      ]
+    },
+    {
       "id": "aws-staging-rag",
       "cloud": "aws",
       "environment": "staging",

@@ -214,6 +214,8 @@ def selection(paths):
     )
     for unit in selected:
         if unit["cloud"] != "aws" and (unit["cloud"], unit["id"]) not in {
+            ("supabase", "supabase-backstage"),
+            ("supabase", "supabase-llm-chat"),
             ("github", "github-aws-account-infra"),
             ("proxmox", "proxmox-homelab"),
             ("talos", "talos-homelab"),
