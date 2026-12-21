@@ -43,3 +43,17 @@ It searches for AI Chat, checks all seven system relationships, and
 asserts the exact API reads for sleeping, running and unavailable replicas.
 Those fixtures run only during testing. Live OAuth registration, Tailscale
 access and physical no-wake acceptance still require the target deployment.
+
+## Measuring memory under load
+
+The smoke test records the Docker server architecture and cgroup peak after
+a cold startup and after 40 rounds of two concurrent catalog, inventory,
+search and status requests. Each round waits three seconds. The test stays
+on the internal network with disposable credentials. It checks the expected
+API reads, readiness and the 640 MiB cgroup limit. The peak includes the
+initial catalog import and the entire authenticated workload.
+
+Use results from native Linux AMD64 for the control-plane sizing decision.
+Record emulated runs separately. Leave room for variation between runs
+and the private ingress proxy. Recheck the actual Pod under load on the
+target machine before accepting placement.

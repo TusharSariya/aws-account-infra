@@ -2,6 +2,7 @@
 // No production client, cluster credentials, or external network are available.
 import { createServer } from 'node:https';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 
@@ -178,6 +179,33 @@ async function check() {
     });
     assert.deepEqual(reads.sort(), expected);
   }
+  // Repeated authenticated navigation from two devices while the catalog
+  // and PostgreSQL search stay warm. All upstream services are fixtures.
+  const start = performance.now();
+  state = 'Sleeping';
+  async function browse() {
+    const [entity, result, card, inventory] = await Promise.all([
+      api('catalog/entities/by-name/system/default/llm-chat'),
+      api('search/query?term=Chat'),
+      api('kubernetes/chat-status'),
+      api('catalog/entities?filter=kind=system'),
+    ]);
+    assert.equal(entity.metadata.title, 'AI Chat');
+    assert.ok(result.results.some((r) => r.document.title === 'AI Chat'));
+    assert.equal(card.state, 'Sleeping');
+    assert.ok(inventory.some((item) => item.metadata.name === 'llm-chat'));
+  }
+  for (let round = 0; round < 40; round++) {
+    await delay(3000);
+    reads = [];
+    await Promise.all([browse(), browse()]);
+    assert.deepEqual(reads.sort(), [...expected, ...expected].sort());
+  }
+  console.log(
+    'Verified 320 authenticated requests over',
+    Math.round((performance.now() - start) / 1000),
+    'seconds',
+  );
   console.log(
     'Verified OAuth allowlist, authenticated search, provider graph and control-plane-only reads',
   );
