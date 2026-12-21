@@ -52,7 +52,7 @@ spec:
                 secretKeyRef: {name: {{ $.Values.secretName | quote }}, key: {{ . }}}
             {{- end }}
           resources:
-            requests: {cpu: 150m, memory: 448Mi, ephemeral-storage: 128Mi}
+            requests: {cpu: 150m, memory: 352Mi, ephemeral-storage: 128Mi}
             limits: {cpu: "1", memory: 640Mi, ephemeral-storage: 256Mi}
           startupProbe:
             httpGet: {path: /.backstage/health/v1/readiness, port: http}

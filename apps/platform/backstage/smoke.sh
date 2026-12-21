@@ -65,7 +65,8 @@ for _ in {1..90}; do
 done
 [[ $(sql 'SELECT count(*) FROM portal_catalog.final_entities') -ge 22 ]]
 [[ $(sql 'SELECT count(*) FROM portal_search.documents') -ge 22 ]]
-echo "Docker server architecture: $(docker info --format '{{.Architecture}}')"
+architecture=$(docker info --format '{{.Architecture}}')
+echo "Docker server architecture: $architecture"
 echo "Cold peak memory in bytes"
 docker exec "$app" cat /sys/fs/cgroup/memory.peak
 export FIXTURE_KEY FIXTURE_CERT="$PG_CA_PEM"
@@ -75,5 +76,16 @@ docker run -i --rm --platform linux/amd64 --network "$network" --read-only --cap
   -e FIXTURE_KEY -e FIXTURE_CERT --entrypoint node "$1" --input-type=module <"$(dirname "$0")/access-smoke.mjs"
 [[ $(status /.backstage/health/v1/readiness) == 200 ]]
 [[ $(docker exec "$app" cat /sys/fs/cgroup/memory.max) == 671088640 ]]
+peak=$(docker exec "$app" cat /sys/fs/cgroup/memory.peak)
 echo "Portal peak memory in bytes"
-docker exec "$app" cat /sys/fs/cgroup/memory.peak
+echo "$peak"
+if [[ "$architecture" == x86_64 || "$architecture" == amd64 ]]; then
+  # Preserve 64 MiB above the native peak within the 352 MiB request.
+  if [[ ! "$peak" =~ ^[1-9][0-9]*$ ]] || (( peak > 288 * 1024 * 1024 )); then
+    echo "Native portal memory exceeds its sizing budget or was unavailable" >&2
+    exit 1
+  fi
+elif [[ ${GITHUB_ACTIONS:-false} == true ]]; then
+  echo "The release benchmark requires a native AMD64 Docker host" >&2
+  exit 1
+fi
