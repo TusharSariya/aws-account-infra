@@ -1,0 +1,3 @@
+[default]
+region = us-east-1
+credential_process = /tools/aws_signing_helper credential-process --certificate /identity/tls.crt --private-key /identity/tls.key --trust-anchor-arn arn:aws:rolesanywhere:us-east-1:992382747916:trust-anchor/d6eeb61e-fea3-4368-8cae-e754e1ea3f32 --profile-arn arn:aws:rolesanywhere:us-east-1:992382747916:profile/e93a1820-e924-4c9b-9a3e-b542fecb8669 --role-arn arn:aws:iam::992382747916:role/homelab/homelab-llm-chat-webui --session-duration 3600

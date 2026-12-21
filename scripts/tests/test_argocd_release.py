@@ -413,3 +413,73 @@ def test_first_adoption_checks_hold_placement_backup_and_token_before_retention(
     assert not saved
     assert ar.prepare(tmp_path, summary, credentials)[0][0] == "gemini"
     assert saved == [SHA]
+
+
+def test_portable_chat_preview_retains_rollback_without_mounting_it():
+    import subprocess
+
+    unit = "llm-chat"
+    legacy = ar.render(unit)
+    source = ar.application(unit, SHA)["spec"]["source"]
+    chart = ar.ROOT / source["path"]
+    values = chart / source["helm"]["valueFiles"][0]
+    preview = ar.documents(
+        subprocess.check_output(
+            [
+                "helm",
+                "template",
+                "homelab-llm-chat",
+                str(chart),
+                "-n",
+                ar.NS,
+                "-f",
+                str(values),
+                "--set",
+                "portable=true",
+            ]
+        )
+    )
+    assert set(preview) == set(legacy)
+    for key in preview:
+        if key[0] != "Deployment" and key != ("NetworkPolicy", "open-webui"):
+            assert preview[key] == legacy[key]
+    for name in ("open-webui", "litellm"):
+        spec = preview["Deployment", name]["spec"]
+        assert spec["replicas"] == 1 and spec["strategy"]["type"] == "Recreate"
+        pod = spec["template"]["spec"]
+        assert pod["nodeSelector"] == {
+            "homelab.tfdraw.dev/stateless-compute": "true",
+            "homelab.tfdraw.dev/llm-chat-owner": "true",
+        }
+        assert "affinity" not in pod
+        assert not any("persistentVolumeClaim" in v for v in pod["volumes"])
+        (c,) = pod["containers"]
+        assert "envFrom" not in c
+        env = {v["name"]: v for v in c["env"]}
+        if name == "litellm":
+            assert "llm-chat-storage" not in str(pod)
+            assert "WEBUI_SECRET_KEY" not in env
+            continue
+        assert (
+            env["WEBUI_SECRET_KEY"]["valueFrom"]["secretKeyRef"]["name"]
+            == "llm-chat-secrets"
+        )
+        assert (
+            "sslmode=verify-full&sslrootcert=/identity/ca.crt"
+            in env["DATABASE_URL"]["value"]
+        )
+        assert env["STORAGE_PROVIDER"]["value"] == "s3"
+        assert env["VECTOR_DB"]["value"] == "pgvector"
+        assert env["PGVECTOR_CREATE_EXTENSION"]["value"] == "false"
+        assert not any(k.startswith("AWS_ACCESS") for k in env)
+        (init,) = pod["initContainers"]
+        assert init["image"] == c["image"]
+        assert {v["name"] for v in init["volumeMounts"]} == {"tools"}
+        compile(init["args"][0], "install_helper.py", "exec")
+        assert "credential_process" in init["args"][0]
+        (secret,) = [v["secret"] for v in pod["volumes"] if "secret" in v]
+        assert {item["key"] for item in secret["items"]} == {
+            "tls.key",
+            "tls.crt",
+            "ca.crt",
+        }

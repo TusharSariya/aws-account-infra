@@ -39,6 +39,10 @@ spec:
     spec:
       automountServiceAccountToken: false
       nodeSelector:
+      {{- if .Values.portable }}
+        homelab.tfdraw.dev/stateless-compute: "true"
+        homelab.tfdraw.dev/llm-chat-owner: "true"
+      {{- else }}
         homelab.tfdraw.dev/worker-role: primary
       affinity:
         nodeAffinity:
@@ -49,10 +53,32 @@ spec:
                     operator: In
                     values:
                       - local-primary
+      {{- end }}
       securityContext:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
+      {{- if .Values.portable }}
+      initContainers:
+        - name: install-helper
+          image: {{ $webuiImage | quote }}
+          command: [python3, -c]
+          args:
+            - |
+{{ .Files.Get "install_helper.py" | indent 14 }}
+              Path("/tools/config").write_text({{ .Files.Get "aws-config" | toJson }})
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 25m, memory: 48Mi, ephemeral-storage: 32Mi}
+            limits: {cpu: 500m, memory: 128Mi, ephemeral-storage: 64Mi}
+          volumeMounts:
+            - {name: tools, mountPath: /tools}
+      {{- end }}
       containers:
         - name: open-webui
           image: {{ $webuiImage | quote }}
@@ -64,6 +90,27 @@ spec:
             - name: http
               containerPort: {{ .Values.openWebui.port }}
           env:
+            {{- if .Values.portable }}
+            - name: CHAT_DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: llm-chat-storage, key: password}
+            - name: DATABASE_URL
+              value: "postgresql://chat_runtime.mbodjqdemlvzhbjzzjhv:$(CHAT_DB_PASSWORD)@aws-2-us-east-1.pooler.supabase.com:5432/postgres?sslmode=verify-full&sslrootcert=/identity/ca.crt"
+            - {name: DATABASE_SCHEMA, value: chat}
+            - {name: DATABASE_POOL_SIZE, value: "2"}
+            - {name: DATABASE_POOL_MAX_OVERFLOW, value: "1"}
+            - {name: VECTOR_DB, value: pgvector}
+            - {name: PGVECTOR_CREATE_EXTENSION, value: "false"}
+            - {name: PGVECTOR_POOL_SIZE, value: "2"}
+            - {name: PGVECTOR_POOL_MAX_OVERFLOW, value: "0"}
+            - {name: STORAGE_PROVIDER, value: s3}
+            - {name: S3_BUCKET_NAME, value: homelab-llm-chat-992382747916-us-east-1-an}
+            - {name: S3_KEY_PREFIX, value: uploads}
+            - {name: S3_REGION_NAME, value: us-east-1}
+            - {name: S3_ENABLE_TAGGING, value: "false"}
+            - {name: AWS_EC2_METADATA_DISABLED, value: "true"}
+            - {name: AWS_CONFIG_FILE, value: /tools/config}
+            {{- end }}
             - name: PORT
               value: {{ .Values.openWebui.port | quote }}
             - name: DATA_DIR
@@ -122,6 +169,10 @@ spec:
             initialDelaySeconds: 30
             periodSeconds: 20
           volumeMounts:
+            {{- if .Values.portable }}
+            - {name: tools, mountPath: /tools, readOnly: true}
+            - {name: storage, mountPath: /identity, readOnly: true}
+            {{- end }}
             - name: activity
               mountPath: /opt/chat-activity
               readOnly: true
@@ -134,8 +185,22 @@ spec:
           configMap:
             name: open-webui-activity
         - name: data
+          {{- if .Values.portable }}
+          emptyDir: {sizeLimit: 1Gi}
+        - name: tools
+          emptyDir: {sizeLimit: 32Mi}
+        - name: storage
+          secret:
+            secretName: llm-chat-storage
+            defaultMode: 0440
+            items:
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+              - {key: ca.crt, path: ca.crt}
+          {{- else }}
           persistentVolumeClaim:
             claimName: open-webui-data
+          {{- end }}
         - name: tmp
           emptyDir:
             sizeLimit: 256Mi
