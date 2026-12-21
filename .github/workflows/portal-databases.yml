@@ -1,0 +1,52 @@
+name: portal-databases
+on:
+  pull_request:
+    paths: ['platform/databases/**', '.github/workflows/portal-databases.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rehearse:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-docker-small"}')[vars.CI_EXECUTOR || 'github-hosted'] }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          docker: 'true'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - run: uv run --no-project --python 3.13 --with 'psycopg[binary]==3.3.3' python platform/databases/test_runtime.py
+  configure:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: rehearse
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[vars.CI_EXECUTOR || 'github-hosted'] }}
+    environment: prod
+    concurrency: portal-database-roles
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - name: Prepare locked PostgreSQL client
+        run: |
+          uv venv --python 3.13 "$RUNNER_TEMP/portal-client"
+          uv pip install --python "$RUNNER_TEMP/portal-client/bin/python" --require-hashes -r apps/containers/postgres-backup/requirements.txt
+      - name: Verify private portal schemas
+        env:
+          ADMIN_PASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_DB_PASSWORD }}
+          RUNTIME_PASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_RUNTIME_PASSWORD }}
+        run: '"$RUNNER_TEMP/portal-client/bin/python" platform/databases/bootstrap.py backstage'
+      - name: Verify private Chat schema and pgvector
+        env:
+          ADMIN_PASSWORD: ${{ secrets.SUPABASE_LLM_CHAT_DB_PASSWORD }}
+          RUNTIME_PASSWORD: ${{ secrets.SUPABASE_LLM_CHAT_RUNTIME_PASSWORD }}
+        run: '"$RUNNER_TEMP/portal-client/bin/python" platform/databases/bootstrap.py llm-chat'
