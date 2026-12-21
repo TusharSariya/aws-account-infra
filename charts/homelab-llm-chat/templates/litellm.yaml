@@ -37,6 +37,10 @@ spec:
     spec:
       automountServiceAccountToken: false
       nodeSelector:
+      {{- if .Values.portable }}
+        homelab.tfdraw.dev/stateless-compute: "true"
+        homelab.tfdraw.dev/llm-chat-owner: "true"
+      {{- else }}
         homelab.tfdraw.dev/worker-role: primary
       affinity:
         nodeAffinity:
@@ -47,6 +51,7 @@ spec:
                     operator: In
                     values:
                       - local-primary
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -79,9 +84,20 @@ spec:
               value: "False"
             - name: LITELLM_LOG
               value: INFO
+          {{- if .Values.portable }}
+            {{- range list "LITELLM_MASTER_KEY" "OPENAI_API_KEY" "DEEPSEEK_API_KEY" "GEMINI_API_KEY" "ANTHROPIC_API_KEY" }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.secretName }}
+                  key: {{ . }}
+                  optional: {{ ne . "LITELLM_MASTER_KEY" }}
+            {{- end }}
+          {{- else }}
           envFrom:
             - secretRef:
                 name: {{ .Values.secretName }}
+          {{- end }}
           resources:
 {{ toYaml .Values.litellm.resources | indent 12 }}
           securityContext:
