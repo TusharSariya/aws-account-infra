@@ -27,6 +27,11 @@ def validate(root=ROOT):
                 or not re.fullmatch(r"[a-z0-9-]{1,63}", name)
             ):
                 raise ValueError(f"Invalid or duplicate entity {key}")
+            if kind == "user" and (
+                name != "tusharsariya"
+                or m["annotations"]["github.com/user-id"] != "40722173"
+            ):
+                raise ValueError("Unapproved portal identity")
             entities[key] = e
             spec = e["spec"]
             if kind not in {"group", "user"}:

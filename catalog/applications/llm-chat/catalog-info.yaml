@@ -88,7 +88,7 @@ metadata:
     backstage.io/kubernetes-namespace: homelab-services
     backstage.io/kubernetes-label-selector: app=llm-chat-gateway
     github.com/project-slug: TusharSariya/aws-account-infra
-    homelab.tfdraw.dev/deploy-unit: kubernetes-homelab
+    homelab.tfdraw.dev/deploy-unit: kubernetes-homelab-management
     backstage.io/source-location: url:https://github.com/TusharSariya/aws-account-infra/tree/main/charts/homelab-always-on/
   labels:
     homelab.tfdraw.dev/application: llm-chat

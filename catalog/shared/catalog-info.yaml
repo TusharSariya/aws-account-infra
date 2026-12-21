@@ -13,6 +13,8 @@ apiVersion: backstage.io/v1alpha1
 kind: User
 metadata:
   name: tusharsariya
+  annotations:
+    github.com/user-id: "40722173"
   title: Tushar Sariya
 spec:
   memberOf:
