@@ -8,7 +8,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import chat
+from . import chat, placement
 from .capacity import verify, verify_storage
 from .config import INVENTORY, load
 from .effective import effective
@@ -299,7 +299,7 @@ class Coordinator:
                 ):
                     blockers.append("Application activity policy is missing: " + name)
         for gateway in self.config.get("gateways", []):
-            if gateway["host"] != host:
+            if placement.route(gateway, objects) != host:
                 continue
             lease = next(
                 (
@@ -332,6 +332,12 @@ class Coordinator:
                 active = int(annotations["homelab.tfdraw.dev/active"])
                 if active < 0:
                     raise ValueError("Invalid activity")
+                # Portable wake selection must run before asking the old owner to boot.
+                if gateway["name"] == chat.GATEWAY and placement.deployments(objects):
+                    if power == "on" and self.journal.read(placement.INTENT, {}):
+                        blockers.append("Chat handoff pending")
+                    if power == "off":
+                        continue
                 demand |= active > 0
                 if chat.enabled(gateway):
                     sample = chat.observe(objects, annotations, active, gateway["name"])
@@ -481,9 +487,12 @@ class Coordinator:
         # Quiesce acquires protection separately for each application stage.
         if action == "quiesce":
             self.require_acceptance(host)
-            if host == "primary" and any(
-                map(chat.enabled, self.config.get("gateways", []))
-            ):
+            gateways = [
+                g
+                for g in self.config.get("gateways", [])
+                if chat.enabled(g) and placement.route(g, objects) == host
+            ]
+            if gateways:
                 seen = self.journal.read("gateway-activity.json", {})
                 # Close every admission gate in this reconciliation, even if one is busy.
                 acknowledgements = [
@@ -493,8 +502,7 @@ class Coordinator:
                         seen.get(g["namespace"] + "/" + g["name"], 0),
                         g["name"],
                     )
-                    for g in self.config["gateways"]
-                    if chat.enabled(g)
+                    for g in gateways
                 ]
                 if not all(acknowledgements):
                     self.states[
@@ -689,7 +697,29 @@ class Coordinator:
                 ):
                     lock.release(token)
         seen = self.journal.read("gateway-activity.json", {})
+        portable = placement.deployments(objects)
+        placement_wait = False
+        if portable:
+            if not any(
+                chat.enabled(g) and g["name"] == chat.GATEWAY
+                for g in self.config.get("gateways", [])
+            ):
+                raise RetryObservation("Missing portable gateway activity policy")
+            try:
+                placement.reconcile(self, objects, seen)
+            except (PowerBlocked, RetryObservation) as exc:
+                placement_wait = True
+                # Keep observing host power even when no worker is eligible.
+                print(
+                    json.dumps(
+                        {"event": "chat-placement-wait", "reason": type(exc).__name__}
+                    ),
+                    flush=True,
+                )
         for gateway in self.config.get("gateways", []):
+            target = placement.route(gateway, objects)
+            if target is None or (placement_wait and gateway["name"] == chat.GATEWAY):
+                continue
             key = gateway["namespace"] + "/" + gateway["name"]
             lease = next(
                 (
@@ -706,8 +736,7 @@ class Coordinator:
                 if (
                     chat.enabled(gateway)
                     and lease["metadata"].get("annotations", {}).get(chat.DRAIN)
-                    and self.states[gateway["host"]].phase
-                    not in {"draining", "stopping"}
+                    and self.states[target].phase not in {"draining", "stopping"}
                 ):
                     chat.set_drain(self.kube, lease, "")
                 activity = float(
@@ -715,11 +744,13 @@ class Coordinator:
                     .get("annotations", {})
                     .get("homelab.tfdraw.dev/last-activity", 0)
                 )
-                if activity > seen.get(key, 0) and (
-                    key in seen or 0 <= time.time() - activity <= 30
+                if (
+                    activity > seen.get(key, 0)
+                    and (key in seen or 0 <= time.time() - activity <= 30)
+                    and not (portable and gateway["name"] == chat.GATEWAY)
                 ):
-                    self.states[gateway["host"]].wake_requested = True
-                    self.persist(gateway["host"])
+                    self.states[target].wake_requested = True
+                    self.persist(target)
                 seen[key] = activity
         self.journal.write("gateway-activity.json", seen)
         observed, ready = {}, set()

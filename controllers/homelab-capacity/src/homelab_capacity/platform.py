@@ -3,6 +3,7 @@
 import uuid
 from contextlib import nullcontext
 
+from . import placement
 from .chat import APPLICATIONS
 from .config import INVENTORY
 from .policy import AWAKE_ONLY, NODES, PLATFORM
@@ -113,10 +114,18 @@ class Platform:
             "volume": self.management.storage(host),
             "objects": [],
         }
+        portable = placement.deployments(objects)
+        if portable and placement.owner(objects) == host:
+            record["objects"].extend(
+                {"resource": "deployments", "object": d, "portable": True}
+                for d in portable.values()
+            )
         if host == "primary":
             for resource in ["deployments", "statefulsets"]:
                 for obj in objects[resource]:
                     m = obj["metadata"]
+                    if portable and placement.member(m):
+                        continue
                     if (m["namespace"], m["name"]) in PLATFORM and (
                         resource == "deployments"
                         or (m["namespace"], m["name"]) not in APPLICATIONS
@@ -361,6 +370,12 @@ class Platform:
             [{"op": "add", "path": "/spec/unschedulable", "value": False}],
         )
         entries = {e["object"]["metadata"]["name"]: e for e in record["objects"]}
+        # The other worker may now own the pair. Never replay its old replicas.
+        if any(e.get("portable") for e in entries.values()):
+            if not placement.deployments(objects):
+                raise RuntimeError("Chat rollback requires a reconciled power journal")
+            if placement.owner(objects) != host:
+                entries = {k: e for k, e in entries.items() if not e.get("portable")}
         # Start every independent chain before waiting on any one service.
         # Reconciliation observes readiness without a serial 20-second wait per
         # component. UID/CAS guards and the journal remain authoritative.

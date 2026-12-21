@@ -30,7 +30,8 @@ jobs:
   configure:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: rehearse
-    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[vars.CI_EXECUTOR || 'github-hosted'] }}
+    # A recovery operation must outlive worker power changes and ARC queues.
+    runs-on: ubuntu-latest
     environment: prod
     concurrency: portal-database-roles
     timeout-minutes: 30
