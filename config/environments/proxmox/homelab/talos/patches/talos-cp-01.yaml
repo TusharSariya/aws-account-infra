@@ -1,11 +1,14 @@
 machine:
+  # Limit speculative reads of evicted image pages on the system disk.
+  sysfs:
+    block/sda/queue/read_ahead_kb: "128"
   certSANs:
     - 10.0.0.221
   kubelet:
     nodeIP:
       validSubnets:
         - 10.0.0.221/32
-    # The control plane is a 2 vCPU / 5 GiB QEMU guest. Reserve memory for Talos
+    # The control plane is a 3 vCPU / 5.5 GiB QEMU guest. Reserve memory for Talos
     # and the kubelet, and let the kubelet evict before the host-level OOM
     # controller starts killing kube-proxy and Cilium in a loop (2026-09-25).
     extraConfig:
@@ -105,5 +108,41 @@ name: pihole
 provisioning:
   diskSelector:
     match: "!system_disk && '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_homelab-dns' in disk.symlinks"
+  minSize: 2GiB
+  maxSize: 2GiB
+---
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: power-coordinator
+provisioning:
+  diskSelector:
+    match: "!system_disk && '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_homelab-dns' in disk.symlinks"
+  minSize: 512MiB
+  maxSize: 1GiB
+---
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: prometheus
+provisioning:
+  diskSelector:
+    match: "!system_disk && '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_homelab-metrics' in disk.symlinks"
+  minSize: 12GiB
+  maxSize: 12GiB
+---
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: grafana
+provisioning:
+  diskSelector:
+    match: "!system_disk && '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_homelab-metrics' in disk.symlinks"
+  minSize: 3GiB
+  maxSize: 3GiB
+---
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: alertmanager
+provisioning:
+  diskSelector:
+    match: "!system_disk && '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_homelab-metrics' in disk.symlinks"
   minSize: 2GiB
   maxSize: 2GiB

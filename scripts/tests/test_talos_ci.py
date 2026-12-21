@@ -148,6 +148,9 @@ class StorageGuardTests(unittest.TestCase):
                 ("!system_disk && ", ''),
                 ('homelab-dns', 'drive-scsi0'),
                 ('maxSize: 2GiB', 'maxSize: 4GiB'),
+                ('homelab-metrics', 'homelab-dns'),
+                ('minSize: 512MiB', 'minSize: 1GiB'),
+                ('maxSize: 12GiB', 'maxSize: 13GiB'),
                 ('name: pihole', 'name: unexpected')]:
             with self.subTest(change=after), self.assertRaises(ValueError):
                 ci.guard_storage_config({'talos-cp-01': laptop.replace(before, after)})
