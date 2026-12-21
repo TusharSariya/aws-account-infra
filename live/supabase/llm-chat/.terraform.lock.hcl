@@ -5,6 +5,7 @@ provider "registry.opentofu.org/supabase/supabase" {
   version     = "1.12.1"
   constraints = "1.12.1"
   hashes = [
+    "h1:1/liUOTIVfLR5u0zjZ7SB4JEzcNc2hTc1tPcR4VKXFM=",
     "h1:FDbGUmoi+L+4xgVhkUBz8FkxCHhXjk+o39khwEBCXUM=",
     "zh:0c133f5a3f4ad8ba7549588c0ccef4af6333f694f5f106c7e695b922b8397b9a",
     "zh:1bec32416cdddbda67596385fb30a576f3d6808e91889f2a19bfc383de1fc6d8",
