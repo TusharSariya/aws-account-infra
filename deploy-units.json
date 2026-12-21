@@ -91,6 +91,22 @@
       ]
     },
     {
+      "id": "aws-staging-llm-chat",
+      "cloud": "aws",
+      "environment": "staging",
+      "path": "live/aws/staging/workloads/llm-chat",
+      "var_file": "config/environments/aws/staging/llm-chat.tfvars",
+      "region": "us-east-1",
+      "dependencies": [
+        "aws-staging-account"
+      ],
+      "ci": true,
+      "watch": [
+        "live/aws/staging/workloads/llm-chat/",
+        "config/environments/aws/staging/llm-chat.tfvars"
+      ]
+    },
+    {
       "id": "proxmox-homelab",
       "cloud": "proxmox",
       "environment": "homelab",
