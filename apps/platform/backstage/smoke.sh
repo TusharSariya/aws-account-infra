@@ -50,6 +50,7 @@ for _ in {1..120}; do
 done
 [[ $(status /.backstage/health/v1/readiness) == 200 ]]
 [[ $(status /api/catalog/entities) == 401 ]]
+[[ $(status /api/kubernetes/chat-status) == 401 ]]
 [[ $(sql "SELECT bool_and(ssl) FROM pg_stat_ssl JOIN pg_stat_activity USING (pid) WHERE usename='portal'") == t ]]
 for _ in {1..90}; do
   if [[ $(sql 'SELECT count(*) FROM portal_search.documents') -ge 22 ]]; then break; fi

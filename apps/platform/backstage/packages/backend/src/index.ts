@@ -1,3 +1,4 @@
+import { chatStatus } from './chatStatus';
 import { createBackend } from '@backstage/backend-defaults';
 import { createBackendModule } from '@backstage/backend-plugin-api';
 import { AuthorizeResult } from '@backstage/plugin-permission-common';
@@ -21,9 +22,10 @@ backend.add(
           policies.setPolicy({
             async handle({ permission }) {
               return {
-                result: permission.attributes.action === 'read'
-                  ? AuthorizeResult.ALLOW
-                  : AuthorizeResult.DENY,
+                result:
+                  permission.attributes.action === 'read'
+                    ? AuthorizeResult.ALLOW
+                    : AuthorizeResult.DENY,
               };
             },
           });
@@ -37,4 +39,5 @@ backend.add(import('@backstage/plugin-search-backend-module-pg'));
 backend.add(import('@backstage/plugin-search-backend-module-catalog'));
 backend.add(import('@backstage/plugin-kubernetes-backend'));
 backend.add(import('@backstage/plugin-user-settings-backend'));
+backend.add(chatStatus);
 backend.start();
