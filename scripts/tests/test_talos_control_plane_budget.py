@@ -52,6 +52,9 @@ class ControlPlaneBudgetTests(unittest.TestCase):
                       or set(rule.get('verbs', [])) <= {'get', 'list', 'watch'})
             self.assertTrue(scoped, rule)
 
+    def test_only_system_disk_read_ahead_is_tuned(self):
+        self.assertEqual(self.config['machine']['sysfs'], {'block/sda/queue/read_ahead_kb': '128'})
+
     def test_workers_keep_the_default_budget(self):
         for name in ('talos-worker-01', 'talos-worker-02'):
             config = next(yaml.safe_load_all((PATCHES / (name + '.yaml')).read_text()))

@@ -105,7 +105,17 @@ def guard_storage_config(configs):
     laptop = {'apiVersion': 'v1alpha1', 'kind': 'UserVolumeConfig', 'name': 'pihole',
               'provisioning': {'diskSelector': {'match': "!system_disk && '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_homelab-dns' in disk.symlinks"},
                                'minSize': '2GiB', 'maxSize': '2GiB'}}
-    expected_by_node = {'talos-worker-01': [expected], 'talos-cp-01': [laptop]}
+    retained = [laptop]
+    for name, disk, minimum, maximum in [
+            ('power-coordinator', 'dns', '512MiB', '1GiB'),
+            ('prometheus', 'metrics', '12GiB', '12GiB'),
+            ('grafana', 'metrics', '3GiB', '3GiB'),
+            ('alertmanager', 'metrics', '2GiB', '2GiB')]:
+        selector = laptop['provisioning']['diskSelector']['match'].replace('homelab-dns', 'homelab-' + disk)
+        retained.append({**laptop, 'name': name,
+                         'provisioning': {'diskSelector': {'match': selector},
+                                          'minSize': minimum, 'maxSize': maximum}})
+    expected_by_node = {'talos-worker-01': [expected], 'talos-cp-01': retained}
     for name, config in configs.items():
         docs = list(yaml.safe_load_all(config))
         if name == 'talos-worker-01' and docs[0].get('machine', {}).get('sysctls', {}).get('user.max_user_namespaces') != '11255':

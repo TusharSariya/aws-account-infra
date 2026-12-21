@@ -277,3 +277,28 @@ This is a single-member control plane. Expect a temporary API and DNS outage.
    and `sudo systemctl start display-manager.service`. Confirm the previous QEMU process has stopped
    or is healthy enough for ACPI, then use the same bounded restart and repeat
    the checks. Never roll back the data disks to change VM size.
+
+## Portal capacity trials
+
+The baseline headless host has no configured print destination, queued
+job, mobile profile or modem. After review run
+`sudo bash platform/main-control-plane/portal-host.sh headless` on that host.
+This rechecks those conditions and masks only printing and modem services.
+Use `restore-services` to reverse it, including after a partial failure.
+Leave Wi-Fi, SSH, updates, power handling and disk services running.
+
+Require the Talos dry run to preserve DNS, power coordinator and all three
+monitoring volumes. Check that the sole live delta is system disk read-ahead.
+Use the protected Talos plan and apply. Verify
+`talosctl read /sys/block/sda/queue/read_ahead_kb` returns 128 on the main node
+and all five user mounts are ready. Repeat the pressure comparison. If worse,
+restore 8192 in the same field through a reviewed apply. Keep all five volumes.
+
+Only after profiling the production build and confirming reserves, follow
+the existing offline resize procedure with a fresh etcd backup and verified
+rollback. Run the helper with `stage 5760`, then 5888 or 6144 only if indicated
+by measurements. Check the current launcher matches the running size first.
+The helper edits the next boot launcher only. Use `rollback` for the verified
+5632 MiB launcher with all disks attached. Stop after the smallest safe
+trial and reconcile launch.sh, installer checksum, tests and vm.json through
+review before accepting it. Do not use the pre-monitoring rollback.
