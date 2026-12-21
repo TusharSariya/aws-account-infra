@@ -1,0 +1,88 @@
+name: portal-release
+run-name: Portal ${{ inputs.operation }} at ${{ github.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Review the named bootstrap changes before first release
+        type: choice
+        options: [plan, bootstrap]
+        default: plan
+      revision:
+        description: Reviewed main commit SHA
+        required: true
+        type: string
+      plan:
+        description: Successful plan run ID for this exact SHA, required for bootstrap
+        type: string
+permissions:
+  actions: read
+  issues: read
+  contents: write
+  id-token: write
+concurrency:
+  group: tofu-apply
+  cancel-in-progress: false
+jobs:
+  reconcile:
+    if: github.ref == 'refs/heads/main' && github.actor == 'TusharSariya'
+    runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    environment: prod
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4
+        with:
+          version: v3.19.0
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          tailscale: 'true'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8
+        if: runner.environment == 'github-hosted'
+        with:
+          use-cache: false
+          oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
+          audience: ${{ vars.TS_OIDC_AUDIENCE }}
+          tags: tag:github-ci
+          version: 1.102.4
+          hostname: gh-portal-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: runner.environment == 'github-hosted'
+        run: sudo tailscale set --accept-routes=true --accept-dns=false
+      - run: uv run scripts/talos-ci.py setup --acceptance --checks-only
+      - name: Prepare private Kubernetes client
+        env:
+          TALOS_SECRETS_B64: ${{ secrets.TALOS_SECRETS_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          private=$(mktemp -d "$RUNNER_TEMP/portal.XXXXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          uv run scripts/talos-ci.py prepare --private "$private"
+          unset TALOS_SECRETS_B64
+          uv run scripts/talos-ci.py connect --private "$private"
+          install -m 700 "$HOME/.cache/aws-account-infra/talos/kubectl-v1.36.3" "$private/kubectl"
+          echo "PORTAL_PRIVATE=$private" >> "$GITHUB_ENV"
+          echo "$private" >> "$GITHUB_PATH"
+          trap - EXIT
+      - name: Check reviewed target and execute the selected operation
+        env:
+          KUBECONFIG: ${{ env.PORTAL_PRIVATE }}/kubeconfig
+          OPERATION: ${{ inputs.operation }}
+          REVIEWED_SHA: ${{ inputs.revision }}
+          PLAN_ID: ${{ inputs.plan }}
+          GH_TOKEN: ${{ github.token }}
+          ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
+          PORTAL_CLIENT_ID: ${{ secrets.BACKSTAGE_GITHUB_CLIENT_ID }}
+          PORTAL_CLIENT_SECRET: ${{ secrets.BACKSTAGE_GITHUB_CLIENT_SECRET }}
+          PGPASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_RUNTIME_PASSWORD }}
+        run: uv run scripts/portal_release.py
+      - name: Remove private Kubernetes client
+        if: always() && env.PORTAL_PRIVATE != ''
+        run: |
+          [[ "$PORTAL_PRIVATE" == "$RUNNER_TEMP"/portal.???????? ]]
+          python3 -c 'import os, shutil; shutil.rmtree(os.environ["PORTAL_PRIVATE"])'

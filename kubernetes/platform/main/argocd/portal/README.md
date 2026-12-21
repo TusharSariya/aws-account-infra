@@ -34,3 +34,24 @@ separately. Keep the following work in a single protected release.
    both workers powered off. Compare coordinator events and worker states
    before and after browsing. Recheck memory, swap and etcd under ARC load.
    Stop and roll back the portal release if any acceptance check fails.
+
+## Protected first installation
+
+Use the portal-release workflow on the reviewed main commit after recording
+the trial in the capacity runbook and completing #378. Both operations
+check the issue resolution and live capacity. The workflow uses the existing prod Argo
+identity, the dedicated runtime password and the two protected OAuth inputs.
+Run plan first and review the exact release SHA, dry runs and chart names.
+Dispatch bootstrap with the same revision and successful plan run ID. Both
+operations require the current head of main. Bootstrap retains the SHA in
+the existing protected tag family. The workflow refuses an existing namespace
+and does not enable auto-sync or add the project to the Helm adoption loop.
+
+If any stage fails, keep Chat on its current PVC. Inspect resource names,
+UIDs and Argo conditions without exporting Secrets. A partial bootstrap
+requires a reviewed repair before retrying. If the new portal consumes
+the reserve, stop its deployment by scaling only backstage-portal to zero
+in backstage. Keep its database, Secret, namespace and Argo Application.
+With manual reconciliation, the expected drift is visible until the next
+reviewed release. Never prune other applications or rewind etcd to recover
+the portal.

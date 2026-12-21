@@ -109,6 +109,9 @@
     "validation/kubernetes/**"
   ],
   "validation-main-platform": [
+    ".github/workflows/portal-release.yml",
+    "scripts/portal_release.py",
+    "scripts/tests/test_portal_release.py",
     "catalog/**",
     "platform/main-control-plane/**",
     "kubernetes/platform/main/**",
