@@ -396,8 +396,34 @@ jobs:
           mode: save
           password: ${{ secrets.NEXUS_BUILD_CACHE_PASSWORD }}
         if: ${{ success() }}
+  supabase-plan:
+    needs: detect
+    if: contains(fromJSON(needs.detect.outputs.units).*.cloud, 'supabase') && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    environment: prod
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.TOFU_PLAN_ROLE_ARN }}
+          aws-region: us-east-1
+      - uses: ./.github/actions/setup-opentofu
+        with:
+          tofu_version: 1.11.5
+          tofu_wrapper: false
+      - name: Verify free tier and plan selected Supabase projects
+        if: contains(fromJSON(needs.detect.outputs.units).*.cloud, 'supabase')
+        env:
+          UNITS_JSON: ${{ needs.detect.outputs.units }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_BACKSTAGE_DB_PASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_DB_PASSWORD }}
+          SUPABASE_LLM_CHAT_DB_PASSWORD: ${{ secrets.SUPABASE_LLM_CHAT_DB_PASSWORD }}
+        run: python3 scripts/supabase-unit.py plan
   plan-gate:
-    needs: [detect, plan, proxmox-plan, talos-plan, applications-plan, github-plan, checkov, tflint, trivy, homelab-config-tests, homelab-apps-tests, homelab-recovery-tests, offline-validation]
+    needs: [detect, plan, supabase-plan, proxmox-plan, talos-plan, applications-plan, github-plan, checkov, tflint, trivy, homelab-config-tests, homelab-apps-tests, homelab-recovery-tests, offline-validation]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     steps:
@@ -408,6 +434,8 @@ jobs:
           import json, os
           needs = json.loads(os.environ['NEEDS_JSON'])
           assert needs['detect']['result'] == 'success', 'Selection failed'
+          if any(u["cloud"] == "supabase" for u in json.loads(needs["detect"]["outputs"]["units"])):
+              assert needs["supabase-plan"]["result"] == "success", "Supabase plan required"
           for name in json.loads(needs['detect']['outputs']['checks']):
               if name in needs:
                   assert needs[name]['result'] == 'success', name + ' did not succeed'

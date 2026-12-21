@@ -197,6 +197,12 @@ class FullDiffTests(unittest.TestCase):
         import textwrap
         program=textwrap.dedent(program)
         for result in ['failure','cancelled','skipped']:
-            needs={'detect':{'result':'success','outputs':{'checks':'["checkov"]'}},'checkov':{'result':result}}
+            needs={'detect':{'result':'success','outputs':{'units':'[]','checks':'["checkov"]'}},'checkov':{'result':result}}
             with patch.dict(os.environ,{'NEEDS_JSON':__import__('json').dumps(needs)}), self.assertRaises(AssertionError):exec(program,{})
         with patch.dict(os.environ,{'NEEDS_JSON':'{"detect":{"result":"failure"}}'}), self.assertRaises(AssertionError):exec(program,{})
+
+    def test_supabase_unit_isolation(self):
+        for app in ('llm-chat', 'backstage'):
+            selected = changes.selection(['live/supabase/' + app + '/main.tf'])
+            self.assertEqual([unit['id'] for unit in selected['units']], ['supabase-' + app])
+            self.assertEqual(selected['aws_units'], [])
