@@ -9,13 +9,18 @@ backup="$base/launch-before-monitoring.sh"
 state=/var/lib/main-control-plane
 [[ -f $state/source-fenced && -f $state/copy-verified ]]
 original=17b8bef7e5e502fa7d1df701db732a160ec212f65b61a8f464041ea1a676e618
+portal=fe227bd3f982e50bcbe8185c020ad7ea83161bf5856ce3da9d9878b7df61436c
 candidate=6b9a6ac198746c7c8887f3026999ba7121e075aa1e0f2bd6ddc3af08d59244e4
 check() { echo "$1  $2" | sha256sum --check --status; }
 tmp=$(mktemp "$base/.launch.XXXXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 case "$1" in
   install)
-    cat "$(dirname -- "$0")/launch.sh" > "$tmp"
+    # Initial monitoring adoption must still boot at its reviewed baseline.
+    # The separate portal trial requires a fresh backup and host memory check.
+    source_launcher="$(dirname -- "$0")/launch.sh"
+    check "$portal" "$source_launcher"
+    sed 's/-smp 3 -m 6144 /-smp 3 -m 5632 /' "$source_launcher" > "$tmp"
     check "$candidate" "$tmp"
     if check "$original" "$current"; then
       if [[ ! -e $backup ]]; then install -m 0700 "$current" "$backup"; fi

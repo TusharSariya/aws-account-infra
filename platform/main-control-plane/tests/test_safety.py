@@ -29,7 +29,7 @@ class SafetyTests(unittest.TestCase):
         launch = (ROOT / "launch.sh").read_text()
         self.assertEqual(vm["owner"], "ubuntu-qemu-systemd")
         self.assertEqual(vm["disks_gib"], [100, 4, 18])
-        self.assertEqual((vm["vcpus"], vm["memory_gib"]), (3, 5.5))
+        self.assertEqual((vm["vcpus"], vm["memory_gib"]), (3, 6))
         self.assertEqual(re.findall(r"-smp (\d+)", launch), [str(vm["vcpus"])])
         self.assertEqual(
             re.findall(r"-m (\d+)", launch), [str(int(vm["memory_gib"] * 1024))]
@@ -42,8 +42,16 @@ class SafetyTests(unittest.TestCase):
         import hashlib
 
         installer = (ROOT / "install-resize.sh").read_text()
-        self.assertIn(hashlib.sha256(launch.encode()).hexdigest(), installer)
         self.assertNotIn("systemctl isolate", installer)
+        baseline = launch.replace("-smp 3 -m 6144 ", "-smp 3 -m 5632 ")
+        self.assertNotEqual(launch, baseline)
+        old_digest = hashlib.sha256(baseline.encode()).hexdigest()
+        self.assertIn("candidate=" + old_digest, installer)
+        trial = (ROOT / "portal-host.sh").read_text()
+        self.assertIn("digest=" + old_digest, trial)
+        self.assertIn(
+            "portal=" + hashlib.sha256(launch.encode()).hexdigest(), installer
+        )
 
     def obj(self, kind="Deployment", namespace="homelab-cache", name="nexus"):
         return {

@@ -9,7 +9,7 @@ cd /var/lib/main-control-plane/vm
 [[ -f monitoring.qcow2 && -f dns.qcow2 && -f system.qcow2 && -f OVMF_CODE.fd && -f OVMF_VARS.fd ]]
 ip link show maincptap >/dev/null
 exec flock -n vm.lock qemu-system-x86_64 \
-  -name talos-cp-01 -machine q35,accel=kvm,smm=on -cpu host -smp 3 -m 5632 \
+  -name talos-cp-01 -machine q35,accel=kvm,smm=on -cpu host -smp 3 -m 6144 \
   -uuid 46a49cd4-7692-4ed9-b00f-4e791de782b3 \
   -device vmgenid,guid=a04f7689-48c8-45fb-b5b6-adc7d16ee5dc \
   -drive if=pflash,format=raw,unit=0,readonly=on,file=OVMF_CODE.fd \
