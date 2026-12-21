@@ -70,3 +70,52 @@ the measured portal and proxy requests. Reject a trial on a failed probe
 until explained. Keep the previous launcher for rollback. Do not resize
 based on this projection. If no tested size fits, record the measured
 shortfall and obtain hardware approval before placement.
+
+## Follow-up measurements and placement decision
+
+The published amd64 bundle uses PostgreSQL schema separation and PostgreSQL
+search. The first production smoke tests peaked between 391 and 444 MiB.
+Reserve 448 MiB for the portal and 32 MiB for its private proxy. Recheck
+under concurrent authenticated use before accepting that request.
+
+After applying the 128 KiB system read-ahead setting without a reboot, the
+600-second test passed all 41 readiness probes. The maximum was 516 ms,
+host and guest low water marks were 985 and 1371 MiB, swap movement was
+4 KiB on the host and zero on the guest. Guest full I/O pressure was 15.78%
+and system reads were 44,502 MiB. Different CI load limits the comparison
+with baseline. A separate ARC stress run then failed three of the first
+27 probes and lost the stats endpoint at 395 seconds. Guest full pressure
+reached 22.73% and the scheduler and controller manager lost leadership.
+This invalidates placement even if the scheduling arithmetic passes.
+
+Reduce requests only for the following three containers. Keep their limits,
+CPU, volumes, identities and placement unchanged.
+
+| Workload | Observed peak MiB | Previous request MiB | Request MiB |
+| --- | ---: | ---: | ---: |
+| Prometheus | 191 including earlier load test | 288 | 224 |
+| Argo CD repo server | 61 | 128 | 96 |
+| Argo CD Redis | 14 | 64 | 32 |
+
+After merging, dispatch portal-requests on main in plan mode. Check for
+exactly the changes above. Apply during a quiet period with both existing
+Applications healthy, then repeat plan and check time series continuity.
+Prometheus uses Recreate, so allow a brief scrape gap. Roll back the same
+three fields through the rollback operation on a failed acceptance test.
+Do not reduce requests on the API server, power coordinator or workloads
+already near their request to manufacture scheduling capacity.
+
+| VM MiB | Projected host low MiB using 985 | Projected margin MiB after 480 MiB portal and 256 MiB reserve |
+| ---: | ---: | ---: |
+| 5760 | 857 | -179 |
+| 5888 | 729 | -51 |
+| 6144 | 473 | 205 |
+
+These estimates include the 128 MiB request saving and exclude additional
+QEMU overhead. No resize was performed. The largest candidate falls 39 MiB
+below the host minimum in this run and 248 MiB below it using the historical
+776 MiB host minimum. Recheck after unused services are disabled. If the
+shortfall persists, use a host with more usable RAM, allowing at least the
+measured deficit plus overhead and a margin for cache. Verify model-specific
+upgrade limits before proposing a purchase. Do not place the portal until a
+full ARC load run meets every threshold without recurring etcd failures.

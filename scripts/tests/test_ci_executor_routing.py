@@ -19,6 +19,8 @@ OPERATOR = ("vars.CI_OPERATOR == 'mac' && "
 # the workflow. Anything not listed here must route through vars.CI_EXECUTOR so
 # that routine CI runs on ARC and ubuntu-latest remains only the unset fallback.
 CIRCULAR = {
+    # Operate on the always-on cluster that hosts runner admission.
+    ('portal-requests', 'reconcile'),
     # Mutate the cluster, nodes or admission path that ARC runners depend on.
     ('homelab-ci-admission', 'admission'),
     ('homelab-worker-maintenance', '*'),

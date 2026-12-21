@@ -22,7 +22,7 @@ PORTS = {
     "alertmanager": 9093,
 }
 BUDGETS = {
-    "prometheus": (250, 288, 1536),
+    "prometheus": (250, 224, 1536),
     "loki": (200, 256, 1024),
     "grafana": (100, 384, 512),
     "alloy": (100, 128, 384),
