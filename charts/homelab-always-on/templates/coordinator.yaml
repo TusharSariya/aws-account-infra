@@ -69,7 +69,7 @@ subjects: [{kind: ServiceAccount, name: retained-host-coordinator, namespace: ho
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: retained-host-observation}
 {{- /* Every Deployment in controllers/homelab-capacity policy.PLATFORM needs a scale permission here;
        the quiesce fails at its first patch otherwise (test_kueue_contracts checks the pairing). */}}
-{{- $scalable := dict "homelab-cache" (list "nexus" "nexus-postgres") "cnpg-system" (list "cnpg") "local-path-storage" (list "local-path-provisioner") "homelab-platform" (list "guest-capacity" "physical-capacity") "monitoring" (list "alloy" "grafana" "prometheus" "loki" "alertmanager") }}
+{{- $scalable := dict "homelab-cache" (list "nexus" "nexus-postgres") "cnpg-system" (list "cnpg") "local-path-storage" (list "local-path-provisioner") "homelab-platform" (list "guest-capacity" "physical-capacity") "monitoring" (list "alloy" "loki") }}
 {{- range $namespace, $names := $scalable }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

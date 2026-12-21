@@ -2,7 +2,11 @@ groups:
   - name: platform
     rules:
       - alert: MonitoringTargetDown
-        expr: up{job="monitoring"} == 0
+        expr: |
+          (up{job="monitoring",instance!~"loki:3100|alloy:12345"} == 0)
+          or
+          ((up{job="monitoring",instance=~"loki:3100|alloy:12345"} == 0)
+            unless on() up{job="kubelet",node="talos-worker-01",power_intent="sleep"})
         for: 3m
         labels: {severity: warning}
         annotations: {summary: 'Monitoring target {{ $labels.instance }} is unavailable'}
