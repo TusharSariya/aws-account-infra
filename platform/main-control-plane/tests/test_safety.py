@@ -28,14 +28,22 @@ class SafetyTests(unittest.TestCase):
         vm = json.loads((ROOT / "vm.json").read_text())
         launch = (ROOT / "launch.sh").read_text()
         self.assertEqual(vm["owner"], "ubuntu-qemu-systemd")
-        self.assertEqual(vm["disks_gib"], [100, 4])
-        self.assertEqual((vm["vcpus"], vm["memory_gib"]), (3, 5.25))
+        self.assertEqual(vm["disks_gib"], [100, 4, 18])
+        self.assertEqual((vm["vcpus"], vm["memory_gib"]), (3, 5.5))
         self.assertEqual(re.findall(r"-smp (\d+)", launch), [str(vm["vcpus"])])
         self.assertEqual(
             re.findall(r"-m (\d+)", launch), [str(int(vm["memory_gib"] * 1024))]
         )
         self.assertIn("mac=" + vm["mac_address"], launch)
         self.assertIn("serial=" + vm["dns_disk_serial"], launch)
+        self.assertIn("serial=" + vm["monitoring_disk_serial"], launch)
+        self.assertEqual(vm["boot_target"], "multi-user.target")
+        self.assertIn("file=monitoring.qcow2,format=qcow2", launch)
+        import hashlib
+
+        installer = (ROOT / "install-resize.sh").read_text()
+        self.assertIn(hashlib.sha256(launch.encode()).hexdigest(), installer)
+        self.assertNotIn("systemctl isolate", installer)
 
     def obj(self, kind="Deployment", namespace="homelab-cache", name="nexus"):
         return {

@@ -31,7 +31,7 @@ IDENTITY = {
     PRIMARY: (102, "10.0.0.222", "02:42:00:00:01:02", 2),
     SECONDARY: (103, "10.0.0.225", "02:42:00:00:01:03", 2),
 }
-CAPACITY = {CP: (3, 5.25, [100, 4]), PRIMARY: (38, 112, [320, 1200]), SECONDARY: (38, 112, [320])}
+CAPACITY = {CP: (3, 5.5, [100, 4, 18]), PRIMARY: (38, 112, [320, 1200]), SECONDARY: (38, 112, [320])}
 
 
 def require(condition, description):

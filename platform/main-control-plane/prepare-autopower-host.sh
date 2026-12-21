@@ -5,6 +5,7 @@ set -euo pipefail
 base=$(cd -- "$(dirname -- "$0")" && pwd)
 state=/var/lib/main-control-plane
 [[ -f "$state/source-fenced" && -f "$state/copy-verified" ]]
+[[ -f "$state/vm/monitoring.qcow2" ]] || { echo "Prepare the monitoring disk first"; exit 1; }
 command -v qemu-img >/dev/null
 bash -n "$base/launch.sh"
 # Verify existing files instead of replacing them on repeat invocations.

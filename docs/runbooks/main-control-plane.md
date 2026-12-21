@@ -10,7 +10,7 @@ Source VM 100 is stopped and must not boot from its stale disk.
 
 Keep cluster `homelab`, node `talos-cp-01`, MAC `02:42:00:00:01:00`, Talos address
 `10.0.0.221`, API VIP `10.0.0.231`, all CA material and etcd state. The destination
-target has 3 vCPUs, 5376 MiB, q35, source UEFI CODE/VARS, virtio-scsi-pci and the copied
+target has 3 vCPUs, 5632 MiB, q35, source UEFI CODE/VARS, virtio-scsi-pci and the copied
 100-GiB system disk. MAC-based Talos link selection preserves guest routes and VIP
 ownership. Never bootstrap, generate replacement secrets, or join main workers
 to the pilot. No images or credentials go into Git.
@@ -242,30 +242,36 @@ existing PostgreSQL, Pi-hole, Nexus or dormant AI data.
 
 Use the merged revision of `platform/main-control-plane`. Keep the system
 and DNS disks, networking, machine identity and Talos configuration intact.
-The 5632 MiB trial left less than 512 MiB available on the laptop under CI
-load. Use the 5376 MiB launcher with the same three CPUs. The installer
-checks the original two-CPU backup, accepts either the original or the
-first trial as its starting point, and always rolls back to the original.
+The earlier graphical 5632 MiB trial breached the host reserve. For the
+headless trial, change the default to multi-user and stop GDM only after
+checking desktop work, SSH, networking and suspend inhibition. Keep the
+desktop installed. The additional 18 GiB qcow2 disk has its own SCSI ID and
+serial `homelab-metrics`. Never repartition either existing disk. The reviewed
+installer stages these changes without restarting the VM. New installations
+must also prepare the separate monitoring disk before activating the launcher.
 Keep application migration paused until the ten-minute test passes.
 
 This is a single-member control plane. Expect a temporary API and DNS outage.
 
 1. Verify host CPU, memory and swap under load. Require 512 MiB free on the
-   host after budgeting the extra 512 MiB. Confirm healthy etcd and API,
+   host after budgeting the extra 256 MiB. Confirm healthy etcd and API,
    no concurrent maintenance or active jobs and a durable worker hold.
 2. Save the installed launcher, unit, node UID, etcd member ID and all PVC/PV
    identities outside Git. Take a fresh Talos etcd snapshot. Verify its checksum
    on a second machine before restarting.
 3. On the laptop, run `sudo bash install-resize.sh install` alongside the reviewed
    launcher. This checks the previous hash, backs up the original and permits
-   only the CPU and memory delta. It leaves the running guest alone.
+   only the pinned launcher revision. It leaves the running guest alone.
 4. Use `sudo /usr/local/lib/main-control-plane/ops.sh restart` once. If ACPI
    shutdown fails, inspect QMP and Talos. Never force a stop or start a second VM.
-5. Require 3 vCPUs, 5376 MiB configured, unchanged identities, healthy etcd,
+5. Require 3 vCPUs, 5632 MiB configured, unchanged identities, healthy etcd,
    ready API, both DNS replicas, routes, gateways and normal worker service.
    Repeat the ten-minute capacity gate during concurrent activity before
    accepting the change. Release the hold only after recovery is verified.
-6. For a failed trial, use `sudo bash install-resize.sh rollback` to restore the
-   original root-owned launcher. Confirm the previous QEMU process has stopped
+6. For a failed trial before adopting the disk, use
+   `sudo bash install-resize.sh rollback` to restore the previous launcher.
+   Once storage is adopted use `reduce-memory` to keep the disk attached.
+   To restore the desktop separately use `sudo systemctl set-default graphical.target`
+   and `sudo systemctl start display-manager.service`. Confirm the previous QEMU process has stopped
    or is healthy enough for ACPI, then use the same bounded restart and repeat
    the checks. Never roll back the data disks to change VM size.

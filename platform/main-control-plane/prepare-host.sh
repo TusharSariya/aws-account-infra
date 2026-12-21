@@ -24,7 +24,7 @@ systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
 install -m 0755 "$base/90-main-control-plane" /etc/NetworkManager/dispatcher.d/90-main-control-plane
 systemctl daemon-reload
 # Deliberately do not restart logind or alter graphical.target.
-[[ $(systemctl get-default) == graphical.target ]]
+[[ $(systemctl get-default) =~ ^(graphical|multi-user)\.target$ ]]
 printf '%s\n' 'Host prepared. Main services remain disabled pending networking and offline-copy verification.'
 # Permit only the reviewed root-owned dispatcher, never arbitrary root commands.
 printf '%s\n' 'tushar ALL=(root) NOPASSWD: /usr/local/lib/main-control-plane/ops.sh test-up, /usr/local/lib/main-control-plane/ops.sh test-verify, /usr/local/lib/main-control-plane/ops.sh test-down, /usr/local/lib/main-control-plane/ops.sh activate, /usr/local/lib/main-control-plane/ops.sh stop, /usr/local/lib/main-control-plane/ops.sh restart, /usr/local/lib/main-control-plane/ops.sh accept' > /etc/sudoers.d/main-control-plane
