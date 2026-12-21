@@ -38,6 +38,13 @@ class SelectionTests(unittest.TestCase):
                 self.assertIn("contains(fromJSON(needs.detect.outputs.units).*.id, '" + unit + "')",
                               workflow, name)
 
+    def test_calendar_ci_contract_does_not_deploy_the_calendar(self):
+        base = 'apps/lambda/python/3.14/iracing-calendar/'
+        self.assertEqual(units.select_units([base + 'tests/test_auth_infrastructure.py'], units.load_units()), [])
+        for source in ('iracing_calendar/cli.py', 'pyproject.toml', 'uv.lock'):
+            selected = units.select_units([base + source], units.load_units())
+            self.assertEqual([u['id'] for u in selected], ['aws-staging-iracing-calendar'])
+
     def test_shared_module_selects_only_consumers(self):
         selected = units.select_units(['modules/aws/ecr_repository/main.tf'], units.load_units())
         self.assertEqual({u['id'] for u in selected}, {'aws-staging-rag', 'aws-staging-court-booker'})

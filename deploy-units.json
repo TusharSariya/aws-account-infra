@@ -315,7 +315,9 @@
       "watch": [
         "live/aws/staging/workloads/lambda/python/iracing-calendar/",
         "modules/aws/swimming-calendar/",
-        "apps/lambda/python/3.14/iracing-calendar/",
+        "apps/lambda/python/3.14/iracing-calendar/iracing_calendar/",
+        "apps/lambda/python/3.14/iracing-calendar/pyproject.toml",
+        "apps/lambda/python/3.14/iracing-calendar/uv.lock",
         "config/environments/aws/staging/iracing-calendar.tfvars",
         "scripts/iracing-package.py"
       ]
