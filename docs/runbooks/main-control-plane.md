@@ -9,8 +9,8 @@ Source VM 100 is stopped and must not boot from its stale disk.
 ## Invariants and private paths
 
 Keep cluster `homelab`, node `talos-cp-01`, MAC `02:42:00:00:01:00`, Talos address
-`10.0.0.221`, API VIP `10.0.0.231`, all CA material and etcd state. The destination
-target has 3 vCPUs, 5632 MiB, q35, source UEFI CODE/VARS, virtio-scsi-pci and the copied
+`10.0.0.221`, API VIP `10.0.0.231`, all CA material and etcd state. The initial
+destination has 3 vCPUs, 5632 MiB, q35, source UEFI CODE/VARS, virtio-scsi-pci and the copied
 100-GiB system disk. MAC-based Talos link selection preserves guest routes and VIP
 ownership. Never bootstrap, generate replacement secrets, or join main workers
 to the pilot. No images or credentials go into Git.
@@ -296,9 +296,42 @@ restore 8192 in the same field through a reviewed apply. Keep all five volumes.
 
 Only after profiling the production build and confirming reserves, follow
 the existing offline resize procedure with a fresh etcd backup and verified
-rollback. Run the helper with `stage 5760`, then 5888 or 6144 only if indicated
-by measurements. Check the current launcher matches the running size first.
+rollback. The [native measurements](portal-capacity.md) rule out 5760 MiB.
+The first trial rejected 6144 MiB. Check the current launcher matches the
+running size first.
 The helper edits the next boot launcher only. Use `rollback` for the verified
 5632 MiB launcher with all disks attached. Stop after the smallest safe
 trial and reconcile launch.sh, installer checksum, tests and vm.json through
 review before accepting it. Do not use the pre-monitoring rollback.
+
+### Portal memory trial and recovery
+
+The candidate launcher reserves 5888 MiB. Initial monitoring installation
+still stages 5632 MiB and checks both file hashes. It cannot activate the
+portal allocation. Keep the reviewed 5632 MiB launcher for recovery. Never
+use the historical monitoring rollback to undo the portal trial.
+
+1. Check pressure and capacity over the same ten minutes under CI traffic.
+   Include worker state, scheduler and controller leadership, full I/O stall
+   time and etcd readiness. A partial capture cannot qualify the trial.
+   Verify memory for the 256 MiB increment in addition to the 512 MiB
+   minimum on the host. Screen out smaller candidates only from measurements
+   that include the 384 MiB portal and proxy and 256 MiB rollout reserve.
+2. Follow the offline procedure above. Keep a copy of the installed unit
+   and launcher, record the node and volume identities and etcd member,
+   and verify a fresh encrypted snapshot from the protected backup workflow.
+   Confirm the existing process and installed launcher both specify 5632
+   MiB before staging. Serialize the trial with releases and maintenance.
+3. On the laptop, run the reviewed `sudo bash portal-host.sh stage 5888`
+   only when eligible. Compare the installed file byte for byte with the
+   candidate in this revision. Compare launch-before-portal.sh with the
+   saved baseline. Staging alone does not change the running allocation.
+4. With both hosts held and active work drained, use the bounded restart
+   above. Compare all saved identities and check all five data volumes,
+   DNS, gateways, networking and both Argo applications. Repeat the loaded
+   tests and verify actual allocatable memory against requests. Retain
+   the rollout reserve. Placement needs a separate acceptance decision.
+5. On failure run `sudo bash portal-host.sh rollback` and verify the saved
+   launcher matches. If the candidate was started, use the same graceful
+   restart procedure and recheck recovery. Release the holds after verifying
+   normal operation. Record trial results and rollback status on #378.
