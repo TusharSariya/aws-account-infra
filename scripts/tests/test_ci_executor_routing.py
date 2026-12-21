@@ -31,6 +31,8 @@ CIRCULAR = {
     ('homelab-etcd-backup', '*'),
     # Weekly vulnerability cron must not depend on homelab/ARC nodes being awake.
     ('security-scan', '*'),
+    # The expiration alert must never wake the workers.
+    ('chat-certificate', 'check'),
     # Weekly/PR CodeQL SAST and OpenSSF Scorecard stay hosted (large CodeQL bundle + cron independence).
     ('codeql', '*'),
     ('scorecard', '*'),
@@ -43,6 +45,8 @@ HOSTED_ONLY = {
     ('homelab-etcd-backup', '*'),
     # Weekly vulnerability cron stays hosted so it runs even when homelab nodes are asleep.
     ('security-scan', '*'),
+    # The expiration alert must never wake the workers.
+    ('chat-certificate', 'check'),
     # CodeQL SAST and OpenSSF Scorecard stay hosted for cron reliability and tool bundle size.
     ('codeql', '*'),
     ('scorecard', '*'),
