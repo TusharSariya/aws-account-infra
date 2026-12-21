@@ -63,6 +63,13 @@ class BackupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             backup.restore(out, key)
 
+    def test_linked_file_is_refused(self):
+        item = self.root / "uploads" / "1"
+        item.unlink()
+        item.symlink_to(self.root / "webui.db")
+        with self.assertRaises(ValueError):
+            snapshot.capture(self.root, "fixture")
+
     def test_untracked_file(self):
         (self.root / "uploads" / "extra").touch()
         with self.assertRaises(ValueError):

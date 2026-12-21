@@ -171,6 +171,16 @@ def _capture(root, signing_key, stack):
         {f.name for f in uploads.iterdir()} == set(payload["files"].values()),
         "Untracked uploads",
     )
+    # A file already read could have changed while a later upload was copied.
+    for name in payload["files"].values():
+        path = uploads / name
+        require(
+            not path.is_symlink()
+            and path.is_file()
+            and hashlib.sha256(path.read_bytes()).hexdigest()
+            == payload["blobs"]["uploads/" + name]["sha256"],
+            "Upload changed during capture",
+        )
     require(
         db.execute("pragma data_version").fetchone() == version
         and vectors.execute("pragma data_version").fetchone() == vector_version,
