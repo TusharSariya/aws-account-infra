@@ -33,6 +33,8 @@ resource "aws_s3_bucket_ownership_controls" "chat" {
   rule { object_ownership = "BucketOwnerEnforced" }
 }
 
+# The approved storage class is SSE-S3. Avoid a recurring customer KMS key charge.
+#trivy:ignore:AVD-AWS-0132
 resource "aws_s3_bucket_server_side_encryption_configuration" "chat" {
   bucket = aws_s3_bucket.chat.id
   rule {
@@ -46,7 +48,8 @@ resource "aws_s3_bucket_versioning" "chat" {
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "chat" {
-  bucket = aws_s3_bucket_versioning.chat.bucket
+  bucket     = aws_s3_bucket.chat.id
+  depends_on = [aws_s3_bucket_versioning.chat]
   rule {
     id     = "retain-prior-versions"
     status = "Enabled"
