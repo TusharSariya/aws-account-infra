@@ -165,7 +165,7 @@ Sources: [Talos Cilium guide](https://docs.siderolabs.com/kubernetes-guides/cni/
 
 ## Control-plane load budget
 
-The control plane is a 3 vCPU / 5.25 GiB QEMU guest on the laptop with a SATA SSD
+The control plane is a 3 vCPU / 5.5 GiB QEMU guest on the laptop with a SATA SSD
 shared by etcd, the audit log and container images. On 2026-09-25 the guest ran
 out of memory: kube-apiserver grew to 2.6 GiB, the Talos OOM controller killed
 BestEffort kube-proxy and Cilium pods 200+ times, every restart re-read image
