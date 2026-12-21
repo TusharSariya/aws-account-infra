@@ -29,10 +29,15 @@ router before treating them as a complete inventory.
 
 ## Secondary-server and Kubernetes status
 
-Secondary Kubernetes capacity is **active**, verified 2026-09-19. Both hosts
+Worker-02 now has 96 GiB allocated on a 112 GiB host after DIMM 9 removal
+(#416). Check live readiness and admission before assigning work.
+
+### Original join verification, 2026-09-19
+
+Both hosts
 booted after the operator's DIMM move; each has 128 GiB installed and zero
 reported corrected/uncorrected EDAC errors. Both PVE endpoints and IMM SSH
-interfaces were reached. All three Talos nodes are Ready through API VIP .231.
+interfaces were reached. All three Talos nodes were Ready through API VIP .231.
 Worker-02 passed cross-node Pod-IP, Service-IP and DNS tests in both directions,
 including a gVisor stateless Pod. Temporary test resources were removed.
 All 17 PVC and 16 PV identities/bindings match the pre-join baseline; protected

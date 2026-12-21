@@ -30,7 +30,7 @@ variable "vms" {
   validation {
     condition = length(var.vms) == 1 && alltrue([for name, vm in var.vms :
       name == "talos-worker-02" && vm.vm_id == 103 && vm.vcpus == 38 &&
-      vm.memory_gib == 112 && length(vm.disks_gib) == 1 && vm.disks_gib[0] == 320 &&
+      vm.memory_gib == 96 && length(vm.disks_gib) == 1 && vm.disks_gib[0] == 320 &&
       lower(vm.mac_address) == "02:42:00:00:01:03" && vm.ipv4_address == "10.0.0.225" &&
       vm.iso_file_id == "local:iso/talos-v1.13.9-qemu-gvisor-amd64.iso" && vm.guest_agent && vm.on_boot
     ])

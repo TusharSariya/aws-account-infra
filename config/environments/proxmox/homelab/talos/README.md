@@ -1,7 +1,8 @@
-## Current secondary join status, 2026-09-19
+## Secondary worker configuration
 
-Worker-02 is active / Ready at 10.0.0.225; the API VIP remains .231 and the
-control plane is .221. Both workers have 38 vCPUs and 112 GiB fixed RAM.
+Worker-02 uses 10.0.0.225. The API VIP remains .231 and the control plane
+is .221. Both workers have 38 vCPUs. Worker-01 has 112 GiB fixed RAM and
+worker-02 has 96 GiB after DIMM 9 removal (#416).
 Worker-01 retains its 1,200-GiB data disk; worker-02 has only its 320-GiB OS
 disk. Secondary Nexus cache/storage remains deferred. See the two-worker
 runbook and OpenSpec LOG-0093/0094 for acceptance and CacheVault maintenance.

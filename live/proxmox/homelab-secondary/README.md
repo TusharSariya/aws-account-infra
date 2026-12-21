@@ -3,11 +3,18 @@
 This root manages only `talos-worker-02` on secondary PVE `10.0.0.223`.
 Runtime `started` changes are ignored by OpenTofu: the laptop manual sleep/wake
 procedure owns power state. New guests start stopped, while host autostart stays enabled.
-Its fixed contract is VM 103, 38 vCPUs, 112 GiB RAM without ballooning,
+Its fixed contract is VM 103, 38 vCPUs, 96 GiB RAM without ballooning,
 one 320-GiB OS disk (`scsi0` / `/dev/sda`), MAC `02:42:00:00:01:03`,
 guest-configured static `10.0.0.225`, QEMU Guest Agent, gVisor and autostart.
-The 128-GiB host budget retains 16 GiB for PVE; verify actual usable memory
-and pressure before provisioning. Do not use this root's state for primary PVE.
+After removal of DIMM 9 the host has 112 GiB installed. The 96 GiB VM leaves
+16 GiB of installed capacity for Proxmox and firmware. Check actual usable
+memory and pressure before admission. See incident #416.
+
+For an existing VM, preserve the private state and current VM configuration.
+Pause admissions, cordon and gracefully stop only the guest. Review a saved
+plan for an in-place memory change only. Verify the follow-up plan is empty,
+then check host memory, guest identity, networking and recalculated quotas
+before restoring workloads. Do not use this root's state for primary PVE.
 
 Status on 2026-09-19: VM 103 is provisioned and Kubernetes capacity is active.
 Ready, Talos health, resources/extensions, gVisor stateless placement,

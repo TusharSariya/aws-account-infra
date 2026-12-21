@@ -83,7 +83,7 @@ resource "proxmox_virtual_environment_vm" "guest" {
       error_message = "Creation is gated: validate .225 is unused, host ECC is healthy, and recovery prerequisites are complete."
     }
     precondition {
-      condition     = local.total_vcpus == 38 && local.total_memory_gib == 112 && local.total_guest_disks_gib == 320
+      condition     = local.total_vcpus == 38 && local.total_memory_gib == 96 && local.total_guest_disks_gib == 320
       error_message = "Secondary allocation must leave the 16-GiB host reserve."
     }
   }
