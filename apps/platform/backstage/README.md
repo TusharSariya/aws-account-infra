@@ -34,3 +34,12 @@ could not be read. Sleeping requires both deployments observed at zero, a
 ready gateway, synchronized desired state and healthy Argo status. Worker
 health and provider availability still need their separate acceptance tests.
 No status handler connects to an application URL or performs a wake request.
+
+The image smoke test also runs a disposable TLS provider and Kubernetes API
+on the same internal Docker network. Both callbacks use the same synthetic
+login and differ only in the GitHub node ID. The test requires rejection
+of the unknown identity and a valid catalog identity for the allowed one.
+It searches for AI Chat, checks all seven system relationships, and
+asserts the exact API reads for sleeping, running and unavailable replicas.
+Those fixtures run only during testing. Live OAuth registration, Tailscale
+access and physical no-wake acceptance still require the target deployment.
