@@ -119,3 +119,27 @@ shortfall persists, use a host with more usable RAM, allowing at least the
 measured deficit plus overhead and a margin for cache. Verify model-specific
 upgrade limits before proposing a purchase. Do not place the portal until a
 full ARC load run meets every threshold without recurring etcd failures.
+
+### Post-rollout trial with hosted CI
+
+The 600-second run after the three request changes included the network,
+capacity and PVC acceptance jobs. All 41 readiness probes passed, the slowest
+taking 1,521 ms. Guest full I/O pressure was 3.73% with 8,197 MiB of system
+disk reads. Host and guest available memory reached minima of 986 and
+1,360 MiB. Swap movement was 4 and 0 KiB. After the 256 MiB rollout reserve,
+minimum spare capacity was 157 MiB and 495m CPU. This trial does not reproduce
+ARC pressure. Keep the full ARC trial as a separate acceptance gate.
+
+| VM MiB | Projected host low MiB | Minimum margin after portal MiB |
+| ---: | ---: | ---: |
+| 5760 | 858 | -195 |
+| 5888 | 730 | -67 |
+| 6144 | 474 | 189 |
+
+The current machine is a Dell Studio 1458. The [model compatibility guide](https://www.kingston.com/en/memory/search/model/63132/dell-alienware-studio-1458-1457)
+lists 8 GB maximum. Do not assume a larger DIMM will work. If service
+cleanup and a representative retrial cannot recover enough margin, use
+a replacement always-on host with more memory. A 16 GiB machine with an
+SSD would provide room for the VM, host overhead and disk cache. Verify
+virtualization support, networking, power recovery and actual capacity
+before placement. Hardware acquisition needs separate approval.

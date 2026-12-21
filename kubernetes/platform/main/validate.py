@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import runpy
 import subprocess
 from pathlib import Path
 
@@ -276,3 +277,6 @@ for rule in adopt["rules"]:
     (resource,) = rule["resources"]
     assert set(rule["resourceNames"]) == expected_patches.pop((group, resource))
 assert not expected_patches
+
+# Guard the named Argo patch grants even before the separate portal bootstrap.
+runpy.run_path(str(ROOT / "argocd/portal/validate.py"))["check"]()

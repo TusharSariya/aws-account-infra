@@ -12,6 +12,10 @@ misconfigurations:
     paths:
       - kubernetes/platform/main/argocd/destination.yaml
     statement: The Argo CD controller needs patch access for tracking and explicit reviewed syncs of named application Services, Ingresses and NetworkPolicies. Offline validation pins the namespace, object names and controller identity and forbids endpoint access or creation and deletion.
+  - id: AVD-KSV-0056
+    paths:
+      - kubernetes/platform/main/argocd/portal/controller.yaml
+    statement: Only the Argo CD controller can patch the three named Backstage routing objects in the isolated backstage namespace. The platform validator pins the subject, exact object names, API groups and verbs and excludes endpoints, creation and deletion.
   - id: AVD-KSV-0118
     paths:
       - pilot/argocd/vendor/namespace-install.yaml
