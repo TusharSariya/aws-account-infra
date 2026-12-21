@@ -56,3 +56,24 @@ an idle activity report, denial of anonymous conversation access, preserved
 settings, authentication and association records and an empty initialized
 vector table. Startup output stays on tmpfs. This does not test a live user
 login, remote S3 access or a worker failover.
+
+## File transfer during the protected cutover
+
+Use objects.transfer_s3 only inside the drained transfer with a fresh verified
+snapshot, the TLS-verified chat_runtime connection and the WebUI S3 client
+using the enrolled Roles Anywhere credential process in us-east-1. There is
+no standalone upload command. Do not log SDK events, exception details,
+snapshots or object names.
+
+The importer checks database identity, schema, destination emptiness and
+row equality before asking for files. A missing key gets one conditional
+write with an explicit SHA-256 checksum and SSE-S3. Each current object must
+have a version, match the expected size and pass byte-level digest comparison
+before PostgreSQL commits. The current version must also match any version
+just created. An existing matching object permits resuming an interrupted
+copy without a new write.
+
+S3 writes survive a database rollback. Keep writers frozen, retain the
+encrypted snapshot and inspect both destinations before retrying. On a
+conflict or ambiguous commit, reconcile the database and current versions
+first. Never delete an object or force an overwrite as part of a retry.
