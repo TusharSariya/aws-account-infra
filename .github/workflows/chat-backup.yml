@@ -16,4 +16,7 @@ jobs:
       - uses: ./.github/actions/talos-runner-setup
         with:
           packages: age
+      - name: Install age on standard Linux runners
+        if: runner.environment == 'github-hosted'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends age
       - run: python3 -m unittest discover -s apps/platform/llm-chat
