@@ -65,10 +65,15 @@ for _ in {1..90}; do
 done
 [[ $(sql 'SELECT count(*) FROM portal_catalog.final_entities') -ge 22 ]]
 [[ $(sql 'SELECT count(*) FROM portal_search.documents') -ge 22 ]]
+echo "Docker server architecture: $(docker info --format '{{.Architecture}}')"
+echo "Cold peak memory in bytes"
+docker exec "$app" cat /sys/fs/cgroup/memory.peak
 export FIXTURE_KEY FIXTURE_CERT="$PG_CA_PEM"
 FIXTURE_KEY=$(docker exec "$db" cat /tmp/key)
 docker run -i --rm --platform linux/amd64 --network "$network" --read-only --cap-drop ALL \
   --cap-add NET_BIND_SERVICE --network-alias github.invalid --network-alias kubernetes.default.svc \
   -e FIXTURE_KEY -e FIXTURE_CERT --entrypoint node "$1" --input-type=module <"$(dirname "$0")/access-smoke.mjs"
+[[ $(status /.backstage/health/v1/readiness) == 200 ]]
+[[ $(docker exec "$app" cat /sys/fs/cgroup/memory.max) == 671088640 ]]
 echo "Portal peak memory in bytes"
 docker exec "$app" cat /sys/fs/cgroup/memory.peak
