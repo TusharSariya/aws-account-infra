@@ -11,6 +11,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'apps/platform/storage'))
+sys.path.insert(0, str(ROOT / "scripts"))
 from main_cluster_guard import service_node
 from collector import healthy_sample
 from quota_proof import require_proof, template_revision
