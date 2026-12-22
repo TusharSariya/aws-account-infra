@@ -18,7 +18,7 @@ def encode(obj):
     return base64.b64encode(json.dumps(obj).encode()).decode()
 
 
-def render_chart():
+def render_chart(portable):
     rendered = subprocess.check_output(
         [
             'helm',
@@ -29,6 +29,7 @@ def render_chart():
             'homelab-services',
             '-f',
             str(ROOT / 'config/environments/kubernetes/homelab/llm-chat-values.yaml'),
+            '--set', 'portable=' + str(portable).lower(),
         ],
         text=True,
     )
@@ -72,14 +73,21 @@ def test_credentials_rejects_invalid_payloads(bad_payload):
             creds.credentials()
 
 
-def test_rendered_chart_enforces_placement_isolation_and_tailscale_ingress():
-    docs = render_chart()
+@pytest.mark.parametrize('portable', [False, True])
+def test_rendered_chart_enforces_placement_isolation_and_tailscale_ingress(portable):
+    docs = render_chart(portable)
     by_kind_name = {(d['kind'], d['metadata']['name']): d for d in docs}
 
     litellm = by_kind_name[('Deployment', 'litellm')]
     webui = by_kind_name[('Deployment', 'open-webui')]
-    assert litellm['spec']['template']['spec']['nodeSelector']['homelab.tfdraw.dev/worker-role'] == 'primary'
-    assert webui['spec']['template']['spec']['nodeSelector']['homelab.tfdraw.dev/worker-role'] == 'primary'
+    selector = {'homelab.tfdraw.dev/stateless-compute': 'true',
+                'homelab.tfdraw.dev/llm-chat-owner': 'true'} if portable else {'homelab.tfdraw.dev/worker-role': 'primary'}
+    for deployment in (litellm, webui):
+        spec = deployment['spec']['template']['spec']
+        assert spec['nodeSelector'] == selector
+        if portable:
+            assert 'affinity' not in spec
+            assert not any('persistentVolumeClaim' in v for v in spec['volumes'])
     assert '@sha256:' in litellm['spec']['template']['spec']['containers'][0]['image']
     assert '@sha256:' in webui['spec']['template']['spec']['containers'][0]['image']
 
@@ -104,7 +112,13 @@ def test_rendered_chart_enforces_placement_isolation_and_tailscale_ingress():
     assert ingress['spec']['tls'] == [{'hosts': ['chat']}]
 
     webui_np = by_kind_name[('NetworkPolicy', 'open-webui')]
-    assert not any('ipBlock' in peer for rule in webui_np['spec']['egress'] for peer in rule.get('to', []))
+    external = [rule for rule in webui_np['spec']['egress'] if any('ipBlock' in peer for peer in rule['to'])]
+    if portable:
+        rule, = external
+        assert {port['port'] for port in rule['ports']} == {443, 5432}
+        assert '169.254.0.0/16' in rule['to'][0]['ipBlock']['except']
+    else:
+        assert not external
 
     litellm_np = by_kind_name[('NetworkPolicy', 'litellm')]
     https_rule = next(

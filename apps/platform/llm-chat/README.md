@@ -77,3 +77,43 @@ S3 writes survive a database rollback. Keep writers frozen, retain the
 encrypted snapshot and inspect both destinations before retrying. On a
 conflict or ambiguous commit, reconcile the database and current versions
 first. Never delete an object or force an overwrite as part of a retry.
+
+## Protected first release
+
+Run from a clean reviewed PR checkout on the enrolled private workstation.
+Use the live laptop cluster and hold both workers through acceptance. Confirm
+both Ready, storage readable, controller placement support deployed, Argo
+synchronized and no active Chat requests or runs. Do not proceed if either
+destination contains unaccounted data. Keep the encrypted backups outside Git.
+
+1. Verify the public client leaf with the dedicated certificate check. Use
+   `python3 apps/platform/llm-chat/operator_cutover.py enroll` once. This
+   creates the storage Secret only if absent. The CA signing key stays offline.
+   Rehearse the current source and check access from worker 02.
+2. After CI and plan review, run
+   `python3 apps/platform/llm-chat/operator_cutover.py freeze --head "$(git rev-parse HEAD)"`.
+   The private operator closes the gateway Service, checks fresh idle telemetry,
+   captures and independently decrypts a new backup, and stops the original
+   writers. The immutable receipt binds the PR, live identities and fingerprint
+   for one hour. The selector remains closed through verification.
+3. Request the protected apply on this head. The release checks the signed-in
+   owner label event, protected release tag and exact plan. A disposable pod
+   on worker 02 checks the destination using verified TLS and temporary S3
+   credentials. The transfer pod mounts the original volume read-only on
+   worker 01. It verifies the frozen source against the receipt, runs the pinned
+   application migrations and imports into the private schema. Neither backup
+   contents nor signing keys are sent to Actions logs or artifacts.
+4. Check Argo revision, single owner, both application pods and the retained
+   volume. Verify the account, conversations, settings, messages, uploads and
+   signing material against the encrypted backup. Recreate the pods and
+   repeat the checks. Run `python3 apps/platform/llm-chat/operator_cutover.py reopen`
+   only after successful verification. Verify private access and remove the
+   used receipt and operator holds.
+
+On any failure keep traffic closed. Inspect the source, current object versions,
+target row counts, application revision and durable hold before retrying. Never
+blindly rerun a transaction whose outcome is unknown. Before any destination
+writes, the original Deployments can be restored to one replica on primary,
+then the gateway selector restored to app=llm-chat-gateway after checking the
+retained PVC and health. After commit, recover forward from verified PostgreSQL
+and S3 data. Reconcile new writes before considering a return to SQLite.

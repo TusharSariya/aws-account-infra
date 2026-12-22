@@ -84,6 +84,15 @@ def patch_for(obj):
             ns, set()
         ):
             control_plane(pod)
+        elif ns == "homelab-services" and name in {"litellm", "open-webui"} and (
+            "homelab.tfdraw.dev/llm-chat-owner" in pod.get("nodeSelector", {})
+        ):
+            if pod["nodeSelector"] != {
+                "homelab.tfdraw.dev/stateless-compute": "true",
+                "homelab.tfdraw.dev/llm-chat-owner": "true",
+            } or any("persistentVolumeClaim" in v for v in pod.get("volumes", [])):
+                raise ValueError("Invalid portable Chat placement")
+            return None
         elif name in DEPLOYMENTS.get(ns, set()):
             pod.setdefault("nodeSelector", {}).update(PRIMARY)
             if ns in {"homelab-cache", "homelab-services", "local-path-storage"}:

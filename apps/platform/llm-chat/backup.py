@@ -1,6 +1,7 @@
 """Operator-side encrypted snapshot and restore verification. Never print application data."""
 
 import argparse
+import gzip
 import json
 import os
 import subprocess
@@ -68,6 +69,7 @@ def backup(folder, key):
         ],
         Path(__file__).with_name("snapshot.py").read_bytes(),
     )
+    raw = gzip.decompress(raw)
     payload = json.loads(raw)
     verify(payload)
     encrypted = run(["age", "--encrypt", "-r", recipient], raw)
@@ -79,6 +81,7 @@ def backup(folder, key):
         out = folder / time.strftime("llm-chat-%Y%m%dT%H%M%SZ.json.age", time.gmtime())
         os.link(temp.name, out)
     print("Verified encrypted backup", out.name)
+    return out
 
 
 if __name__ == "__main__":

@@ -483,3 +483,134 @@ def test_portable_chat_preview_retains_rollback_without_mounting_it():
             "tls.crt",
             "ca.crt",
         }
+
+
+def test_chat_migration_pod_isolation():
+    from copy import deepcopy
+    import chat_cutover as cut
+
+    docs = ar.render("llm-chat")
+    assert cut.portable(docs)
+    original = deepcopy(docs)
+    for mode in ("transfer", "probe"):
+        policy, pod = cut.worker(docs, "check", mode)
+        assert docs == original
+        assert not policy["spec"]["ingress"]
+        assert policy["spec"]["podSelector"]["matchLabels"] == pod["metadata"]["labels"]
+        assert all(
+            "podSelector" not in peer
+            for rule in policy["spec"]["egress"]
+            for peer in rule["to"]
+        )
+        spec = pod["spec"]
+        assert (
+            spec["restartPolicy"] == "Never"
+            and not spec["automountServiceAccountToken"]
+        )
+        (c,) = spec["containers"]
+        compile(c["args"][0], "worker", "exec")
+        assert "OPENAI_API_KEY" not in str(c["env"])
+        assert "envFrom" not in c
+        volumes = {v["name"]: v for v in spec["volumes"]}
+        assert next(m for m in c["volumeMounts"] if m["name"] == "data")["readOnly"]
+        if mode == "transfer":
+            assert spec["nodeSelector"]["kubernetes.io/hostname"] == cut.SOURCE
+            assert volumes["data"]["persistentVolumeClaim"] == {
+                "claimName": cut.CLAIM,
+                "readOnly": True,
+            }
+        else:
+            assert spec["nodeSelector"]["kubernetes.io/hostname"] == cut.TARGET
+            assert "persistentVolumeClaim" not in volumes["data"]
+            assert "WEBUI_SECRET_KEY" not in str(c["env"])
+
+
+@pytest.mark.parametrize("change", ["selector", "mount", "database", "replica"])
+def test_refuse_unsafe_chat_rollout(change):
+    import chat_cutover as cut
+
+    docs = ar.render("llm-chat")
+    spec = docs["Deployment", "open-webui"]["spec"]
+    pod = spec["template"]["spec"]
+    if change == "selector":
+        pod["nodeSelector"] = {"homelab.tfdraw.dev/worker-role": "primary"}
+    if change == "mount":
+        pod["volumes"].append({"persistentVolumeClaim": {"claimName": "original"}})
+    if change == "database":
+        next(e for e in pod["containers"][0]["env"] if e["name"] == "DATABASE_URL")[
+            "value"
+        ] = "unsafe"
+    if change == "replica":
+        spec["replicas"] = 2
+    with pytest.raises(ValueError):
+        cut.portable(docs)
+
+
+def test_frozen_receipt_requires_no_traffic_and_stopped_sources():
+    import chat_cutover as cut
+
+    annotations = dict(
+        head=SHA,
+        at=str(time.time()),
+        gateway="gateway",
+        claim="claim",
+        storage="storage",
+        litellm="litellm",
+        **{"open-webui": "open-webui"},
+    )
+    receipt = {
+        "immutable": True,
+        "metadata": {"annotations": annotations, "uid": "receipt"},
+    }
+    endpoints, pods = [], []
+
+    def kube(action, kind, name, *args):
+        assert action == "get"
+        if kind == "service":
+            return {"metadata": {"uid": "gateway"}, "spec": {"selector": cut.FENCE}}
+        if kind == "endpointslices":
+            return {"items": [{"endpoints": endpoints}]}
+        if kind == "secret":
+            return receipt if name == cut.RECEIPT else {"metadata": {"uid": "storage"}}
+        if kind == "pvc":
+            return {"metadata": {"uid": "claim"}, "spec": {"volumeName": cut.VOLUME}}
+        if kind == "deployment":
+            return {"metadata": {"uid": name}, "spec": {"replicas": 0}}
+        assert kind == "pods"
+        return {"items": pods}
+
+    assert cut.frozen(kube, SHA) == "receipt"
+    with pytest.raises(ValueError):
+        cut.frozen(kube, "b" * 40)
+    for items in (pods, endpoints):
+        items.append({})
+        with pytest.raises(ValueError):
+            cut.frozen(kube, SHA)
+        items.clear()
+    annotations["at"] = str(time.time() - 3601)
+    with pytest.raises(ValueError):
+        cut.frozen(kube, SHA)
+
+
+def test_reject_ambiguous_owner():
+    import chat_cutover as cut
+
+    nodes = [
+        {
+            "metadata": {"name": n, "labels": dict(cut.SELECTOR)},
+            "spec": {},
+            "status": {"conditions": [{"type": "Ready", "status": "True"}]},
+        }
+        for n in (cut.SOURCE, cut.TARGET)
+    ]
+
+    def kube(*args):
+        return {"items": nodes}
+
+    with pytest.raises(ValueError):
+        cut.owner(kube)
+    nodes.pop(0)
+    assert cut.owner(kube) == cut.TARGET
+    nodes[0]["spec"]["unschedulable"] = True
+    with pytest.raises(ValueError):
+        cut.owner(kube)
