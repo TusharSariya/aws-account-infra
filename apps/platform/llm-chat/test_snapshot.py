@@ -1,3 +1,4 @@
+import gzip
 import json
 import sqlite3
 import tempfile
@@ -53,7 +54,11 @@ class BackupTests(unittest.TestCase):
         run = backup.run
 
         def mock_ssh(argv, data=None):
-            return json.dumps(payload).encode() if argv[0] == "ssh" else run(argv, data)
+            return (
+                gzip.compress(json.dumps(payload).encode())
+                if argv[0] == "ssh"
+                else run(argv, data)
+            )
 
         with patch.object(backup, "run", mock_ssh):
             backup.backup(self.root, key)
@@ -85,3 +90,24 @@ class BackupTests(unittest.TestCase):
         self.db.commit()
         with self.assertRaises(ValueError):
             snapshot.capture(self.root, "fixture")
+
+
+class FrozenSourceTests(unittest.TestCase):
+    def test_changed_source_and_signing_key(self):
+        case = BackupTests("test_wal_capture_and_authenticated_restore")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+
+        def digest(secret="one"):
+            return snapshot.fingerprint(snapshot.capture(case.root, secret))
+
+        original = digest()
+        self.assertEqual(original, digest())
+        self.assertEqual(
+            original,
+            snapshot.fingerprint(snapshot.capture(case.root, "one", frozen=True)),
+        )
+        self.assertNotEqual(original, digest("two"))
+        case.db.execute("update config set value='other'")
+        case.db.commit()
+        self.assertNotEqual(original, digest())

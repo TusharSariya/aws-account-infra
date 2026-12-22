@@ -143,7 +143,7 @@ after confirming the owning run has ended.
 ## Placement and ownership
 
 After identity/network checks, generate and server-dry-run the
-[placement plan](../../kubernetes/platform/main/placement/plan.py), inspect it and
+[placement plan](../../kubernetes/platform/main/placement/reconcile.py), inspect it and
 apply with a new private output directory. UID/spec tests prevent
 stale writes. Wait for each essential and platform Deployment rollout. Apply
 controller-owned ProxyClass/listener configuration; do not patch ephemeral Pods.

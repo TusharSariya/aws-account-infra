@@ -14,3 +14,5 @@ openWebui:
   image: ghcr.io/open-webui/open-webui:main@sha256:60a7f8f23f1bbc06771a55c304d2144c0839ecd0733dd19c564e80867ee00e40
   authEnabled: true
   enableSignup: false
+
+portable: true
