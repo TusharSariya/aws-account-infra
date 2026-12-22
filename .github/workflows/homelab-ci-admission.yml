@@ -60,9 +60,10 @@ concurrency:
 jobs:
   contracts:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # PR tests use the server; dispatched bootstrap remains independent of ARC:
+    # Respect the same maintenance routing as other PR suites. A deliberate
+    # ARC acceptance run still exercises the physical pool. Dispatch stays independent of ARC.
     # it runs on the off-cluster operator runners, or hosted when they are unset.
-    runs-on: ${{ github.event_name == 'pull_request' && 'homelab-talos-checks' || (vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest') }}
+    runs-on: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'homelab-talos-checks' || fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[vars.CI_EXECUTOR || 'talos']) || (vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest') }}
     environment: prod
     # The Go CEL contract tests compile under Rosetta on the operator containers.
     timeout-minutes: 30
