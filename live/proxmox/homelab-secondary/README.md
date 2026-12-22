@@ -4,24 +4,39 @@ This root manages only `talos-worker-02` on secondary PVE `10.0.0.223`.
 Runtime `started` changes are ignored by OpenTofu: the laptop manual sleep/wake
 procedure owns power state. New guests start stopped, while host autostart stays enabled.
 Its fixed contract is VM 103, 38 vCPUs, 96 GiB RAM without ballooning,
-a 320-GiB OS disk (`scsi0` / `/dev/sda`), a 1,200-GiB data disk (`scsi1`), MAC `02:42:00:00:01:03`,
+a 1,200-GiB OS disk (`scsi0` / `/dev/sda`), a 1,200-GiB data disk (`scsi1`), MAC `02:42:00:00:01:03`,
 guest-configured static `10.0.0.225`, QEMU Guest Agent, gVisor and autostart.
 With DIMM 9 removed the host had 112 GiB installed. After reseating, verify
 128 GiB and check EDAC again. The 96 GiB VM leaves at least 16 GiB of installed capacity for Proxmox and firmware. Check actual usable
 memory and pressure before admission. See incident #416.
 
-For an existing VM, preserve the private state and current VM configuration.
-Pause admissions, cordon and gracefully stop only the guest. Review a saved
-plan for #470. Require a single in-place addition of an empty raw disk on
-`local-lvm` at `scsi1`. Reject replacement, existing disk changes, unknown
-media, a power transition or any other change. Check pool and metadata
-headroom for the full allocation. Verify the follow-up plan is empty,
-then check host memory, guest identity, networking and recalculated quotas
-before restoring workloads. Match the new LV and guest disk by controller
-slot, size and absence of partitions. Keep it unformatted and unlabelled
-until the restore in #471. To roll back staging, leave the unused disk
-attached and keep serving from worker 01. Reverting the disk list could
-delete data. Do not use this root's state for primary PVE.
+## Scratch expansion (#466, #470)
+
+VM 103 owns the live local claims. On this private-state root, keep the
+existing VM, EFI disk, boot order, network and both disk identities. Before
+resizing, verify recovery from an independent OS image, current data backups,
+RAID, protected cache policy, EDAC, and pool data and metadata health. Budget
+the full writable virtual sizes plus blocks pinned by read-only copies, host
+reserve and rollback headroom. Keep the 01 source fenced.
+
+1. Confirm Talos EPHEMERAL is on the system disk with grow enabled. Record the
+   two LV identities, partition and filesystem UUIDs, PVC bindings and quotas.
+   Pause new admissions, check for active users and jobs, quiesce writers and
+   shut down VM 103 gracefully. Preserve a stopped OS checkpoint.
+2. Review the saved OpenTofu plan with `scripts/worker_disk_plan.py` from the
+   repository root. Pipe `tofu show -json` into `python3 scripts/worker_disk_plan.py`.
+   Require exactly one in-place update of vm-103-disk-1 at scsi0 from 320 to
+   1,200 GiB. Reject any drift, replacement, new disk, or change to scsi1
+   (vm-103-disk-2). Apply only that saved plan and verify an empty follow-up.
+3. Boot the same VM. Confirm EPHEMERAL grew by 880 GiB and verify identities,
+   data mount, quotas, all bindings, service health and node conditions.
+   Verify kubelet allocatable and measured Kueue scratch after cleanup. Require
+   at least 1,000,000,000,000 idle bytes on 02. Never add PVC space to scratch.
+4. If verification fails, keep admission blocked. Never shrink XFS or reverse
+   the size change with a Git revert. Stop the guest before recovering its OS
+   from the checkpoint to a separate disk. Preserve the expanded disk, EFI
+   and the current scsi1 contents. Reconcile the VM and state before restart.
+   Never attach two copies of the same filesystem to a running guest.
 
 Status on 2026-09-19: VM 103 is provisioned and Kubernetes capacity is active.
 Ready, Talos health, resources/extensions, gVisor stateless placement,
@@ -53,17 +68,9 @@ vacancy immediately before creation, and verify maintenance-mode disk identity
 before applying worker-02's existing-cluster configuration. Never run etcd
 bootstrap again or apply primary bootstrap configurations during this join.
 
-Worker-02 has `homelab.tfdraw.dev/worker-role=secondary` and
-`homelab.tfdraw.dev/stateless-compute=true`. It has no local-storage label,
-local PV or secondary StorageClass. The 200-GiB secondary Nexus OCI cache
-disk and instance, Docker Hub/ECR proxying, registry mirrors, Roles Anywhere
-refresher and `cache-registry.homelab.tfdraw.dev` are explicitly deferred.
-Preserve worker-01's 1,200-GiB primary-local data disk and the existing Pi-hole,
-CNPG/PostgreSQL, Nexus and Nexus PostgreSQL PVC workloads.
-
-Record active capacity only after Ready, unique identity/IP, expected resources
-and extensions, Talos health, Cilium pod/Service connectivity, stateless
-placement, API VIP continuity and protected-PVC checks pass.
+Worker 02 owns the live XFS data disk. Worker 01 provides disposable compute.
+The following restore procedure describes the original migration. Do not
+replay it against a populated target.
 
 ## Restore the data volume (#471)
 

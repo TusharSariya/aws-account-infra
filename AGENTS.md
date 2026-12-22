@@ -5,7 +5,20 @@ or unexplained worker reset. Check current hardware before acting. On 2026-12-22
 the operator reseated the drive in worker 01 bay 1 and reinstalled the memory
 module in worker 02 DIMM 9. Both components had previously shown faults.
 
-## Worker 01 (primary, Proxmox VM 102)
+## Worker pool policy (operator decision, 2026-12-22)
+
+Worker 02 is the preferred service and queue host. Worker 01 is eligible for
+disposable overflow. The coordinator keys remain `secondary` for 02 and
+`primary` for 01. Keep the original worker 01 data volume fenced for rollback.
+
+**Do not pause, cordon, drain, remove, or zero worker 01's quota solely because
+of the known degraded RAID 5 in #419.** Keep monitoring and reporting it.
+Normal idle sleep is allowed. Investigate new failures separately, including
+another member dropping, new I/O errors, filesystem or node pressure, and
+controller resets. Keep normal safety gates and explicit maintenance pauses.
+Pool eligibility does not certify RAID recovery or authorize disk work.
+
+## Worker 01 (overflow, Proxmox VM 102)
 
 - IBM x3550 M4, ServeRAID M5110, eight-disk RAID 5. Enclosure 252 slot 1 is
   the bottom-left tray under bay 0 when facing this eight-bay server. Confirm
@@ -21,12 +34,12 @@ module in worker 02 DIMM 9. Both components had previously shown faults.
   within one boot. Seven members were online with no rebuild in progress.
 - Check physical membership, virtual drive state, rebuild progress, new resets
   and SAS error counter changes. A reappearing disk, a booted host or a cleared
-  alert alone cannot verify recovery. Require all eight members online, a
+  alert alone cannot verify recovery. To close #419 require all eight members online, a
   completed rebuild if needed and an optimal volume. Preserve backups and
   controller evidence. Never force a stale member online, initialize the array
   or clear foreign configuration to silence an alert.
 
-## Worker 02 (secondary, Proxmox VM 103)
+## Worker 02 (service host, Proxmox VM 103)
 
 - IBM x3650 M4. DIMM 9 on CPU 1, channel 3 previously crossed corrected ECC
   thresholds before CPU bus faults and power cycles. See
