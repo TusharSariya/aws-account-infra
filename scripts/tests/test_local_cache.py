@@ -72,6 +72,18 @@ class CacheTests(unittest.TestCase):
         physical = {'pool.data': sample('pve/data', available_bytes=1500*1024**3), 'pool.metadata': sample('pve/data')}
         return guest, physical, volumes, dict(filesystemUUID='uuid', physicalPool='pve/data'), []
 
+    def test_retained_source_and_target_are_separate(self):
+        args = self.fixture()
+        selector = {'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': ['talos-worker-01']}
+        spec = {'capacity': {'storage': '990Gi'}, 'hostPath': {'path': '/var/mnt/local-path-provisioner/db'},
+                'nodeAffinity': {'required': {'nodeSelectorTerms': [{'matchExpressions': [selector]}]}}}
+        args[-1].append({'status': {'phase': 'Released'}, 'spec': spec})
+        self.assertEqual(verify_cache_storage(*args, now=100)['committed_bytes'], str(64*1024**3))
+        for nodes in (['talos-worker-01', 'talos-worker-02'], ['talos-worker-02']):
+            selector['values'] = nodes
+            with self.assertRaisesRegex(ValueError, 'headroom'):
+                verify_cache_storage(*args, now=100)
+
     def test_actual_quota_retained_volumes_and_physical_bytes(self):
         args = self.fixture()
         self.assertEqual(verify_cache_storage(*args, now=100)['cache_bytes'], str(64*1024**3))

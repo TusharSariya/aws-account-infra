@@ -1,6 +1,9 @@
 machine:
   # Required by the gVisor extension. This permits unprivileged user namespaces
   # instead of Talos's hardened default of zero; scope it to this worker.
+  kernel:
+    modules:
+      - name: binfmt_misc
   sysctls:
     user.max_user_namespaces: "11255"
   certSANs:
@@ -12,6 +15,7 @@ machine:
   nodeLabels:
     workload.security/shared: "true"
     homelab.tfdraw.dev/worker-role: secondary
+    homelab.tfdraw.dev/storage: local-primary
     homelab.tfdraw.dev/stateless-compute: "true"
 ---
 apiVersion: v1alpha1

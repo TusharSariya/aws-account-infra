@@ -31,7 +31,7 @@ def transfer(stage, kubeconfig):
         subprocess.check_output(ns + ["get", "pod", "gemini-migration", "-ojson"])
     )
     if (
-        pod["spec"]["nodeName"] != "talos-worker-01"
+        pod["spec"]["nodeName"] != "talos-worker-02"
         or pod["spec"]["volumes"][0]["persistentVolumeClaim"]["claimName"]
         != "gemini-data"
         or pod["metadata"]["labels"]["app"] != "gemini-migration"

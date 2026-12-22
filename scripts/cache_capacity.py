@@ -24,9 +24,21 @@ def verify_cache_storage(guest, physical, volumes, config, pvs, now=None):
         if item['hard_limit_bytes'] != quantity(volume['size']):
             raise ValueError('Actual XFS cache quota differs: ' + name)
     # Include Released/Retain PVs: deleting a claim never frees its data.
-    committed = sum(quantity(p['spec']['capacity']['storage']) for p in pvs
-                    if p['spec'].get('local', {}).get('path', '').startswith('/var/mnt/local-path-provisioner/'))
-    existing = {p['spec'].get('local', {}).get('path') for p in pvs}
+    # Rollback volumes on 01 are separate physical commitments. Only ignore
+    # volumes pinned exclusively to 01, counting ambiguous placement in full.
+    rollback = {"required": {"nodeSelectorTerms": [{"matchExpressions": [
+        {"key": "kubernetes.io/hostname", "operator": "In", "values": ["talos-worker-01"]}
+    ]}]}}
+    existing = set()
+    committed = 0
+    for pv in pvs:
+        spec = pv['spec']
+        if spec.get('nodeAffinity') == rollback:
+            continue
+        path = (spec.get('local') or spec.get('hostPath') or {}).get('path', '')
+        if path.startswith('/var/mnt/local-path-provisioner/'):
+            existing.add(path)
+            committed += quantity(spec['capacity']['storage'])
     additional = sum(quantity(v['size']) for v in volumes.values()
                      if '/var/mnt/local-path-provisioner/' + v['path'] not in existing)
     total = committed + additional
