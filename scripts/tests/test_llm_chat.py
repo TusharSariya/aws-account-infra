@@ -33,6 +33,9 @@ def render_chart(portable):
         ],
         text=True,
     )
+    if portable:
+        # Argo CD renders the chart directly after the ownership transfer.
+        return [doc for doc in yaml.safe_load_all(rendered) if doc]
     post = subprocess.check_output(
         [
             sys.executable,

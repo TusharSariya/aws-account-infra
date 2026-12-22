@@ -12,7 +12,9 @@ acceptance, Argo CD stays on the control plane while the worker sleeps.
 
 ## Placement and storage
 
-`placement/plan.py` discovers only the named existing main workloads. Without
+`placement/reconcile.py` discovers the named existing main workloads.
+It excludes Chat after its Argo CD handoff. Use this entrypoint for live
+reconciliation. The underlying Helm renderer still serves legacy releases. Without
 `--apply`, it saves originals and UID/spec guarded patches outside
 Git and performs server dry-runs. CoreDNS and Cilium operator stay on the tainted
 control plane. Backups, local worker storage and persistent applications

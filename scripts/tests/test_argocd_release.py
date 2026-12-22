@@ -419,11 +419,11 @@ def test_portable_chat_preview_retains_rollback_without_mounting_it():
     import subprocess
 
     unit = "llm-chat"
-    legacy = ar.render(unit)
+    active = ar.render(unit)
     source = ar.application(unit, SHA)["spec"]["source"]
     chart = ar.ROOT / source["path"]
     values = chart / source["helm"]["valueFiles"][0]
-    preview = ar.documents(
+    legacy = ar.documents(
         subprocess.check_output(
             [
                 "helm",
@@ -435,10 +435,11 @@ def test_portable_chat_preview_retains_rollback_without_mounting_it():
                 "-f",
                 str(values),
                 "--set",
-                "portable=true",
+                "portable=false",
             ]
         )
     )
+    preview = active
     assert set(preview) == set(legacy)
     for key in preview:
         if key[0] != "Deployment" and key != ("NetworkPolicy", "open-webui"):
@@ -614,3 +615,20 @@ def test_reject_ambiguous_owner():
     nodes[0]["spec"]["unschedulable"] = True
     with pytest.raises(ValueError):
         cut.owner(kube)
+
+
+def test_live_placement_respects_argo_ownership(monkeypatch, tmp_path):
+    import runpy
+
+    path = ar.ARGO.parent / "placement"
+    monkeypatch.syspath_prepend(str(path))
+    entry = runpy.run_path(str(path / "reconcile.py"))
+    assert entry["ROOT"] == ar.ROOT
+    original = entry["plan"].DEPLOYMENTS
+    managed = entry["managed"](original, ar.TF)
+    assert managed["homelab-services"] == set()
+    assert original["homelab-services"] == {"litellm", "open-webui"}
+    assert all(managed[k] == v for k, v in original.items() if k != "homelab-services")
+    shutil.copytree(ar.TF / "transfers", tmp_path / "transfers")
+    (tmp_path / "llm-chat.tf").write_text("pre-adoption")
+    assert entry["managed"](original, tmp_path) == original

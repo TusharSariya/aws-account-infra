@@ -612,6 +612,11 @@ def prepare(private, summary, credentials):
                 continue
         kube("apply", "--dry-run=server", "-f", "-", ns="argocd", obj=desired)
         before = snapshot(unit, adopting)
+        if before.get("cutover"):
+            require(
+                not pending and all(item["actions"] == ["no-op"] for item in summary),
+                "The Chat migration requires an empty infrastructure plan",
+            )
         if adopting:
             check_backup(
                 json.loads(credentials["ARGOCD_BACKUP_RECEIPT"]),
