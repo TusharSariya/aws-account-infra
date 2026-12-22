@@ -10,7 +10,7 @@ import os
 import subprocess
 from pathlib import Path
 
-PRIMARY = {"homelab.tfdraw.dev/worker-role": "primary"}
+SERVICE = {"homelab.tfdraw.dev/worker-role": "secondary", "kubernetes.io/hostname": "talos-worker-02"}
 STORAGE = {"homelab.tfdraw.dev/storage": "local-primary"}
 ESSENTIAL = {"coredns", "cilium-operator"}
 ALWAYS_ON = {
@@ -85,14 +85,14 @@ def patch_for(obj):
         ):
             control_plane(pod)
         elif name in DEPLOYMENTS.get(ns, set()):
-            pod.setdefault("nodeSelector", {}).update(PRIMARY)
+            pod.setdefault("nodeSelector", {}).update(SERVICE)
             if ns in {"homelab-cache", "homelab-services", "local-path-storage"}:
                 required_storage(pod)
         else:
             return None
     elif kind == "CronJob" and ns in {"homelab-cache", "homelab-data"}:
         job_pod = new["jobTemplate"]["spec"]["template"]["spec"]
-        job_pod.setdefault("nodeSelector", {}).update(PRIMARY)
+        job_pod.setdefault("nodeSelector", {}).update(SERVICE)
         if any(
             "persistentVolumeClaim" in v or "ephemeral" in v
             for v in job_pod.get("volumes", [])
@@ -100,7 +100,7 @@ def patch_for(obj):
             required_storage(job_pod)
     elif kind == "Cluster" and ns == "homelab-data" and name == "apps-db":
         new.setdefault("affinity", {}).setdefault("nodeSelector", {}).update(
-            PRIMARY | STORAGE
+            SERVICE | STORAGE
         )
     elif (
         kind == "WorkflowTemplate"
@@ -117,7 +117,7 @@ def patch_for(obj):
                     {
                         "key": "homelab.tfdraw.dev/worker-role",
                         "operator": "In",
-                        "values": ["primary"],
+                        "values": ["secondary"],
                     }
                 ]
             },
@@ -127,6 +127,9 @@ def patch_for(obj):
             .setdefault("nodeAffinity", {})
             .setdefault("preferredDuringSchedulingIgnoredDuringExecution", [])
         )
+        prior = copy.deepcopy(preference)
+        prior["preference"]["matchExpressions"][0]["values"] = ["primary"]
+        prefs[:] = [item for item in prefs if item != prior]
         if preference not in prefs:
             prefs.append(preference)
     elif kind == "AutoscalingRunnerSet" and ns == "arc-runners":
@@ -138,7 +141,7 @@ def patch_for(obj):
             "persistentVolumeClaim" in v or "ephemeral" in v
             for v in pod.get("volumes", [])
         ):
-            pod.setdefault("nodeSelector", {}).update(PRIMARY | STORAGE)
+            pod.setdefault("nodeSelector", {}).update(SERVICE | STORAGE)
         else:
             pod.setdefault("nodeSelector", {}).pop("kubernetes.io/hostname", None)
             pod["nodeSelector"].pop("homelab.tfdraw.dev/worker-role", None)
@@ -155,11 +158,14 @@ def patch_for(obj):
                         {
                             "key": "homelab.tfdraw.dev/worker-role",
                             "operator": "In",
-                            "values": ["primary"],
+                            "values": ["secondary"],
                         }
                     ]
                 },
             }
+            prior = copy.deepcopy(preference)
+            prior["preference"]["matchExpressions"][0]["values"] = ["primary"]
+            pref[:] = [item for item in pref if item != prior]
             if preference not in pref:
                 pref.append(preference)
     else:

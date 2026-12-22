@@ -347,7 +347,7 @@
             "serviceAccountName": "loki",
             "automountServiceAccountToken": false,
             "nodeSelector": {
-              "homelab.tfdraw.dev/worker-role": "primary",
+              "homelab.tfdraw.dev/worker-role": "secondary",
               "homelab.tfdraw.dev/storage": "local-primary"
             },
             "securityContext": {
@@ -845,7 +845,7 @@
             "serviceAccountName": "alloy",
             "automountServiceAccountToken": true,
             "nodeSelector": {
-              "homelab.tfdraw.dev/worker-role": "primary",
+              "homelab.tfdraw.dev/worker-role": "secondary",
               "homelab.tfdraw.dev/storage": "local-primary"
             },
             "securityContext": {

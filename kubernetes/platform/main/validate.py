@@ -78,7 +78,7 @@ for o in items:
             assert name in {"loki", "alloy"} and claim == name
             assert pod["nodeSelector"] == {
                 "homelab.tfdraw.dev/storage": "local-primary",
-                "homelab.tfdraw.dev/worker-role": "primary",
+                "homelab.tfdraw.dev/worker-role": "secondary",
             }
             assert not pod.get("tolerations")
         assert o["spec"]["replicas"] == 1

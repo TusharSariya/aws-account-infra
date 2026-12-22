@@ -250,7 +250,7 @@ def render():
                             if laptop
                             else {
                                 "nodeSelector": {
-                                    "homelab.tfdraw.dev/worker-role": "primary",
+                                    "homelab.tfdraw.dev/worker-role": "secondary",
                                     "homelab.tfdraw.dev/storage": "local-primary",
                                 }
                             }
