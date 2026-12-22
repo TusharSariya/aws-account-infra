@@ -163,6 +163,16 @@ def test_explicit_sync_checks_revision_and_identities(monkeypatch):
         ar.finish([("gemini", desired, True, dict(identity, pods=["new"]))], "test")
 
 
+def test_live_release_uses_service_host_even_when_portable_chat_moves(monkeypatch):
+    monkeypatch.setattr(ar.cutover, "owner", lambda _: "talos-worker-01")
+    assert ar.release_worker(portable=True) == "talos-worker-01"
+    assert ar.release_worker(portable=False) == "talos-worker-02"
+    for (kind, _), resource in ar.render("gemini").items():
+        if kind == "Deployment":
+            selector = resource["spec"]["template"]["spec"]["nodeSelector"]
+            assert selector["kubernetes.io/hostname"] == ar.release_worker(False)
+
+
 def test_release_paths_do_not_cross_ownership():
     assert ar.changed("gemini", ["charts/homelab-gemini-studio/templates/studio.yaml"])
     assert ar.changed(

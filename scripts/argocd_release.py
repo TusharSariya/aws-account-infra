@@ -198,6 +198,11 @@ def render(unit):
     return docs
 
 
+def release_worker(portable):
+    """Only a portable deployment follows the active Chat owner."""
+    return cutover.owner(kube) if portable else service_node()[0]
+
+
 def snapshot(unit, adopting, after=False):
     """Verify retained release, API-defaulted dry run, protected identities and credentials."""
     app = application(unit, "0" * 40)
@@ -295,7 +300,7 @@ def snapshot(unit, adopting, after=False):
                 )
                 evidence["cutover"] = True
                 continue
-            worker = cutover.owner(kube) if portable else cutover.SOURCE
+            worker = release_worker(portable)
             require(
                 worker and (not portable or live["spec"]["replicas"] == 1),
                 "Missing Chat owner",
