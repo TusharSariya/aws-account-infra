@@ -46,3 +46,19 @@ a stale Chat restore entry if a different host owns the pair. Gemini Studio
 keeps its own activity policy and primary assignment. For acceptance, test
 both worker choices, a short request, a streaming conversation, both workers
 asleep and a fenced failover before accepting production traffic.
+
+### Service ownership (#468)
+
+The power keys `primary` and `secondary` permanently address VM 102 and VM 103
+respectively. Keep the private config, outlet identities, node UIDs, host keys,
+journal paths and Kueue flavor labels with that hardware. The coordinator process
+and its powerctl inherit `HOMELAB_SERVICE_HOST`. It defaults to `primary`.
+
+Deploy the new image with `HOMELAB_SERVICE_HOST=secondary` only under a power
+freeze on both hosts, after verifying all prior operations completed, the XFS
+mount and retained PV bindings on 02, fenced writers on 01 and the new service
+placements. This moves registry demand, backup wakeups, Gemini activity, storage
+checks and platform drain order together. Verify the coordinator reports 02
+as the only registry dependency before releasing maintenance. The portable
+Chat pair retains its own owner election. Return the flag to primary only after
+the reverse data migration under the same fence.

@@ -2,6 +2,9 @@
 
 from datetime import datetime, timezone
 
+from .config import INVENTORY
+from .roles import SERVICE_HOST, WAKE_ORDER
+
 CHECK = "homelab-host-ready"
 CONTROLLER = "homelab.tfdraw.dev/retained-host-power"
 FLAVORS = {"homelab-worker": "primary", "homelab-secondary": "secondary"}
@@ -46,7 +49,7 @@ def assigned_hosts(workload):
 def dependencies(workload):
     hosts = assigned_hosts(workload)
     if hosts and workload["metadata"]["namespace"] == "arc-runners":
-        hosts.add("primary")  # Nexus registry dependency, even on secondary.
+        hosts.add(SERVICE_HOST)  # Registry dependency follows the data.
     return hosts
 
 
@@ -121,7 +124,7 @@ def pending_hosts(workload):
     """Wake only explicitly registered local queues, even before reservation.
 
     Node selectors/required affinity remain authoritative at Kueue admission.
-    Unassigned ARC demand first restores its primary registry dependency.
+    ARC demand includes its registry dependency.
     """
     if (
         finished(workload)
@@ -140,11 +143,10 @@ def pending_hosts(workload):
         p["template"]["spec"].get("nodeSelector", {}).get("kubernetes.io/hostname")
         for p in workload.get("spec", {}).get("podSets", [])
     ]
-    if selectors and all(n == "talos-worker-02" for n in selectors):
-        return {"primary", "secondary"} if key[0] == "arc-runners" else {"secondary"}
-    if key[0] == "homelab-models" or "talos-worker-01" in selectors:
-        return {"primary"}
-    return {"primary"}
+    forced = {host for host, node in INVENTORY.items() if node["node"] in selectors}
+    if key[0] in {"arc-runners", "homelab-models"} or not forced:
+        forced.add(SERVICE_HOST)
+    return forced
 
 
 def admission_budget(workloads, budgets, ready):
@@ -218,10 +220,9 @@ def admission_budget(workloads, budgets, ready):
     return allowed
 
 
-def unreserved_demand(objects, potential):
-    """Prefer primary, then eligible secondary, without requiring a reservation."""
+def unreserved_demand(objects, potential, *, unavailable=frozenset()):
+    """Prefer the service host, then eligible overflow, without requiring a reservation."""
     from .capacity import quantity, requests
-    from .config import INVENTORY
     from .effective import RESOURCES, eligible
 
     nodes = {
@@ -256,8 +257,10 @@ def unreserved_demand(objects, potential):
         podsets = w.get("spec", {}).get("podSets", [])
         candidates = [
             h
-            for h, n in nodes.items()
-            if n and all(eligible(p["template"]["spec"], n) for p in podsets)
+            for h in WAKE_ORDER
+            if h not in unavailable
+            and nodes[h]
+            and all(eligible(p["template"]["spec"], nodes[h]) for p in podsets)
         ]
         if not candidates:
             continue
@@ -276,10 +279,26 @@ def unreserved_demand(objects, potential):
             h for h in candidates if all(amounts[r] <= free[h][r] for r in RESOURCES)
         ]
         # No verified budget yet: wake the first eligible host to measure it.
-        host = (fits or candidates)[0]
+        unknown = [
+            h
+            for h in candidates
+            if not potential.get(h)
+            and all(
+                amounts[r]
+                <= quantity(
+                    nodes[h].get("status", {}).get("allocatable", {}).get(r, "0")
+                )
+                for r in RESOURCES
+            )
+        ]
+        if not fits and not unknown:
+            continue
+        host = (fits or unknown)[0]
+        if w["metadata"]["namespace"] == "arc-runners" and SERVICE_HOST in unavailable:
+            continue
         demand.add(host)
         if w["metadata"]["namespace"] == "arc-runners":
-            demand.add("primary")
+            demand.add(SERVICE_HOST)
         for r in RESOURCES:
             free[host][r] -= amounts[r]
     return demand

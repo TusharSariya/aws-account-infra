@@ -7,6 +7,7 @@ from datetime import datetime
 from . import chat
 from .config import INVENTORY
 from .errors import RetryObservation
+from .roles import SERVICE_HOST
 
 POOL = "homelab.tfdraw.dev/stateless-compute"
 OWNER = "homelab.tfdraw.dev/llm-chat-owner"
@@ -77,13 +78,15 @@ def registered(objects):
 
 def owner(objects):
     if not deployments(objects):
-        return "primary"
+        return SERVICE_HOST
     return registered(objects)[1]
 
 
 def route(gateway, objects):
     if gateway["name"] == chat.GATEWAY and gateway["namespace"] == chat.NAMESPACE:
         return owner(objects)
+    if chat.enabled(gateway):
+        return SERVICE_HOST
     return gateway["host"]
 
 

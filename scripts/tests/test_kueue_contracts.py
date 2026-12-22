@@ -278,8 +278,21 @@ class Contracts(unittest.TestCase):
     def test_bootstrap_stays_hosted_and_routine_gates_allow_cancellation(self):
         for name in ['homelab-ci-admission','homelab-worker-maintenance']:
             workflow=yaml.load((ROOT/'.github/workflows'/f'{name}.yml').read_text(),Loader=yaml.BaseLoader)
-            for job in workflow['jobs'].values():
-                if 'runs-on' in job: self.assertNotIn('CI_EXECUTOR',job['runs-on'])
+            for job_id, job in workflow['jobs'].items():
+                if 'runs-on' not in job:
+                    continue
+                if name == 'homelab-ci-admission' and job_id == 'contracts':
+                    routing = job['runs-on']
+                    self.assertTrue(routing.startswith("${{ github.event_name == 'pull_request' && ("))
+                    pr, dispatch = routing.split(" || (vars.CI_OPERATOR == 'mac' && ")
+                    self.assertIn("vars.CI_EXECUTOR", pr)
+                    self.assertIn("'arc-acceptance') && 'homelab-talos-checks'", pr)
+                    self.assertNotIn('CI_EXECUTOR', dispatch)
+                    self.assertNotIn('homelab-talos', dispatch)
+                    self.assertIn('homelab-operator', dispatch)
+                    self.assertIn('ubuntu-latest', dispatch)
+                else:
+                    self.assertNotIn('CI_EXECUTOR',job['runs-on'])
         for name,key in [('tofu-plan','plan-gate'),('tofu-apply','apply-gate'),('sdk-publish-stable','publish-gate')]:
             workflow=yaml.load((ROOT/'.github/workflows'/f'{name}.yml').read_text(),Loader=yaml.BaseLoader)
             self.assertIn('!cancelled()' if name == 'sdk-publish-stable' else 'always()', workflow['jobs'][key]['if'])

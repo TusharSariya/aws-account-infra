@@ -7,13 +7,14 @@ unfinished jobs, and missing observations prevent automatic host retirement.
 from . import placement
 from .chat import APPLICATIONS
 from .kueue import dependencies
+from .roles import SERVICE_HOST
 
 NODES = {"primary": "talos-worker-01", "secondary": "talos-worker-02"}
 AWAKE_ONLY = {
     ("homelab-cache", "cache-monitor"),
     ("homelab-data", "apps-db-backup-monitor"),
 }
-WAKE_SCHEDULES = {("homelab-data", "apps-db-backup"): "primary"}
+WAKE_SCHEDULES = {("homelab-data", "apps-db-backup"): SERVICE_HOST}
 PLATFORM = {
     *APPLICATIONS,
     ("homelab-cache", "nexus"),
@@ -100,13 +101,13 @@ def classify(host, objects, *, verified_ai_idle=False):
         if WAKE_SCHEDULES.get(key) == host:
             demand = True
     for backup in objects["backups"]:
-        if host == "primary" and backup.get("status", {}).get("phase") not in {
+        if host == SERVICE_HOST and backup.get("status", {}).get("phase") not in {
             "completed",
             "failed",
         }:
             demand = True
             blockers.append("Database backup unfinished")
-    if host == "primary" or (
+    if host == SERVICE_HOST or (
         placement.deployments(objects) and placement.owner(objects) == host
     ):
         for app in objects["applications"]:
@@ -126,7 +127,7 @@ def classify(host, objects, *, verified_ai_idle=False):
         # These fixed housekeeping jobs never constitute application demand, but
         # retirement_ready below requires every unfinished job to finish first.
         if (
-            host == "primary"
+            host == SERVICE_HOST
             and parent
             and parent["kind"] == "Job"
             and (pod["metadata"]["namespace"], parent.get("uid")) in housekeeping
@@ -184,7 +185,7 @@ def classify(host, objects, *, verified_ai_idle=False):
                 continue
             blockers.append("Chat placement mismatch")
             continue
-        if host == "primary" and parent:
+        if host == SERVICE_HOST and parent:
             if (
                 parent["kind"] in {"Deployment", "StatefulSet"}
                 and (ns, parent["name"]) in PLATFORM
