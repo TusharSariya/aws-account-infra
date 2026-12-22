@@ -95,6 +95,10 @@ spec:
 {{- end }}
           env:
             - {name: HOME, value: /tmp}
+{{- if .Values.coordinator.serviceHost }}
+{{- if not (has .Values.coordinator.serviceHost (list "primary" "secondary")) }}{{ fail "Unknown coordinator service host" }}{{ end }}
+            - {name: HOMELAB_SERVICE_HOST, value: {{ .Values.coordinator.serviceHost | quote }}}
+{{- end }}
             - {name: COORDINATOR_API_SERVER, value: 'https://10.96.0.1:443'}
             - {name: PATH, value: '/usr/local/bin:/usr/bin:/bin:/state/runtime/bin'}
             - {name: LD_LIBRARY_PATH, value: /state/runtime/lib}

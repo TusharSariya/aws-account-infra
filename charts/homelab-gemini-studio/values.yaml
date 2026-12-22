@@ -1,3 +1,4 @@
+node: talos-worker-01
 # No ingress or writers until the staged library and identity gates are complete.
 enabled: false
 migration: false

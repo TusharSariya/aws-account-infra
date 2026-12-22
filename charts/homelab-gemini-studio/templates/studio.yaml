@@ -1,4 +1,5 @@
 {{- if .Values.enabled }}
+{{- if not (has .Values.node (list "talos-worker-01" "talos-worker-02")) }}{{ fail "Invalid Gemini storage node" }}{{ end }}
 {{- if not (regexMatch "^ghcr[.]io/tusharsariya/gemini-studio@sha256:[a-f0-9]{64}$" (default "" .Values.images.web)) }}{{ fail "Pin private web digest" }}{{ end }}
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -40,7 +41,7 @@ spec:
   automountServiceAccountToken: false
   imagePullSecrets: [{name: gemini-ghcr}]
   nodeSelector:
-    kubernetes.io/hostname: talos-worker-01
+    kubernetes.io/hostname: {{ $.Values.node }}
     homelab.tfdraw.dev/storage: local-primary
   securityContext:
     runAsNonRoot: true
@@ -142,8 +143,8 @@ spec:
       imagePullSecrets: [{name: gemini-ghcr}]
       terminationGracePeriodSeconds: 360
       nodeSelector:
-        kubernetes.io/hostname: talos-worker-01
-        homelab.tfdraw.dev/worker-role: primary
+        kubernetes.io/hostname: {{ $.Values.node }}
+        homelab.tfdraw.dev/worker-role: {{ ternary "secondary" "primary" (eq $.Values.node "talos-worker-02") }}
         homelab.tfdraw.dev/storage: local-primary
       securityContext:
         runAsNonRoot: true
