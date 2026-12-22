@@ -43,10 +43,12 @@ The existing private application URLs terminate on laptop gateways. A cold reque
 gets HTTP 503 with `Retry-After: 10`; browser GET requests may refresh automatically.
 Uploads and API writes are never replayed. Retry them after startup. Existing
 authentication passes through unchanged. Health probes do not wake an application.
-Kueue chooses primary capacity first and secondary capacity for eligible overflow;
-secondary CI also waits for primary Nexus. After the
-[monitoring migration](monitoring-placement.md), only Loki and Alloy sleep
-with primary. The other three monitoring forwards and Argo CD use localhost
+Kueue prefers worker 02 (`secondary`). Worker 01 (`primary`) can serve
+disposable overflow and depends on Nexus on 02. Leave 01 eligible during
+the known single-member degradation in #419. Investigate new failures and
+keep its original data fenced. See [operator guidance](../../AGENTS.md).
+After the [monitoring migration](monitoring-placement.md), Loki and Alloy
+sleep with worker 02. The other three monitoring forwards and Argo CD use localhost
 without a wake hold. Use the Loki forward for logs during a sleep cycle.
 An active sync blocks retirement. Drift and dashboard reads do not request wake.
 

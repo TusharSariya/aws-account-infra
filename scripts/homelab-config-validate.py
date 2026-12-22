@@ -31,7 +31,7 @@ IDENTITY = {
     PRIMARY: (102, "10.0.0.222", "02:42:00:00:01:02", 2),
     SECONDARY: (103, "10.0.0.225", "02:42:00:00:01:03", 2),
 }
-CAPACITY = {CP: (3, 5.5, [100, 4, 18]), PRIMARY: (38, 112, [320, 1200]), SECONDARY: (38, 96, [320, 1200])}
+CAPACITY = {CP: (3, 5.5, [100, 4, 18]), PRIMARY: (38, 112, [320, 1200]), SECONDARY: (38, 96, [1200, 1200])}
 
 
 def require(condition, description):
@@ -181,8 +181,8 @@ def main():
         else:
             raise ValueError("Validation self-test failed to reject disk drift")
         for field, value in [
-            ("memory_gib", 112), ("disks_gib", [320]), ("disks_gib", [320, 200]),
-            ("disks_gib", [1200, 320]), ("disks_gib", [320, 1200, 1200]),
+            ("memory_gib", 112), ("disks_gib", [1200]), ("disks_gib", [320, 1200]),
+            ("disks_gib", [1200, 320]), ("disks_gib", [1200, 1200, 1200]),
         ]:
             changed_vms = copy.deepcopy(secondary_vms)
             changed_vms[SECONDARY][field] = value
