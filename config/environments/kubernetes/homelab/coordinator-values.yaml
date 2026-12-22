@@ -17,8 +17,8 @@ coordinator:
   secretName: retained-host-coordinator-secrets
   immUsername: capacity
   immAddresses:
-    primary: 10.0.0.202
-    secondary: 10.0.0.4
+    primary: 10.0.0.7
+    secondary: 10.0.0.19
   modes:
     primary: automatic
     secondary: automatic
