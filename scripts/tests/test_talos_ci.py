@@ -141,6 +141,12 @@ class StorageGuardTests(unittest.TestCase):
             ci.guard_storage_disks(self.disks, self.volumes)
 
     def test_checked_in_config_and_unsafe_selector(self):
+        target = (ci.ROOT / 'config/environments/proxmox/homelab/talos/patches/talos-worker-02.yaml').read_text()
+        ci.guard_storage_config({'talos-worker-02': target})
+        for unsafe in (target.replace(ci.SELECTOR, '!system_disk'),
+                       target.replace("projectQuotaSupport: true", "projectQuotaSupport: false")):
+            with self.assertRaises(ValueError):
+                ci.guard_storage_config({'talos-worker-02': unsafe})
         config = (ci.ROOT / 'config/environments/proxmox/homelab/talos/patches/talos-worker-01.yaml').read_text()
         laptop = (ci.ROOT / 'config/environments/proxmox/homelab/talos/patches/talos-cp-01.yaml').read_text()
         ci.guard_storage_config({'talos-worker-01': config, 'talos-cp-01': laptop})

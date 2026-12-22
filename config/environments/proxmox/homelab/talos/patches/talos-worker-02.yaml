@@ -32,3 +32,17 @@ addresses:
   - address: 10.0.0.225/24
 routes:
   - gateway: 10.0.0.1
+---
+# Restore the verified worker data image before applying this document (#471).
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: local-path-provisioner
+volumeType: partition
+provisioning:
+  diskSelector:
+    match: "!system_disk && disk.dev_path == '/dev/sdb' && disk.size == 1200u * GiB && '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1' in disk.symlinks"
+  minSize: 1199GiB
+  grow: false
+filesystem:
+  type: xfs
+  projectQuotaSupport: true

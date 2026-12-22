@@ -98,20 +98,23 @@ def check(primary_vms, secondary_vms, inventory, documents):
         if name == PRIMARY:
             require(machine.get("kernel", {}).get("modules") == [{"name": "binfmt_misc"}], name + ": ARM kernel module drift")
             require(machine.get("sysctls", {}).get("user.max_user_namespaces") == "11255", name + ": gVisor prerequisite drift")
-            volumes = [item for item in extra if item.get("kind") == "UserVolumeConfig"]
-            require(len(volumes) == 1 and volumes[0]["name"] == "local-path-provisioner" and
-                    "disk.dev_path == '/dev/sdb'" in volumes[0]["provisioning"]["diskSelector"]["match"] and
-                    "!system_disk" in volumes[0]["provisioning"]["diskSelector"]["match"],
-                    "primary local storage must be preserved on the data disk")
             require(labels.get("homelab.tfdraw.dev/worker-role") == "primary" and labels.get("homelab.tfdraw.dev/storage") == "local-primary", "primary stable labels drift")
         if name == SECONDARY:
             require(labels.get("homelab.tfdraw.dev/worker-role") == "secondary" and "homelab.tfdraw.dev/storage" not in labels, "secondary stable labels drift")
             require(machine.get("sysctls", {}).get("user.max_user_namespaces") == "11255",
                     "secondary gVisor user-namespace prerequisite missing")
             require(not machine.get("registries", {}).get("mirrors"), "secondary registry mirrors are deferred")
-            require(not machine.get("disks"), "secondary extra disk provisioning is deferred")
-            require(not any(item.get("kind") in {"UserVolumeConfig", "RawVolumeConfig"} for item in extra),
-                    "secondary local data volumes are deferred")
+        if name in {PRIMARY, SECONDARY}:
+            require(not machine.get("disks"), name + ": legacy disk configuration forbidden")
+            volumes = [item for item in extra if item.get("kind") in {"UserVolumeConfig", "RawVolumeConfig"}]
+            selector = ("!system_disk && disk.dev_path == '/dev/sdb' && disk.size == 1200u * GiB && "
+                        "'/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1' in disk.symlinks")
+            require(volumes == [{
+                "apiVersion": "v1alpha1", "kind": "UserVolumeConfig",
+                "name": "local-path-provisioner", "volumeType": "partition",
+                "provisioning": {"diskSelector": {"match": selector}, "minSize": "1199GiB", "grow": False},
+                "filesystem": {"type": "xfs", "projectQuotaSupport": True},
+            }], name + ": unexpected worker data disk, filesystem or quota policy")
         if not is_cp:
             require(labels.get("homelab.tfdraw.dev/stateless-compute") == "true", name + ": stateless label missing")
         kinds = {item.get("kind"): item for item in extra}
@@ -188,13 +191,19 @@ def main():
                 pass
             else:
                 raise ValueError("Validation self-test failed to reject " + field + " drift")
-        for mutation in ("mirror", "volume", "storage-label", "gvisor-sysctl"):
+        for mutation in ("mirror", "volume", "selector", "quota", "storage-label", "gvisor-sysctl"):
             changed = copy.deepcopy(documents)
             machine = changed[SECONDARY][0]["machine"]
             if mutation == "mirror":
                 machine["registries"] = {"mirrors": {"docker.io": {"endpoints": ["https://cache-registry.homelab.tfdraw.dev"]}}}
             elif mutation == "volume":
                 changed[SECONDARY].append({"kind": "UserVolumeConfig", "name": "cache"})
+            elif mutation in ("selector", "quota"):
+                volume = next(doc for doc in changed[SECONDARY] if doc.get("kind") == "UserVolumeConfig")
+                if mutation == "selector":
+                    volume["provisioning"]["diskSelector"]["match"] = "!system_disk"
+                else:
+                    volume["filesystem"]["projectQuotaSupport"] = False
             elif mutation == "storage-label":
                 machine["nodeLabels"]["homelab.tfdraw.dev/storage"] = "local-secondary"
             else:
