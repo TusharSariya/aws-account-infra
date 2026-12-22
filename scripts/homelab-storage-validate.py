@@ -39,12 +39,14 @@ def create(value):
 
 
 def main():
+    from main_cluster_guard import service_node
+    worker, talos_ip = service_node()
     for suffix, policy in [('retain', 'Retain'), ('delete', 'Delete')]:
         sc = get('storageclass', 'worker-local-' + suffix)
         assert sc['provisioner'] == 'rancher.io/local-path'
         assert sc['reclaimPolicy'] == policy and sc['volumeBindingMode'] == 'WaitForFirstConsumer'
         assert sc['allowedTopologies'] == [{'matchLabelExpressions': [
-            {'key': 'kubernetes.io/hostname', 'values': ['talos-worker-01']}]}]
+            {'key': 'kubernetes.io/hostname', 'values': [worker]}]}]
     for name, size in [('homelab-models', '800Gi'), ('homelab-services', '100Gi'), ('homelab-data', '100Gi')]:
         assert get('resourcequota', 'storage-budget', name)['spec']['hard'] == {
             'requests.storage': size, 'persistentvolumeclaims': '10'}
@@ -62,7 +64,7 @@ def main():
     def pod(name):
         return {'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': name, 'namespace': ns}, 'spec': {
             'automountServiceAccountToken': False,
-            'nodeSelector': {'kubernetes.io/hostname': 'talos-worker-01'},
+            'nodeSelector': {'kubernetes.io/hostname': worker},
             'securityContext': {'runAsNonRoot': True, 'runAsUser': 1000, 'runAsGroup': 1000,
                                 'seccompProfile': {'type': 'RuntimeDefault'}},
             'containers': [{'name': 'test', 'image': IMAGE, 'command': ['sleep', '600'],
@@ -94,7 +96,7 @@ def main():
             assert path.startswith('/var/mnt/local-path-provisioner/pvc-' + claim['metadata']['uid'] + '_')
             affinity = pv['spec']['nodeAffinity']['required']['nodeSelectorTerms']
             assert affinity == [{'matchExpressions': [
-                {'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': ['talos-worker-01']}]}]
+                {'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': [worker]}]}]
             proof = uuid.uuid4().hex
             run([K, 'exec', '-n', ns, suffix, '--', 'sh', '-c', 'printf %s "$1" > /data/proof; sync', 'sh', proof])
             run([K, 'delete', 'pod', suffix, '-n', ns, '--wait=true'])
@@ -110,7 +112,7 @@ def main():
                     time.sleep(2)
                 else:
                     raise RuntimeError('Retain PV did not enter Released phase')
-                assert run([TC, '-n', '10.0.0.222', 'read', path + '/proof']).stdout == proof
+                assert run([TC, '-n', talos_ip, 'read', path + '/proof']).stdout == proof
             else:
                 run([K, 'wait', '--for=delete', 'pv/' + pv['metadata']['name'], '--timeout=120s'])
             print('PASS: ' + suffix + ' PVC worker placement, pod-recreation persistence and reclaim behavior')

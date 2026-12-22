@@ -67,11 +67,13 @@ runs:
         flags=()
         # Acceptance needs admission to run its probe workloads. Mutating
         # maintenance additionally freezes all host power entry points.
+        hosts=primary
         case "$OPERATION" in
-          network|pvc|capacity|capacity-credentials|lifecycle) ;;
+          pvc|capacity|capacity-credentials) hosts=services ;;
+          network|lifecycle) ;;
           *) flags+=(--freeze) ;;
         esac
-        PATH="$PRIVATE:$PATH" python3 scripts/homelab-power-hold.py acquire --kubeconfig "$PRIVATE/kubeconfig" --receipt "$PRIVATE/power-hold.json" --hosts primary --wait "${flags[@]}"
+        PATH="$PRIVATE:$PATH" python3 scripts/homelab-power-hold.py acquire --kubeconfig "$PRIVATE/kubeconfig" --receipt "$PRIVATE/power-hold.json" --hosts "$hosts" --wait "${flags[@]}"
     - name: Execute selected acceptance or maintenance operation
       shell: bash
       env:
