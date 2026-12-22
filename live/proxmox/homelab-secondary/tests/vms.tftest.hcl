@@ -16,13 +16,13 @@ run "secondary_worker_plan" {
   }
 
   assert {
-    condition     = output.capacity.vcpus == 38 && output.capacity.memory_gib == 112 && output.capacity.primary_disks_gib == 320 && output.capacity.efi_disk_count == 1
+    condition     = output.capacity.vcpus == 38 && output.capacity.memory_gib == 96 && output.capacity.primary_disks_gib == 320 && output.capacity.efi_disk_count == 1
     error_message = "Secondary worker must retain its 16-GiB host reserve."
   }
   assert {
     condition = (
       proxmox_virtual_environment_vm.guest["talos-worker-02"].vm_id == 103 &&
-      proxmox_virtual_environment_vm.guest["talos-worker-02"].memory[0].dedicated == 112 * 1024 &&
+      proxmox_virtual_environment_vm.guest["talos-worker-02"].memory[0].dedicated == 96 * 1024 &&
       proxmox_virtual_environment_vm.guest["talos-worker-02"].on_boot &&
       length(proxmox_virtual_environment_vm.guest["talos-worker-02"].disk) == 1 &&
       proxmox_virtual_environment_vm.guest["talos-worker-02"].disk[0].size == 320 &&
