@@ -339,7 +339,7 @@ def test_first_adoption_checks_hold_placement_backup_and_token_before_retention(
     import json
 
     (tmp_path / "power-hold.json").write_text(
-        json.dumps({"name": "ci-hold", "uid": "lease-1", "hosts": "primary"})
+        json.dumps({"name": "ci-hold", "uid": "lease-1", "hosts": "secondary"})
     )
     for key, value in {
         "GITHUB_ACTIONS": "true",
@@ -352,7 +352,7 @@ def test_first_adoption_checks_hold_placement_backup_and_token_before_retention(
         "metadata": {
             "uid": "lease-1",
             "labels": {"homelab.tfdraw.dev/power-hold": "true"},
-            "annotations": {"homelab.tfdraw.dev/hosts": "primary"},
+            "annotations": {"homelab.tfdraw.dev/hosts": "secondary"},
         },
         "spec": {"holderIdentity": "github-12"},
     }
