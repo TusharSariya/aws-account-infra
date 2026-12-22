@@ -64,3 +64,23 @@ CNPG/PostgreSQL, Nexus and Nexus PostgreSQL PVC workloads.
 Record active capacity only after Ready, unique identity/IP, expected resources
 and extensions, Talos health, Cilium pod/Service connectivity, stateless
 placement, API VIP continuity and protected-PVC checks pass.
+
+## Restore the data volume (#471)
+
+The worker 02 Talos patch now includes the same partition and XFS project
+quota contract as the source. CI verifies the patch. The existing Talos root
+still manages only the control plane and worker 01. Applying this document to
+an empty disk could provision a new filesystem. Keep it out of the running
+guest until the offline image has been restored and checked.
+
+1. Verify the VM identity, old and new disks, source mapping and private
+   recovery copy. Freeze all writers, complete the delta copy and verify it.
+   Confirm the target has exactly the expected partition and XFS UUID.
+2. After boot, compare the running machine configuration against a patch
+   containing only the UserVolumeConfig. Confirm the disk symlink, size,
+   non-system status and existing partition label before applying to VM 103.
+   Never re-bootstrap or install Talos during this operation.
+3. Verify the restored partition UUID, XFS UUID, mounted directory, project
+   quotas and all retained paths before enabling placement. Stop on any drift.
+   The fallback before the first target write is the fenced original volume.
+   After a write, reconcile the new data before any failback.
