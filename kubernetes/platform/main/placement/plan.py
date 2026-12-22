@@ -10,7 +10,10 @@ import os
 import subprocess
 from pathlib import Path
 
-SERVICE = {"homelab.tfdraw.dev/worker-role": "secondary", "kubernetes.io/hostname": "talos-worker-02"}
+SERVICE = {
+    "homelab.tfdraw.dev/worker-role": "secondary",
+    "kubernetes.io/hostname": "talos-worker-02",
+}
 STORAGE = {"homelab.tfdraw.dev/storage": "local-primary"}
 ESSENTIAL = {"coredns", "cilium-operator"}
 ALWAYS_ON = {
