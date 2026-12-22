@@ -1,6 +1,7 @@
 """Read-only Open WebUI capture. The caller supplies an encrypted sink over SSH."""
 
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -15,9 +16,16 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def connect(path):
+def connect(path, *, frozen=False):
     require(not path.is_symlink() and path.is_file(), "Unexpected database path")
-    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    # A cleanly closed WAL database on a read-only claim may have no SHM
+    # file. Never ignore a real WAL or a pending rollback journal.
+    clean = all(
+        not extra.exists() or extra.stat().st_size == 0
+        for extra in (Path(str(path) + "-wal"), Path(str(path) + "-journal"))
+    )
+    flags = "?mode=ro&immutable=1" if frozen and clean else "?mode=ro"
+    db = sqlite3.connect(path.as_uri() + flags, uri=True)
     db.execute("pragma query_only=on")
     return db
 
@@ -121,15 +129,17 @@ def _verify(payload, stack):
     return counts
 
 
-def capture(root, signing_key):
+def capture(root, signing_key, *, frozen=False):
     with ExitStack() as stack:
-        return _capture(root, signing_key, stack)
+        return _capture(root, signing_key, stack, frozen)
 
 
-def _capture(root, signing_key, stack):
-    db = stack.enter_context(closing(connect(root / "webui.db")))
+def _capture(root, signing_key, stack, frozen):
+    db = stack.enter_context(closing(connect(root / "webui.db", frozen=frozen)))
     require(not (root / "vector_db").is_symlink(), "Vector store symlink")
-    vectors = stack.enter_context(closing(connect(root / "vector_db/chroma.sqlite3")))
+    vectors = stack.enter_context(
+        closing(connect(root / "vector_db/chroma.sqlite3", frozen=frozen))
+    )
     version = db.execute("pragma data_version").fetchone()
     vector_version = vectors.execute("pragma data_version").fetchone()
     data = snapshot(db)
@@ -195,7 +205,40 @@ if __name__ == "__main__":
         not sys.stdout.isatty() and sys.argv[1:] == ["--encrypted-backup"],
         "Use backup.py",
     )
-    json.dump(
-        capture(Path(os.environ["DATA_DIR"]), os.environ["WEBUI_SECRET_KEY"]),
-        sys.stdout,
+    payload = capture(Path(os.environ["DATA_DIR"]), os.environ["WEBUI_SECRET_KEY"])
+    sys.stdout.buffer.write(
+        gzip.compress(json.dumps(payload).encode(), compresslevel=1)
     )
+
+
+def fingerprint(payload):
+    """Bind the operator's encrypted backup to the frozen, mounted source."""
+    verify(payload)
+    # SQLite may checkpoint its WAL on shutdown. Compare the logical contents
+    # including schema, not file layout, journal mode or change counters.
+    result = hashlib.sha256()
+    for name, blob in sorted(payload["blobs"].items()):
+        result.update(json.dumps(name).encode())
+        if name in ("webui.db", "chroma.sqlite3"):
+            with closing(load(base64.b64decode(blob["data"]))) as db:
+                # Serialize independently of Python's version-specific iterdump formatting.
+                for table, sql in db.execute(
+                    "select name,sql from sqlite_master where type='table' order by name"
+                ):
+                    result.update(json.dumps([table, sql]).encode())
+                    quoted = table.replace('"', '""')
+                    rows = db.execute(f'select * from "{quoted}"')
+                    hashes = [
+                        hashlib.sha256(
+                            json.dumps(
+                                row, default=lambda v: {"binary": v.hex()}
+                            ).encode()
+                        ).digest()
+                        for row in rows
+                    ]
+                    for digest in sorted(hashes):
+                        result.update(digest)
+        else:
+            result.update(blob["sha256"].encode())
+    result.update(json.dumps(payload["signing_key"]).encode())
+    return result.hexdigest()

@@ -297,7 +297,7 @@ class Session:
         if operation == 'apply':
             # CoreDNS is Talos-managed rather than a Helm release. Reassert the
             # same placement policy after Talos reconciliation, keeping a private audit.
-            self.run(['python3', str(ROOT / 'kubernetes/platform/main/placement/plan.py'),
+            self.run(['python3', str(ROOT / 'kubernetes/platform/main/placement/reconcile.py'),
                       '--kubeconfig', str(self.private / 'kubeconfig'),
                       '--output', str(self.private / 'main-placement'), '--apply'])
         print('PASS: OpenTofu ' + operation + ' (private diagnostics suppressed)')

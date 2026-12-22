@@ -15,6 +15,8 @@ from pathlib import Path
 
 import yaml
 
+import chat_cutover as cutover
+
 ROOT = Path(__file__).resolve().parents[1]
 ARGO = ROOT / "kubernetes/platform/main/argocd"
 TF = ROOT / "live/kubernetes/homelab"
@@ -166,6 +168,7 @@ def render(unit):
         if n.startswith("gemini") == (unit == "gemini")
     }
     require(set(docs) == allowed, "Unexpected or missing chart resources")
+    portable = unit == "llm-chat" and cutover.portable(docs)
     for (kind, name), obj in docs.items():
         options = (
             obj["metadata"]
@@ -179,7 +182,9 @@ def render(unit):
         if kind == "Deployment":
             pod = obj["spec"]["template"]["spec"]
             require(
-                pod["nodeSelector"]["homelab.tfdraw.dev/worker-role"] == "primary",
+                portable
+                or pod["nodeSelector"].get("homelab.tfdraw.dev/worker-role")
+                == "primary",
                 "Worker placement changed",
             )
             for c in pod["containers"] + pod.get("initContainers", []):
@@ -195,6 +200,20 @@ def snapshot(unit, adopting, after=False):
     app = application(unit, "0" * 40)
     release = app["metadata"]["name"]
     docs = render(unit)
+    portable = unit == "llm-chat" and cutover.portable(docs)
+    if portable:
+        require(not adopting, "Adopt primary before portable release")
+        live_selectors = [
+            kube("get", "deployment", n)["spec"]["template"]["spec"]["nodeSelector"]
+            for n in ("litellm", "open-webui")
+        ]
+        first = not after and all(
+            s == {"homelab.tfdraw.dev/worker-role": "primary"} for s in live_selectors
+        )
+        require(
+            first or all(s == cutover.SELECTOR for s in live_selectors),
+            "Ambiguous Chat placement",
+        )
     retained = run("helm", "get", "manifest", release, "-n", NS)
     old = documents(retained)
     require(old.keys() == docs.keys(), "Retained Helm inventory differs")
@@ -260,13 +279,31 @@ def snapshot(unit, adopting, after=False):
             ]
         if kind == "Deployment":
             pods = kube("get", "pods", "-l", "app=" + name)["items"]
+            if unit == "llm-chat" and not portable:
+                require(
+                    cutover.OWNER
+                    not in live["spec"]["template"]["spec"]["nodeSelector"],
+                    "Reconcile remote writes before any return to the retained claim",
+                )
+            if portable and first:
+                require(
+                    live["spec"]["replicas"] == 0 and not pods,
+                    "Drain Chat before transfer",
+                )
+                evidence["cutover"] = True
+                continue
+            worker = cutover.owner(kube) if portable else cutover.SOURCE
+            require(
+                worker and (not portable or live["spec"]["replicas"] == 1),
+                "Missing Chat owner",
+            )
             require(
                 live["status"].get("readyReplicas", 0)
                 == live["spec"]["replicas"]
                 == len(pods)
                 > 0
                 and all(
-                    p["spec"]["nodeName"] == "talos-worker-01"
+                    p["spec"]["nodeName"] == worker
                     and not p["metadata"].get("deletionTimestamp")
                     for p in pods
                 ),
@@ -575,6 +612,11 @@ def prepare(private, summary, credentials):
                 continue
         kube("apply", "--dry-run=server", "-f", "-", ns="argocd", obj=desired)
         before = snapshot(unit, adopting)
+        if before.get("cutover"):
+            require(
+                not pending and all(item["actions"] == ["no-op"] for item in summary),
+                "The Chat migration requires an empty infrastructure plan",
+            )
         if adopting:
             check_backup(
                 json.loads(credentials["ARGOCD_BACKUP_RECEIPT"]),
@@ -602,6 +644,12 @@ def finish(pending, token):
     for unit, desired, adopting, before in pending:
         sha = desired["spec"]["source"]["targetRevision"]
         name = desired["metadata"]["name"]
+        if before.get("cutover"):
+            require(
+                unit == "llm-chat" and not adopting and len(pending) == 1,
+                "Isolate the Chat transfer",
+            )
+            cutover.migrate(kube, run, render(unit))
         kube("apply", "-f", "-", ns="argocd", obj=desired)
         live = api(token, name)
         require(
@@ -636,6 +684,8 @@ def finish(pending, token):
             time.sleep(5)
         else:
             raise ValueError("Timed out waiting for the pinned revision")
+        if before.get("cutover"):
+            cutover.activate(kube, run)
         after = snapshot(unit, adopting, after=True)
         require(
             after["storage"] == before["storage"] and (not adopting or before == after),

@@ -1,8 +1,9 @@
 # Chat portability gate
 
-The default chart renders the existing primary-worker release. Setting
-`portable=true` is for offline validation until the protected cutover is
-reviewed. The ordinary adoption guard still refuses to change placement.
+The chart default retains the primary-worker layout. The homelab values
+select portable mode. The first release from the primary layout requires
+the protected transfer in [the operator runbook](../../apps/platform/llm-chat/README.md).
+Subsequent releases verify the single registered owner and original binding.
 
 Both Deployments require the single coordinator owner label. The original
 PVC stays declared and protected without a pod mount. Keep its binding
