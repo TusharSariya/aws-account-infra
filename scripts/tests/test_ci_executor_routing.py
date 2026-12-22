@@ -62,6 +62,8 @@ HOSTED_ONLY = {
 }
 # Operator jobs whose runs-on also carries a CI_EXECUTOR branch for other units.
 MIXED_OPERATOR = {
+    # PRs follow CI_EXECUTOR. Dispatched bootstrap always uses CI_OPERATOR.
+    ('homelab-ci-admission', 'contracts'),
     # Proxmox/Talos units use the operator expression; other units follow CI_EXECUTOR.
     ('tofu-apply', 'apply'),
 }
@@ -74,9 +76,6 @@ HARD_WIRED_ARC = {
     # Pinned to a specific ARC scale set rather than the executor switch.
     ('homelab-arc-acceptance', '*'),
     ('postgres-backup-image', 'build'),
-    # PRs use homelab-talos-checks; dispatched bootstrap uses the off-cluster
-    # operator runners (CI_OPERATOR) and falls back to hosted.
-    ('homelab-ci-admission', 'contracts'),
 }
 ALLOWLIST = CIRCULAR | OFF_CLUSTER | HARD_WIRED_ARC
 
