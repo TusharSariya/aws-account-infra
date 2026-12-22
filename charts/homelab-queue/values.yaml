@@ -1,3 +1,5 @@
+# Preserve the hostname of each flavor when changing admission order.
+preferWorker02: false
 dynamic: true
 worker: talos-worker-01
 # Allocatable already excludes Kubernetes reservations and eviction thresholds.

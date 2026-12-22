@@ -59,27 +59,24 @@ spec:
   resourceGroups:
     - coveredResources: [cpu, memory, ephemeral-storage, pods]
       flavors:
-        - name: homelab-worker
-          resources:
-            - name: cpu
-              nominalQuota: {{ if .Values.dynamic }}{{ get $quotas "homelab-worker/cpu" | default "0" | quote }}{{ else }}{{ .Values.cpu | quote }}{{ end }}
-            - name: memory
-              nominalQuota: {{ if .Values.dynamic }}{{ get $quotas "homelab-worker/memory" | default "0" | quote }}{{ else }}{{ .Values.memory }}{{ end }}
-            - name: ephemeral-storage
-              nominalQuota: {{ if .Values.dynamic }}{{ get $quotas "homelab-worker/ephemeral-storage" | default "0" | quote }}{{ else }}{{ .Values.scratch }}{{ end }}
-            - name: pods
-              nominalQuota: {{ if .Values.dynamic }}{{ get $quotas "homelab-worker/pods" | default "0" | quote }}{{ else }}"100"{{ end }}
+{{- $order := list "homelab-worker" }}
 {{- if .Values.power.enabled }}
-        - name: homelab-secondary
+{{- $order = append $order "homelab-secondary" }}
+{{- if .Values.preferWorker02 }}{{ $order = reverse $order }}{{ end }}
+{{- else if .Values.preferWorker02 }}
+{{- fail "Worker 02 requires both retained flavors" }}
+{{- end }}
+{{- range $flavor := $order }}
+        - name: {{ $flavor }}
           resources:
             - name: cpu
-              nominalQuota: {{ if .Values.dynamic }}{{ get $quotas "homelab-secondary/cpu" | default "0" | quote }}{{ else }}{{ .Values.cpu | quote }}{{ end }}
+              nominalQuota: {{ if $.Values.dynamic }}{{ get $quotas (printf "%s/cpu" $flavor) | default "0" | quote }}{{ else }}{{ $.Values.cpu | quote }}{{ end }}
             - name: memory
-              nominalQuota: {{ if .Values.dynamic }}{{ get $quotas "homelab-secondary/memory" | default "0" | quote }}{{ else }}{{ .Values.memory }}{{ end }}
+              nominalQuota: {{ if $.Values.dynamic }}{{ get $quotas (printf "%s/memory" $flavor) | default "0" | quote }}{{ else }}{{ $.Values.memory }}{{ end }}
             - name: ephemeral-storage
-              nominalQuota: {{ if .Values.dynamic }}{{ get $quotas "homelab-secondary/ephemeral-storage" | default "0" | quote }}{{ else }}{{ .Values.scratch }}{{ end }}
+              nominalQuota: {{ if $.Values.dynamic }}{{ get $quotas (printf "%s/ephemeral-storage" $flavor) | default "0" | quote }}{{ else }}{{ $.Values.scratch }}{{ end }}
             - name: pods
-              nominalQuota: {{ if .Values.dynamic }}{{ get $quotas "homelab-secondary/pods" | default "0" | quote }}{{ else }}"100"{{ end }}
+              nominalQuota: {{ if $.Values.dynamic }}{{ get $quotas (printf "%s/pods" $flavor) | default "0" | quote }}{{ else }}"100"{{ end }}
 {{- end }}
 ---
 apiVersion: kueue.x-k8s.io/v1beta2
