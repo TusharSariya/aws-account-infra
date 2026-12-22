@@ -16,7 +16,7 @@ run "secondary_worker_plan" {
   }
 
   assert {
-    condition     = output.capacity.vcpus == 38 && output.capacity.memory_gib == 96 && output.capacity.primary_disks_gib == 320 && output.capacity.efi_disk_count == 1
+    condition     = output.capacity.vcpus == 38 && output.capacity.memory_gib == 96 && output.capacity.primary_disks_gib == 1520 && output.capacity.efi_disk_count == 1
     error_message = "Secondary worker must retain its 16-GiB host reserve."
   }
   assert {
@@ -24,7 +24,12 @@ run "secondary_worker_plan" {
       proxmox_virtual_environment_vm.guest["talos-worker-02"].vm_id == 103 &&
       proxmox_virtual_environment_vm.guest["talos-worker-02"].memory[0].dedicated == 96 * 1024 &&
       proxmox_virtual_environment_vm.guest["talos-worker-02"].on_boot &&
-      length(proxmox_virtual_environment_vm.guest["talos-worker-02"].disk) == 1 &&
+      length(proxmox_virtual_environment_vm.guest["talos-worker-02"].disk) == 2 &&
+      proxmox_virtual_environment_vm.guest["talos-worker-02"].disk[0].interface == "scsi0" &&
+      proxmox_virtual_environment_vm.guest["talos-worker-02"].disk[1].interface == "scsi1" &&
+      proxmox_virtual_environment_vm.guest["talos-worker-02"].disk[1].size == 1200 &&
+      proxmox_virtual_environment_vm.guest["talos-worker-02"].disk[1].datastore_id == "local-lvm" &&
+      proxmox_virtual_environment_vm.guest["talos-worker-02"].disk[1].file_format == "raw" &&
       proxmox_virtual_environment_vm.guest["talos-worker-02"].disk[0].size == 320 &&
       proxmox_virtual_environment_vm.guest["talos-worker-02"].network_device[0].mac_address == "02:42:00:00:01:03" &&
       proxmox_virtual_environment_vm.guest["talos-worker-02"].agent[0].enabled &&

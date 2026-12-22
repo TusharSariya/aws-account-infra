@@ -31,7 +31,7 @@ IDENTITY = {
     PRIMARY: (102, "10.0.0.222", "02:42:00:00:01:02", 2),
     SECONDARY: (103, "10.0.0.225", "02:42:00:00:01:03", 2),
 }
-CAPACITY = {CP: (3, 5.5, [100, 4, 18]), PRIMARY: (38, 112, [320, 1200]), SECONDARY: (38, 96, [320])}
+CAPACITY = {CP: (3, 5.5, [100, 4, 18]), PRIMARY: (38, 112, [320, 1200]), SECONDARY: (38, 96, [320, 1200])}
 
 
 def require(condition, description):
@@ -176,7 +176,10 @@ def main():
             pass
         else:
             raise ValueError("Validation self-test failed to reject disk drift")
-        for field, value in [("memory_gib", 112), ("disks_gib", [320, 200])]:
+        for field, value in [
+            ("memory_gib", 112), ("disks_gib", [320]), ("disks_gib", [320, 200]),
+            ("disks_gib", [1200, 320]), ("disks_gib", [320, 1200, 1200]),
+        ]:
             changed_vms = copy.deepcopy(secondary_vms)
             changed_vms[SECONDARY][field] = value
             try:
@@ -202,7 +205,7 @@ def main():
                 pass
             else:
                 raise ValueError("Validation self-test failed to reject secondary " + mutation)
-        print("PASS: secondary OS disk, memory, cache disk, mirror, data volume, storage-label and gVisor prerequisite drift rejected")
+        print("PASS: secondary OS disk, memory, disk layout, mirror, data volume, storage-label and gVisor prerequisite drift rejected")
     print("PASS: two-PVE, three-node capacities, identities, static networking, labels, and secret exclusions")
 
 
