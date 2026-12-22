@@ -24,7 +24,7 @@ NODES = (CP, PRIMARY, SECONDARY)
 SCHEMATIC = {
     CP: "ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515",
     PRIMARY: "3b7472aeaf4f801ab6c24b777111445a0dcbb77b2be8e36e8d712cc2f9dc3dc9",
-    SECONDARY: "8e8827b5b91420728f8415f3dc200fbf23b425ec07bf27cdc92a676367ee9edf",
+    SECONDARY: "3b7472aeaf4f801ab6c24b777111445a0dcbb77b2be8e36e8d712cc2f9dc3dc9",
 }
 IDENTITY = {
     CP: (100, "10.0.0.221", "02:42:00:00:01:00", 1),
@@ -95,8 +95,9 @@ def check(primary_vms, secondary_vms, inventory, documents):
         require(cluster["controlPlane"]["endpoint"] == inventory["endpoint"] and not cluster.get("allowSchedulingOnControlPlanes", False), name + ": control-plane drift")
         labels = machine["nodeLabels"]
         require(labels.get("workload.security/" + ("trusted" if is_cp else "shared")) == "true", name + ": security label missing")
-        if name == PRIMARY:
+        if name in {PRIMARY, SECONDARY}:
             require(machine.get("kernel", {}).get("modules") == [{"name": "binfmt_misc"}], name + ": ARM kernel module drift")
+        if name == PRIMARY:
             require(machine.get("sysctls", {}).get("user.max_user_namespaces") == "11255", name + ": gVisor prerequisite drift")
             require(labels.get("homelab.tfdraw.dev/worker-role") == "primary" and "homelab.tfdraw.dev/storage" not in labels, "primary stable labels drift")
         if name == SECONDARY:
@@ -191,7 +192,7 @@ def main():
                 pass
             else:
                 raise ValueError("Validation self-test failed to reject " + field + " drift")
-        for mutation in ("mirror", "volume", "selector", "quota", "storage-label", "gvisor-sysctl"):
+        for mutation in ("mirror", "volume", "selector", "quota", "storage-label", "kernel-module", "gvisor-sysctl"):
             changed = copy.deepcopy(documents)
             machine = changed[SECONDARY][0]["machine"]
             if mutation == "mirror":
@@ -204,6 +205,8 @@ def main():
                     volume["provisioning"]["diskSelector"]["match"] = "!system_disk"
                 else:
                     volume["filesystem"]["projectQuotaSupport"] = False
+            elif mutation == "kernel-module":
+                machine["kernel"]["modules"] = []
             elif mutation == "storage-label":
                 machine["nodeLabels"]["homelab.tfdraw.dev/storage"] = "local-secondary"
             else:
@@ -214,7 +217,7 @@ def main():
                 pass
             else:
                 raise ValueError("Validation self-test failed to reject secondary " + mutation)
-        print("PASS: secondary OS disk, memory, disk layout, mirror, data volume, storage-label and gVisor prerequisite drift rejected")
+        print("PASS: secondary OS disk, memory, disk layout, mirror, data volume, storage-label, binfmt and gVisor prerequisite drift rejected")
     print("PASS: two-PVE, three-node capacities, identities, static networking, labels, and secret exclusions")
 
 
