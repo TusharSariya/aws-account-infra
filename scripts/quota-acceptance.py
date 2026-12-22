@@ -11,6 +11,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'apps/platform/storage'))
+from main_cluster_guard import service_node
 from collector import healthy_sample
 from quota_proof import require_proof, template_revision
 from workload_state import is_terminated
@@ -48,7 +49,7 @@ def main(phase):
         if (not healthy_sample(mode, config['config'], sample, time.time())
                 or any(value['used_percent'] >= 80 for value in sample.values())):
             raise ValueError('Fresh healthy capacity below warning required')
-    node = get('node', 'talos-worker-01', namespace=None)
+    node = get('node', service_node()[0], namespace=None)
     for name in ('ollama', 'odysseus', 'chromadb', 'searxng', 'ai-runtime'):
         deployment = get('deployment', name, namespace='homelab-models', optional=name == 'ai-runtime')
         if deployment and deployment['spec'].get('replicas', 1) != 0:
@@ -75,7 +76,7 @@ def main(phase):
             raise ValueError('Expected prepared fixtures and an observed worker reboot')
 
     def verify_boot():
-        observed = get('node', 'talos-worker-01', namespace=None)
+        observed = get('node', service_node()[0], namespace=None)
         if (observed['metadata']['uid'] != node['metadata']['uid']
                 or observed['status']['nodeInfo']['bootID'] != node['status']['nodeInfo']['bootID']
                 or not any(c.get('type') == 'Ready' and c.get('status') == 'True'
