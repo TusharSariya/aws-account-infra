@@ -32,7 +32,7 @@ module in worker 02 DIMM 9. Both components had previously shown faults.
   thresholds before CPU bus faults and power cycles. See
   [incident #416](https://github.com/TusharSariya/aws-account-infra/issues/416)
   and [guest resize #418](https://github.com/TusharSariya/aws-account-infra/pull/418).
-  Removal on 2026-12-21 left 112 GiB installed. After reinstallation, SMBIOS
+  Removal on 2026-12-21 left 112 GiB installed. After [reinstallation](https://github.com/TusharSariya/aws-account-infra/issues/416#issuecomment-7962355083), SMBIOS
   showed DIMM 9 at 16 GiB and eight populated slots totaling 128 GiB. All
   four EDAC controllers initially reported zero corrected and uncorrected
   errors. VM 103 remains at 96 GiB to preserve host headroom. Keep guest
