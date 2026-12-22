@@ -1,4 +1,4 @@
-"""UID/CAS guarded quiescing of registered primary applications only."""
+"""UID/CAS guarded quiescing of registered service applications only."""
 
 import uuid
 from contextlib import nullcontext
@@ -7,6 +7,7 @@ from . import placement
 from .chat import APPLICATIONS
 from .config import INVENTORY
 from .policy import AWAKE_ONLY, NODES, PLATFORM
+from .roles import SERVICE_HOST
 
 # Quiesce order. Every Deployment in policy.PLATFORM must appear here or its pods
 # survive the quiesce and the host never reaches "quiesced" (blocked at the deadline).
@@ -97,6 +98,16 @@ class Platform:
     def record_name(self, host):
         return host + "-platform.json"
 
+    def unfinished(self, host):
+        record = self.journal.read(self.record_name(host))
+        if record and record["phase"] != "complete":
+            # Older journals predate promotion and always belonged to worker 01.
+            if record.get("service_host", "primary") != SERVICE_HOST:
+                raise RuntimeError(
+                    "Unfinished operation belongs to previous service host"
+                )
+        return record
+
     def capture(self, host, objects):
         old = self.journal.read(self.record_name(host))
         if old and old["phase"] != "complete":
@@ -109,6 +120,7 @@ class Platform:
         record = {
             "id": str(uuid.uuid4()),
             "phase": "captured",
+            "service_host": SERVICE_HOST,
             "node": node,
             "storage": storage_for_host(storage_identity(objects), host),
             "volume": self.management.storage(host),
@@ -120,7 +132,7 @@ class Platform:
                 {"resource": "deployments", "object": d, "portable": True}
                 for d in portable.values()
             )
-        if host == "primary":
+        if host == SERVICE_HOST:
             for resource in ["deployments", "statefulsets"]:
                 for obj in objects[resource]:
                     m = obj["metadata"]
@@ -250,7 +262,7 @@ class Platform:
             )
 
     def quiesce(self, host, objects):
-        record = self.journal.read(self.record_name(host))
+        record = self.unfinished(host)
         if not record or record["phase"] == "complete":
             record = self.capture(host, objects)
         node = self.current("nodes", record["node"])
@@ -278,7 +290,7 @@ class Platform:
         entries = {e["object"]["metadata"]["name"]: e for e in record["objects"]}
         for name in ORDER:
             if (
-                host == "primary"
+                host == SERVICE_HOST
                 and name == "cnpg"
                 and not self.shutdown_stage(
                     host,
@@ -345,7 +357,7 @@ class Platform:
         )
 
     def restore(self, host, objects):
-        record = self.journal.read(self.record_name(host))
+        record = self.unfinished(host)
         if not record or record["phase"] == "complete":
             return
         observed_storage = storage_identity(objects)

@@ -2,6 +2,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
 import pytest
+
 from homelab_capacity.effective import commitments, effective
 from homelab_capacity.kueue import (
     admission_budget,
@@ -245,9 +246,12 @@ def test_unreserved_work_wakes_primary_then_secondary_when_primary_full():
         objects, {"primary": dict(quotas, cpu="0"), "secondary": quotas}
     ) == {"secondary"}
     template["spec"]["nodeSelector"] = {"kubernetes.io/hostname": "talos-worker-01"}
-    assert unreserved_demand(
-        objects, {"primary": dict(quotas, cpu="0"), "secondary": quotas}
-    ) == {"primary"}
+    assert (
+        unreserved_demand(
+            objects, {"primary": dict(quotas, cpu="0"), "secondary": quotas}
+        )
+        == set()
+    )
     w["spec"]["queueName"] = "desktop-gpu"
     assert unreserved_demand(objects, {}) == set()
 
@@ -260,3 +264,35 @@ def test_orphaned_terminating_compute_remains_committed_until_stopped():
     assert effective(node, objects, summary)["quotas"]["cpu"] == "0.000"
     running["status"] = {"phase": "Succeeded"}
     assert effective(node, objects, summary)["quotas"]["cpu"] == "38.000"
+
+
+def test_worker02_first_preserves_physical_flavors_and_blocks_unfit_jobs(monkeypatch):
+    from homelab_capacity import kueue
+
+    monkeypatch.setattr(kueue, "SERVICE_HOST", "secondary")
+    monkeypatch.setattr(kueue, "WAKE_ORDER", ("secondary", "primary"))
+    first, objects, _ = fixture()
+    second = deepcopy(first)
+    second["metadata"]["name"] = "talos-worker-02"
+    objects["nodes"].append(second)
+    w = workload("new")
+    w.pop("status")
+    template = pod("new")
+    template["spec"].pop("nodeName")
+    w["spec"]["podSets"] = [{"count": 1, "template": template}]
+    objects["workloads"] = [w]
+    budgets = {h: dict(first["status"]["allocatable"]) for h in kueue.WAKE_ORDER}
+    assert unreserved_demand(objects, {}) == {"secondary"}
+    assert unreserved_demand(objects, budgets) == {"secondary"}
+    budgets["secondary"]["cpu"] = "0"
+    assert unreserved_demand(objects, budgets) == {"primary"}
+    assert unreserved_demand(objects, budgets, unavailable={"primary"}) == set()
+    w["metadata"]["namespace"] = "arc-runners"
+    w["spec"]["queueName"] = "ci"
+    assert unreserved_demand(objects, budgets) == {"primary", "secondary"}
+    assert unreserved_demand(objects, budgets, unavailable={"secondary"}) == set()
+    budgets["secondary"]["cpu"] = "4"
+    assert unreserved_demand(objects, budgets) == {"secondary"}
+    w["spec"]["podSets"][0]["count"] = 100
+    assert unreserved_demand(objects, {}) == set()
+    assert unreserved_demand(objects, budgets) == set()

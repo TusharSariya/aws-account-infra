@@ -30,6 +30,7 @@ from .mains import mode as mains_mode
 from .management import Management
 from .platform import Platform
 from .policy import DAEMONSETS, classify, done, housekeeping_jobs, owner
+from .roles import SERVICE_HOST
 
 
 def condition(obj, name):
@@ -283,14 +284,19 @@ class Coordinator:
             h: self.journal.read(h + "-capacity.json", {}).get("quotas", {})
             for h in INVENTORY
         }
-        demand |= host in unreserved_demand(objects, potential)
+        unavailable = {
+            h
+            for h, state in self.states.items()
+            if state.paused or state.phase == "blocked" or state.shutdown_requested
+        }
+        demand |= host in unreserved_demand(objects, potential, unavailable=unavailable)
 
         chat_activity = None
         applications = {}
         registered = {
             g["name"] for g in self.config.get("gateways", []) if chat.enabled(g)
         }
-        if host == "primary":
+        if host == SERVICE_HOST:
             for name, workloads in chat.REGISTRY.items():
                 if name not in registered and any(
                     d["metadata"]["namespace"] == chat.NAMESPACE
@@ -389,7 +395,7 @@ class Coordinator:
                 and (mains_state != "on" or mains_record.get("phase") == "energizing")
             ),
             retirement_ready=not (
-                host == "primary" and (ai_pods or housekeeping_jobs(objects))
+                host == SERVICE_HOST and (ai_pods or housekeeping_jobs(objects))
             ),
         )
         if power == "on":
@@ -858,10 +864,15 @@ class Coordinator:
                 )
                 if not fresh:
                     ready.discard(host)
-                sleeping = observed.get(host, {}).get("power") == "off"
+                sleeping = (
+                    observed.get(host, {}).get("power") == "off"
+                    and not self.states[host].paused
+                    and self.states[host].phase != "blocked"
+                    and not self.states[host].shutdown_requested
+                )
                 budgets[host] = sample.get("quotas", {}) if fresh or sleeping else {}
             reconcile_quotas(self.kube, budgets)
-        # Nexus must be healthy before primary counts as a CI dependency.
+        # Nexus must be healthy before the service host counts as a CI dependency.
         nexus = next(
             (
                 o
@@ -872,9 +883,9 @@ class Coordinator:
             None,
         )
         if not nexus or nexus.get("status", {}).get("availableReplicas", 0) < 1:
-            ready.discard("primary")
-        elif "primary" in ready:
-            self.milestone("primary", "nexus_ready")
+            ready.discard(SERVICE_HOST)
+        elif SERVICE_HOST in ready:
+            self.milestone(SERVICE_HOST, "nexus_ready")
         for workload in objects["workloads"]:
             if any(
                 c["type"] == "Admitted" and c["status"] == "True"

@@ -11,17 +11,18 @@ from .config import INVENTORY, load
 from .interlock import Interlock
 from .journal import Journal
 from .mains import adapter_for
+from .roles import SERVICE_HOST
 
 
 def forward(args, config, journal):
     if (
-        args.host != "primary"
+        args.host != SERVICE_HOST
         or not args.service
         or not args.admin_kubeconfig
         or not 1024 <= args.local_port <= 65535
     ):
         raise ValueError(
-            "Forward requires primary, an administrative service, --admin-kubeconfig and a local port >=1024"
+            "Forward requires the service host, an administrative service, --admin-kubeconfig and a local port >=1024"
         )
     direct = {
         "argocd": ("argocd", "argocd-server", 443),
@@ -48,19 +49,19 @@ def forward(args, config, journal):
         return
     token = "forward-" + str(uuid.uuid4())
     with journal.locked("operator.lock"):
-        holds = journal.read("primary-holds.json", {})
+        holds = journal.read(SERVICE_HOST + "-holds.json", {})
         holds[token] = "administrative port forward: " + args.service
-        journal.write("primary-holds.json", holds)
+        journal.write(SERVICE_HOST + "-holds.json", holds)
     try:
         deadline = time.monotonic() + 1200
         while time.monotonic() < deadline:
-            state = journal.read("primary.json", {})
+            state = journal.read(SERVICE_HOST + ".json", {})
             if state.get("paused") or state.get("phase") == "blocked":
                 raise RuntimeError("Host is paused or blocked; inspect powerctl status")
             observed = journal.read("observations.json", {})
             if time.time() - observed.get(
                 "observed_at", 0
-            ) < 60 and "primary" in observed.get("admission_ready", []):
+            ) < 60 and SERVICE_HOST in observed.get("admission_ready", []):
                 break
             time.sleep(2)
         else:
@@ -81,9 +82,9 @@ def forward(args, config, journal):
         )
     finally:
         with journal.locked("operator.lock"):
-            holds = journal.read("primary-holds.json", {})
+            holds = journal.read(SERVICE_HOST + "-holds.json", {})
             holds.pop(token, None)
-            journal.write("primary-holds.json", holds)
+            journal.write(SERVICE_HOST + "-holds.json", holds)
 
 
 def main():
