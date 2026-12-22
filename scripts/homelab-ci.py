@@ -128,8 +128,10 @@ def preflight(kube):
             raise ValueError('Keep AI off with termination observed throughout migration')
     config = yaml.safe_load((CONFIG / 'pool-values.yaml').read_text())
     catalog = json.loads((CONFIG / 'runner-catalog.json').read_text())
-    node = get('get', 'node', 'talos-worker-01')
-    summary = json.loads(run(kube + ['get', '--raw=/api/v1/nodes/talos-worker-01/proxy/stats/summary']))
+    from main_cluster_guard import service_node
+    worker, _ = service_node()
+    node = get('get', 'node', worker)
+    summary = json.loads(run(kube + ['get', f'--raw=/api/v1/nodes/{worker}/proxy/stats/summary']))
     from kueue_capacity import verify_storage
     # Include every desired listener, even if the scheduler places it elsewhere.
     existing = {p['metadata'].get('labels', {}).get('actions.github.com/scale-set-name') for p in pods
@@ -140,14 +142,14 @@ def preflight(kube):
     for name in set(catalog) - existing:
         pod = copy.deepcopy(listener)
         pod['metadata'] = {'labels': {}}
-        pod['spec']['nodeName'] = 'talos-worker-01'
+        pod['spec']['nodeName'] = worker
         projected.append(pod)
     # Cache Pods are outside Kueue but consume the approved platform reserve.
     cache_values = yaml.safe_load((ROOT / 'charts/homelab-cache/values.yaml').read_text())
     # Render every desired service and transient job; include whole-Pod init
     # requests and reserve one monitoring/configuration slot even while idle.
     rendered = run(['helm', 'template', 'homelab-cache', ROOT / 'charts/homelab-cache', '-f', '-'],
-                   yaml.safe_dump({'configure': True, 'volumes': json.loads((CONFIG / 'cache-storage.json').read_text())}).encode())
+                   yaml.safe_dump({'node': worker, 'configure': True, 'volumes': json.loads((CONFIG / 'cache-storage.json').read_text())}).encode())
     for resource in yaml.safe_load_all(rendered):
         if not resource or resource.get('kind') not in ('Deployment', 'Job', 'CronJob'):
             continue
@@ -158,7 +160,7 @@ def preflight(kube):
                    p['metadata'].get('labels', {}).get('app') == app and
                    p.get('status', {}).get('phase') not in ('Succeeded', 'Failed') for p in projected):
             pod = copy.deepcopy(template)
-            pod['spec']['nodeName'] = config['worker']
+            pod['spec']['nodeName'] = worker
             projected.append(pod)
     from cache_capacity import verify_cache_storage
     guest = json.loads(get('get', 'configmap', 'guest-capacity', '-n', 'homelab-platform')['data']['sample.json'])
@@ -171,7 +173,7 @@ def preflight(kube):
         digest = image.split('@')[1]
         if not any(name.endswith('@' + digest) for name in images):
             raise ValueError('Preload pinned Nexus/PostgreSQL images before fresh scratch measurement')
-    report = verify(node, projected, config.get('platformReserve', {}), config)
+    report = verify(node, projected, config.get('platformReserve', {}), config, expected_node=worker)
     report['cache_storage'] = cache_report
     report['storage_and_slots'] = verify_storage(node, projected, summary, config, catalog)
     return report

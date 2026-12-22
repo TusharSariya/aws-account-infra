@@ -6,6 +6,7 @@ resource "helm_release" "cache" {
   create_namespace = true
   chart            = "${path.module}/../../../charts/homelab-cache"
   values = [yamlencode({
+    node              = "talos-worker-02"
     configure         = true
     repositories      = jsondecode(file("${local.config}/cache-repositories.json"))
     configurationCode = file("${path.module}/../../../apps/platform/cache/configure.py")

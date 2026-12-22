@@ -62,7 +62,7 @@ def guard_plan(plan):
             values = yaml.safe_load(after.get('values', ['{}'])[0])
             if (values.get('nodePathMap') != [
                     {'node': 'DEFAULT_PATH_FOR_NON_LISTED_NODES', 'paths': []},
-                    {'node': 'talos-worker-01', 'paths': ['/var/mnt/local-path-provisioner']}]
+                    {'node': 'talos-worker-02', 'paths': ['/var/mnt/local-path-provisioner']}]
                     or values.get('storageClass', {}).get('create') is not False):
                 raise StageError('Storage must use only the worker data mount and explicit storage classes')
         if address == 'helm_release.storage_policy':

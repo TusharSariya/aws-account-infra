@@ -36,7 +36,7 @@ spec:
         object.spec.serviceAccountName in {{ toJson .Values.services }} &&
         has(object.metadata.labels) && object.metadata.labels['app'] == object.spec.serviceAccountName &&
         has(object.spec.nodeSelector) && 'kubernetes.io/hostname' in object.spec.nodeSelector &&
-        object.spec.nodeSelector['kubernetes.io/hostname'] == {{ .Values.worker | quote }} &&
+        object.spec.nodeSelector['kubernetes.io/hostname'] == {{ default .Values.worker .Values.serviceNode | quote }} &&
         has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o,
           o.apiVersion == 'apps/v1' && o.kind == 'ReplicaSet' && o.name.startsWith(object.spec.serviceAccountName + '-')) ||
         request.namespace == 'homelab-jobs' && object.spec.serviceAccountName in

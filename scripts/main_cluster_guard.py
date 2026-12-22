@@ -5,7 +5,7 @@ import subprocess
 
 # Change this one assignment in the fenced activation PR with the deployment
 # pin and chart values. Power keys always refer to the same physical systems.
-SERVICE_HOST = "primary"
+SERVICE_HOST = "secondary"
 PHYSICAL = {
     "primary": ("talos-worker-01", "10.0.0.222"),
     "secondary": ("talos-worker-02", "10.0.0.225"),

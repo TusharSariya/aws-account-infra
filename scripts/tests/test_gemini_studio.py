@@ -54,7 +54,7 @@ def test_isolated_migration_and_production():
         assert deployment["replicas"] == (2 if app == "gemini-compression" else 1)
         pod = deployment["template"]["spec"]
         assert not pod["automountServiceAccountToken"]
-        assert pod["nodeSelector"]["kubernetes.io/hostname"] == "talos-worker-01"
+        assert pod["nodeSelector"]["kubernetes.io/hostname"] == "talos-worker-02"
         assert pod["securityContext"]["runAsNonRoot"]
         assert pod["containers"][0]["securityContext"]["readOnlyRootFilesystem"]
         assert ("persistentVolumeClaim" in str(pod)) == (app == "gemini-studio")

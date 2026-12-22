@@ -37,7 +37,7 @@ def observer(name):
     pod['spec'] = {
         'automountServiceAccountToken': False, 'restartPolicy': 'Never',
         'activeDeadlineSeconds': 21600,
-        'nodeName': 'talos-worker-01',
+        'nodeName': 'talos-worker-02',
         'securityContext': {'seccompProfile': {'type': 'RuntimeDefault'}},
         'containers': [{'name': 'observer', 'image': IMAGE,
             'command': ['python', '-B', '-c', 'import time; time.sleep(21600)'],
@@ -111,12 +111,12 @@ def start(kube, directory):
 def capture(kube, directory, runner):
     record = json.loads((directory / 'observer.json').read_text())
     pod = json.loads(run(kube, ['get', 'pod', runner, '-n', 'arc-runners', '-o', 'json']))
-    if pod['spec'].get('nodeName') != 'talos-worker-01':
+    if pod['spec'].get('nodeName') != 'talos-worker-02':
         raise ValueError('Runner must be assigned to the reviewed worker')
     statuses = [*pod['status'].get('containerStatuses', []), *pod['status'].get('initContainerStatuses', [])]
     images = {entry['imageID'].split('@')[-1] for entry in statuses if entry.get('imageID')}
     # The runtime's sandbox image is charged alongside all declared containers.
-    node = json.loads(run(kube, ['get', 'node', 'talos-worker-01', '-o', 'json']))
+    node = json.loads(run(kube, ['get', 'node', 'talos-worker-02', '-o', 'json']))
     for entry in node['status'].get('images', []):
         if 'registry.k8s.io/pause:3.10.1' in entry['names']:
             images.update(name.split('@')[-1] for name in entry['names'] if '@sha256:' in name)

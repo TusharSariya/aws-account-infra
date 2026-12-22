@@ -98,9 +98,9 @@ def check(primary_vms, secondary_vms, inventory, documents):
         if name == PRIMARY:
             require(machine.get("kernel", {}).get("modules") == [{"name": "binfmt_misc"}], name + ": ARM kernel module drift")
             require(machine.get("sysctls", {}).get("user.max_user_namespaces") == "11255", name + ": gVisor prerequisite drift")
-            require(labels.get("homelab.tfdraw.dev/worker-role") == "primary" and labels.get("homelab.tfdraw.dev/storage") == "local-primary", "primary stable labels drift")
+            require(labels.get("homelab.tfdraw.dev/worker-role") == "primary" and "homelab.tfdraw.dev/storage" not in labels, "primary stable labels drift")
         if name == SECONDARY:
-            require(labels.get("homelab.tfdraw.dev/worker-role") == "secondary" and "homelab.tfdraw.dev/storage" not in labels, "secondary stable labels drift")
+            require(labels.get("homelab.tfdraw.dev/worker-role") == "secondary" and labels.get("homelab.tfdraw.dev/storage") == "local-primary", "secondary stable labels drift")
             require(machine.get("sysctls", {}).get("user.max_user_namespaces") == "11255",
                     "secondary gVisor user-namespace prerequisite missing")
             require(not machine.get("registries", {}).get("mirrors"), "secondary registry mirrors are deferred")
