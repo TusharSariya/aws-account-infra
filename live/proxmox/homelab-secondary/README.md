@@ -4,17 +4,24 @@ This root manages only `talos-worker-02` on secondary PVE `10.0.0.223`.
 Runtime `started` changes are ignored by OpenTofu: the laptop manual sleep/wake
 procedure owns power state. New guests start stopped, while host autostart stays enabled.
 Its fixed contract is VM 103, 38 vCPUs, 96 GiB RAM without ballooning,
-one 320-GiB OS disk (`scsi0` / `/dev/sda`), MAC `02:42:00:00:01:03`,
+a 320-GiB OS disk (`scsi0` / `/dev/sda`), a 1,200-GiB data disk (`scsi1`), MAC `02:42:00:00:01:03`,
 guest-configured static `10.0.0.225`, QEMU Guest Agent, gVisor and autostart.
-After removal of DIMM 9 the host has 112 GiB installed. The 96 GiB VM leaves
-16 GiB of installed capacity for Proxmox and firmware. Check actual usable
+With DIMM 9 removed the host had 112 GiB installed. After reseating, verify
+128 GiB and check EDAC again. The 96 GiB VM leaves at least 16 GiB of installed capacity for Proxmox and firmware. Check actual usable
 memory and pressure before admission. See incident #416.
 
 For an existing VM, preserve the private state and current VM configuration.
 Pause admissions, cordon and gracefully stop only the guest. Review a saved
-plan for an in-place memory change only. Verify the follow-up plan is empty,
+plan for #470. Require a single in-place addition of an empty raw disk on
+`local-lvm` at `scsi1`. Reject replacement, existing disk changes, unknown
+media, a power transition or any other change. Check pool and metadata
+headroom for the full allocation. Verify the follow-up plan is empty,
 then check host memory, guest identity, networking and recalculated quotas
-before restoring workloads. Do not use this root's state for primary PVE.
+before restoring workloads. Match the new LV and guest disk by controller
+slot, size and absence of partitions. Keep it unformatted and unlabelled
+until the restore in #471. To roll back staging, leave the unused disk
+attached and keep serving from worker 01. Reverting the disk list could
+delete data. Do not use this root's state for primary PVE.
 
 Status on 2026-09-19: VM 103 is provisioned and Kubernetes capacity is active.
 Ready, Talos health, resources/extensions, gVisor stateless placement,
