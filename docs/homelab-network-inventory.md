@@ -4,14 +4,20 @@ Status: current intended allocation, reconciled 2026-09-22. This is the
 operator-facing source of truth for the homelab `10.0.0.0/24` LAN. It records
 only named infrastructure addresses, not every DHCP client on the home LAN.
 
+After the December 2026 outage, DHCP reassigned both server controllers
+(#420). Verify router DNS and the pinned SSH host keys before changing
+`coordinator.immAddresses`. Those values also restrict the coordinator's network
+access to the two controllers. Reserve both addresses in the router to prevent
+another reassignment.
+
 ## Address allocation
 
 | Address or range | Owner | Assignment | State | Notes |
 | --- | --- | --- | --- | --- |
 | `10.0.0.1` | Rogers router | Router LAN address | Live | Default gateway for all entries below. |
-| `10.0.0.4` | Secondary PVE IBM IMM2 | DHCP (`IMM2-98be942a8cd6`) | Live | Out-of-band management for the physical secondary server (formerly `.67`). Reserve in router to pin across DHCP renewals. |
+| `10.0.0.19` | Secondary PVE IBM IMM2 | DHCP (`IMM2-98be942a8cd6`) | Live | Out-of-band management for the physical secondary server (formerly `.4`). Reserve in router to pin across DHCP renewals. |
 | `10.0.0.90` | `Server1` smart plug | DHCP reservation (`a0:92:08:91:13:74`) | Live | Globe Suite / Tuya v3.3 AC mains plug for the **secondary** physical server (`eb152e9f5e60a96ed6b2vc`). |
-| `10.0.0.202` | Primary PVE IBM IMM2 | DHCP (`IMM2-6cae8b52ff5e`) | Live | Out-of-band management for the physical primary server (formerly `.98`). Reserve in router to pin across DHCP renewals. |
+| `10.0.0.7` | Primary PVE IBM IMM2 | DHCP (`IMM2-6cae8b52ff5e`) | Live | Out-of-band management for the physical primary server (formerly `.202`). Reserve in router to pin across DHCP renewals. |
 | `10.0.0.181` | Ubuntu laptop | Existing reservation | Active | Main control-plane host; routes .221/.231 across Wi-Fi with proxy ARP. |
 | `10.0.0.221` | `talos-cp-01` | Guest-configured static | Existing target identity | QEMU/systemd on Ubuntu .181; source PVE VM 100 is stopped and stale. |
 | `10.0.0.222` | `talos-worker-01` | Guest-configured static | Existing target identity | VM 102 on primary PVE; primary-local persistent storage. |
