@@ -1,4 +1,5 @@
 enabled: true
+node: talos-worker-02
 migration: false
 compact: true
 gatewayEnabled: true

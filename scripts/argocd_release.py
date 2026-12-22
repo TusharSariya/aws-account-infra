@@ -16,6 +16,7 @@ from pathlib import Path
 import yaml
 
 import chat_cutover as cutover
+from main_cluster_guard import SERVICE_HOST, service_node
 
 ROOT = Path(__file__).resolve().parents[1]
 ARGO = ROOT / "kubernetes/platform/main/argocd"
@@ -183,8 +184,10 @@ def render(unit):
             pod = obj["spec"]["template"]["spec"]
             require(
                 portable
-                or pod["nodeSelector"].get("homelab.tfdraw.dev/worker-role")
-                == "primary",
+                or (
+                    pod["nodeSelector"].get("homelab.tfdraw.dev/worker-role") == SERVICE_HOST
+                    and pod["nodeSelector"].get("kubernetes.io/hostname") == service_node()[0]
+                ),
                 "Worker placement changed",
             )
             for c in pod["containers"] + pod.get("initContainers", []):
@@ -193,6 +196,11 @@ def render(unit):
                     "Image must be pinned",
                 )
     return docs
+
+
+def release_worker(portable):
+    """Only a portable deployment follows the active Chat owner."""
+    return cutover.owner(kube) if portable else service_node()[0]
 
 
 def snapshot(unit, adopting, after=False):
@@ -264,7 +272,7 @@ def snapshot(unit, adopting, after=False):
                     {
                         "key": "kubernetes.io/hostname",
                         "operator": "In",
-                        "values": ["talos-worker-01"],
+                        "values": [service_node()[0]],
                     }
                     in t.get("matchExpressions", [])
                     for t in terms
@@ -292,7 +300,7 @@ def snapshot(unit, adopting, after=False):
                 )
                 evidence["cutover"] = True
                 continue
-            worker = cutover.owner(kube) if portable else cutover.SOURCE
+            worker = release_worker(portable)
             require(
                 worker and (not portable or live["spec"]["replicas"] == 1),
                 "Missing Chat owner",
@@ -549,9 +557,9 @@ def prepare(private, summary, credentials):
     require(
         lease["metadata"]["uid"] == hold["uid"]
         and lease["spec"]["holderIdentity"] == "github-" + os.environ["GITHUB_RUN_ID"]
-        and hold["hosts"] == "primary"
+        and hold["hosts"] == SERVICE_HOST
         and lease["metadata"]["labels"]["homelab.tfdraw.dev/power-hold"] == "true"
-        and lease["metadata"]["annotations"]["homelab.tfdraw.dev/hosts"] == "primary",
+        and lease["metadata"]["annotations"]["homelab.tfdraw.dev/hosts"] == SERVICE_HOST,
         "Worker hold missing",
     )
     paths = (

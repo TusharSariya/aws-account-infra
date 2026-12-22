@@ -32,7 +32,8 @@ class MainClusterTests(unittest.TestCase):
         self.assertEqual({o['metadata']['name'] for o in deployments}, {'nexus', 'nexus-postgres'})
         for obj in deployments:
             pod = obj['spec']['template']['spec']
-            self.assertEqual(pod['nodeSelector']['kubernetes.io/hostname'], 'talos-worker-01')
+            self.assertEqual(pod['nodeSelector']['kubernetes.io/hostname'], 'talos-worker-02')
+            self.assertEqual(pod['nodeSelector']['homelab.tfdraw.dev/worker-role'], 'secondary')
             self.assertIn('nodeAffinity', pod['affinity'])
         # Re-rendering must not accumulate preferences or change specs.
         again = subprocess.check_output([str(RENDER), '--namespace', 'homelab-cache'], input=out, text=True)

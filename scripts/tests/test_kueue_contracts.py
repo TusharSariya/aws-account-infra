@@ -31,7 +31,7 @@ class Contracts(unittest.TestCase):
         self.assertEqual(queue['apiVersion'], 'kueue.x-k8s.io/v1beta2')
         self.assertNotIn('admissionChecks', queue['spec'])
         self.assertEqual(queue['spec']['admissionChecksStrategy'], {'admissionChecks': [{'name': 'homelab-host-ready'}]})
-        self.assertEqual([f['name'] for f in queue['spec']['resourceGroups'][0]['flavors']], ['homelab-worker', 'homelab-secondary'])
+        self.assertEqual([f['name'] for f in queue['spec']['resourceGroups'][0]['flavors']], ['homelab-secondary', 'homelab-worker'])
 
     def test_pool_values_select_strict_fifo_and_register_the_operational_gateways(self):
         pool = yaml.safe_load((ROOT/'config/environments/kubernetes/homelab-ci/pool-values.yaml').read_text())
@@ -45,7 +45,7 @@ class Contracts(unittest.TestCase):
         operational = next(v['expression'] for v in policy['spec']['variables'] if v['name'] == 'operational')
         for name in chart['gateways'] + chart['services']:
             self.assertIn('"%s"' % name, operational)
-        self.assertIn("object.spec.nodeSelector['kubernetes.io/hostname'] == \"talos-worker-01\"", operational)
+        self.assertIn("object.spec.nodeSelector['kubernetes.io/hostname'] == \"talos-worker-02\"", operational)
 
     def test_coordinator_may_scale_every_registered_platform_deployment(self):
         sys.path.insert(0, str(ROOT / 'controllers/homelab-capacity/src'))

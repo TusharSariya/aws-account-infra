@@ -50,7 +50,7 @@ def setup():
             subprocess.run(['python3',str(ROOT/'scripts/postgres_onboard.py'),app,'--namespace',NAMESPACE,'--credentials',str(path)],check=True,capture_output=True)
         name=app.replace('_','-');secret='app-'+name+'-runtime'
         pod=dict(apiVersion='v1',kind='Pod',metadata=dict(name=name,namespace=NAMESPACE,labels={'homelab/apps-db-client':'true'}),spec=dict(
-            nodeSelector={'kubernetes.io/hostname':'talos-worker-01'},automountServiceAccountToken=False,restartPolicy='Never',
+            nodeSelector={'kubernetes.io/hostname':'talos-worker-02'},automountServiceAccountToken=False,restartPolicy='Never',
             securityContext=dict(runAsNonRoot=True,runAsUser=26,runAsGroup=26,seccompProfile=dict(type='RuntimeDefault')),
             containers=[dict(name='client',image='ghcr.io/cloudnative-pg/postgresql:18.4-standard-trixie@sha256:ebf3919504d7523a63e8e2fee9b051211de714644b36469275558c624afd50ec',command=['sleep','3600'],
                 resources=dict(requests={'cpu':'50m','memory':'64Mi'},limits={'cpu':'50m','memory':'64Mi'}),

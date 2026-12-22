@@ -12,7 +12,7 @@ tests:
         values: '0+0x20'
       - series: 'up{job="kubelet",node="talos-worker-02",power_intent="sleep"}'
         values: '0+0x20'
-      - series: 'up{job="kubelet",node="talos-worker-01",power_intent="sleep"}'
+      - series: 'up{job="kubelet",node="talos-worker-02",power_intent="sleep"}'
         values: '_ _ _ _ _ 0 0 0 0 0 stale'
     promql_expr_test:
       - expr: count(ALERTS{alertname="MonitoringTargetDown",alertstate="firing"})

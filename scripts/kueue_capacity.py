@@ -15,7 +15,7 @@ requests = _capacity.requests
 verify_storage = _capacity.verify_storage
 
 
-def verify(node, pods, reserve, pool=None):
+def verify(node, pods, reserve, pool=None, *, expected_node="talos-worker-01"):
     if pool is None:
         import yaml
 
@@ -24,4 +24,4 @@ def verify(node, pods, reserve, pool=None):
                 ROOT / "config/environments/kubernetes/homelab-ci/pool-values.yaml"
             ).read_text()
         )
-    return _capacity.verify(node, pods, reserve, pool)
+    return _capacity.verify(node, pods, reserve, pool, expected_node=expected_node)

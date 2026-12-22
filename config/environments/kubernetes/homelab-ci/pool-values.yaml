@@ -1,4 +1,6 @@
 dynamic: true
+preferWorker02: true
+serviceNode: talos-worker-02
 worker: talos-worker-01
 # Allocatable already excludes Kubernetes reservations and eviction thresholds.
 storageHeadroom: 0
