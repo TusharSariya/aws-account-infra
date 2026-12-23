@@ -80,6 +80,104 @@ def job_name(run, worker):
     return fixture_name(run) + "-" + worker.rsplit("-", 1)[-1]
 
 
+RUNTIME_SMOKE = r"""try {
+  require("node:module").createRequire("/app/package.json")("@aws-sdk/client-s3");
+  const version = require("node:child_process").execFileSync(
+    "/usr/local/bin/aws_signing_helper", ["version"],
+    { encoding: "utf8", timeout: 3000, maxBuffer: 1024, env: { PATH: "/usr/bin:/bin", HOME: "/tmp" } }
+  );
+  if (!/\b1\.8\.5\b/.test(version)) process.exitCode = 1;
+} catch {
+  process.exitCode = 1;
+}"""
+
+
+def smoke_pod(namespace, run, image, worker):
+    pod = obj(
+        "v1",
+        "Pod",
+        job_name(run, worker) + "-pull",
+        namespace,
+        spec={
+            "serviceAccountName": fixture_name(run),
+            "automountServiceAccountToken": False,
+            "enableServiceLinks": False,
+            "restartPolicy": "Never",
+            "activeDeadlineSeconds": 100,
+            "terminationGracePeriodSeconds": 5,
+            "nodeSelector": {
+                "kubernetes.io/hostname": worker,
+                "kubernetes.io/os": "linux",
+                "kubernetes.io/arch": "amd64",
+            },
+            "imagePullSecrets": [{"name": PULL_SECRET}],
+            "securityContext": {
+                "runAsNonRoot": True, "runAsUser": 1000, "runAsGroup": 1000,
+                "seccompProfile": {"type": "RuntimeDefault"},
+            },
+            "containers": [{
+                "name": "runtime-smoke",
+                "image": image,
+                "imagePullPolicy": "Always",
+                "command": ["node", "-e", RUNTIME_SMOKE],
+                "resources": {
+                    "requests": {"cpu": "50m", "memory": "96Mi", "ephemeral-storage": "8Mi"},
+                    "limits": {"cpu": "250m", "memory": "192Mi", "ephemeral-storage": "32Mi"},
+                },
+                "securityContext": {
+                    "allowPrivilegeEscalation": False,
+                    "readOnlyRootFilesystem": True,
+                    "capabilities": {"drop": ["ALL"]},
+                },
+            }],
+        },
+    )
+    pod["metadata"]["labels"] = {RUN_LABEL: run}
+    return pod
+
+
+def verify_smoke_spec(actual, expected):
+    spec = actual["spec"]
+    wanted = expected["spec"]
+    if any(
+        actual["metadata"].get(key) != expected["metadata"][key]
+        for key in ("name", "namespace", "labels")
+    ) or any(
+        spec.get(key) != value for key, value in wanted.items() if key != "containers"
+    ):
+        raise ValueError("Image smoke Pod placement or isolation changed")
+    if (
+        spec.get("hostNetwork") or spec.get("hostPID") or spec.get("hostIPC")
+        or spec.get("volumes") or spec.get("initContainers") or spec.get("ephemeralContainers")
+        or len(spec["containers"]) != 1
+    ):
+        raise ValueError("Unexpected image smoke Pod configuration")
+    container = spec["containers"][0]
+    if (
+        any(container.get(key) != value for key, value in wanted["containers"][0].items())
+        or any(container.get(key) for key in ("args", "env", "envFrom", "volumeMounts", "volumeDevices"))
+    ):
+        raise ValueError("Image smoke container differs from reviewed fixture")
+
+
+def verify_smoke(actual, expected, created_uid, worker, node):
+    verify_node(worker, node)
+    verify_smoke_spec(actual, expected)
+    digest = expected["spec"]["containers"][0]["image"].rsplit("@", 1)[1]
+    status = actual["status"]
+    containers = status.get("containerStatuses", [])
+    if (
+        not created_uid or actual["metadata"].get("uid") != created_uid
+        or actual["spec"].get("nodeName") != worker
+        or status.get("phase") != "Succeeded" or len(containers) != 1
+        or containers[0].get("name") != "runtime-smoke"
+        or containers[0].get("imageID", "").rsplit("@", 1)[-1] != digest
+        or containers[0].get("restartCount") != 0
+        or containers[0].get("state", {}).get("terminated", {}).get("exitCode") != 0
+    ):
+        raise ValueError("Kubelet image pull and runtime smoke did not verify")
+
+
 def job(namespace, run, image, worker, aliases):
     selector = {RUN_LABEL: run}
     pod = {
@@ -187,7 +285,7 @@ def job(namespace, run, image, worker, aliases):
 def render(run, image, endpoints, phase, nodes=None):
     namespace = inputs(run, image)
     aliases = endpoint_aliases(endpoints)
-    if phase == "jobs":
+    if phase in ("jobs", "smoke"):
         if not nodes or set(nodes) != set(WORKERS):
             raise ValueError("Preflight requires both worker snapshots")
         for worker in WORKERS:
@@ -195,7 +293,11 @@ def render(run, image, endpoints, phase, nodes=None):
         return {
             "apiVersion": "v1",
             "kind": "List",
-            "items": [job(namespace, run, image, worker, aliases) for worker in WORKERS],
+            "items": [
+                job(namespace, run, image, worker, aliases) if phase == "jobs"
+                else smoke_pod(namespace, run, image, worker)
+                for worker in WORKERS
+            ],
         }
     selector = {"matchLabels": {RUN_LABEL: run}}
     deny = obj(
@@ -371,7 +473,7 @@ def main():
         p.add_argument("--image", required=True)
         p.add_argument("--endpoints", required=True, type=Path)
     sub.choices["render"].add_argument(
-        "--phase", choices=("setup", "jobs"), required=True
+        "--phase", choices=("setup", "smoke", "jobs"), required=True
     )
     sub.choices["render"].add_argument("--workers", type=Path)
     sub.choices["verify"].add_argument("--evidence", type=Path, required=True)

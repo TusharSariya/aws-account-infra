@@ -250,9 +250,9 @@ def selector_can_match(selector, labels):
     return True
 
 
-def check_isolation(kube, namespace, jobs, run_policies=None):
+def check_isolation(kube, namespace, jobs, run_policies=None, smoke=()):
     # The Job controller adds both current and legacy Job labels.
-    pod_labels = []
+    pod_labels = [pod["metadata"]["labels"] for pod in smoke]
     for job in jobs:
         name = job["metadata"]["name"]
         pod_labels.append({
@@ -307,12 +307,13 @@ def review(kube, run, endpoints, web, fingerprint, revision):
     nodes = {worker: kube.get("node", worker) for worker in CANARY["WORKERS"]}
     setup = CANARY["render"](run, image, endpoints, "setup")["items"]
     jobs = CANARY["render"](run, image, endpoints, "jobs", nodes)["items"]
-    for resource in [*setup, *jobs]:
+    smoke = CANARY["render"](run, image, endpoints, "smoke", nodes)["items"]
+    for resource in [*setup, *smoke, *jobs]:
         if kube.get(resource["kind"], resource["metadata"]["name"], namespace, ignore=True):
             raise ValueError("Refusing to reuse an existing canary resource")
     if kube.list("pods", namespace, selector=f"{RUN_LABEL}={run}"):
         raise ValueError("Refusing to select an existing Pod")
-    check_isolation(kube, namespace, jobs)
+    check_isolation(kube, namespace, jobs, smoke=smoke)
     # Never place a private key, pull credential or Secret data in evidence.
     plan = {
         "revision": revision,
@@ -327,6 +328,7 @@ def review(kube, run, endpoints, web, fingerprint, revision):
         "canaryCredential": CANARY["credential_name"](run),
         "imagePullSecretReference": CANARY["PULL_SECRET"],
         "setup": [labeled(entry, run) for entry in setup],
+        "smoke": smoke,
         "jobs": [labeled(entry, run) for entry in jobs],
     }
     return plan, hashlib.sha256(canonical(plan)).hexdigest()
@@ -341,7 +343,7 @@ def plan_summary(plan, digest):
         "endpointAddressCount": len(CANARY["endpoint_aliases"](plan["endpoints"])),
         "approvedAwsEndpoints": plan["endpoints"],
         "reviewedTlsEndpointsPinned": True,
-        "registryPullVerified": True,
+        "plannedImagePullSmokeCount": len(plan["smoke"]),
     }
 
 
@@ -403,6 +405,14 @@ class Kube:
                 "preconditions": {"uid": uid, "resourceVersion": version},
             },
         )
+
+    def completed_smoke(self, namespace, name):
+        self.call(
+            "wait", "--for=jsonpath={.status.phase}=Succeeded", f"pod/{name}",
+            "--namespace", namespace, "--timeout=120s", "--request-timeout=125s",
+            timeout=130,
+        )
+        return self.get("pod", name, namespace)
 
     def evidence(self, plan, worker):
         namespace, name = plan["namespace"], CANARY["job_name"](plan["run"], worker)
@@ -466,18 +476,42 @@ def execute(kube, plan, digest, expected, web):
         raise ValueError("Canary web credential did not match the immutable run scope")
     if kube.list("pods", namespace, selector=f"{RUN_LABEL}={run}"):
         raise ValueError("Refusing to select an existing Pod")
-    check_isolation(kube, namespace, plan["jobs"])
-    kube.create(labeled(web, run), dry_run=True)
+    check_isolation(kube, namespace, plan["jobs"], smoke=plan["smoke"])
     current_policies = {}
     receipt = None
+
+    def stage(resource):
+        kube.create(resource, dry_run=True)
+        created = kube.create(resource)
+        if resource["kind"] == "NetworkPolicy":
+            if created["spec"] != resource["spec"]:
+                raise ValueError("Canary isolation policy differs from reviewed spec")
+            current_policies[resource["metadata"]["name"]] = created
+
+    def recheck_isolation():
+        check_isolation(kube, namespace, plan["jobs"], current_policies, smoke=plan["smoke"])
+
     try:
+        # Kubelet pulls on the host network. The smoke Pod itself has no egress
+        # and no mounted credentials while the completed runtimes are verified.
         for resource in plan["setup"]:
-            kube.create(resource, dry_run=True)
-            created = kube.create(resource)
-            if resource["kind"] == "NetworkPolicy":
-                if created["spec"] != resource["spec"]:
-                    raise ValueError("Canary isolation policy differs from reviewed spec")
-                current_policies[resource["metadata"]["name"]] = created
+            if resource["kind"] == "ServiceAccount" or resource["metadata"]["name"].endswith("-deny"):
+                stage(resource)
+        created_smoke = []
+        for pod in plan["smoke"]:
+            recheck_isolation()
+            CANARY["verify_smoke_spec"](kube.create(pod, dry_run=True), pod)
+            created = kube.create(pod)
+            created_smoke.append((pod, created["metadata"]["uid"]))
+        for pod, uid in created_smoke:
+            worker = pod["spec"]["nodeSelector"]["kubernetes.io/hostname"]
+            done = kube.completed_smoke(namespace, pod["metadata"]["name"])
+            CANARY["verify_smoke"](done, pod, uid, worker, kube.get("node", worker))
+        recheck_isolation()
+        for resource in plan["setup"]:
+            if resource["kind"] == "ConfigMap" or resource["metadata"]["name"].endswith("-egress"):
+                stage(resource)
+        kube.create(labeled(web, run), dry_run=True)
         metadata = kube.create(web)["metadata"]
         if (
             metadata.get("namespace") != namespace
@@ -489,7 +523,7 @@ def execute(kube, plan, digest, expected, web):
             raise ValueError("Secret create receipt did not identify this run")
         receipt = (metadata["uid"], metadata["resourceVersion"])
         for fixture in plan["jobs"]:
-            check_isolation(kube, namespace, plan["jobs"], current_policies)
+            recheck_isolation()
             preview = kube.create(fixture, dry_run=True)
             template = preview["spec"]["template"]
             permitted_labels = {
@@ -505,8 +539,11 @@ def execute(kube, plan, digest, expected, web):
             )
             kube.create(fixture)
         result = {worker: kube.evidence(plan, worker) for worker in CANARY["WORKERS"]}
-        check_isolation(kube, namespace, plan["jobs"], current_policies)
-        return CANARY["verify"](run, plan["image"], result, plan["endpoints"])
+        recheck_isolation()
+        return {
+            **CANARY["verify"](run, plan["image"], result, plan["endpoints"]),
+            "verifiedKubeletImagePullWorkerCount": len(created_smoke),
+        }
     finally:
         if receipt:
             try:
@@ -530,15 +567,15 @@ def main():
     diagnostic = {}
     try:
         image = CANARY["PINNED_IMAGE"]
-        read_credential = (
-            os.environ.pop("GHCR_READ_USER", ""),
-            os.environ.pop("GHCR_READ_TOKEN", ""),
-        )
         if args.operation == "registry":
+            read_credential = (
+                os.environ.pop("GHCR_READ_USER", ""),
+                os.environ.pop("GHCR_READ_TOKEN", ""),
+            )
             registry_preflight(read_credential, diagnostic=diagnostic)
             print(json.dumps({
                 "image": image,
-                "registryPullVerified": True,
+                "registryManifestVerified": True,
                 "registryStatus": diagnostic,
             }))
             return 0
@@ -557,13 +594,12 @@ def main():
         if args.operation == "apply":
             require_reviewed_digest(digest, args.expected_digest)
             tls_health(plan["endpoints"])
-        registry_preflight(read_credential, diagnostic=diagnostic)
         if args.operation == "plan":
             print(json.dumps(plan_summary(plan, digest)))
         else:
             print(json.dumps(execute(kube, plan, digest, args.expected_digest, web)))
     except RegistryPreflightError:
-        print(json.dumps({"registryPullVerified": False, "registryStatus": diagnostic}))
+        print(json.dumps({"registryManifestVerified": False, "registryStatus": diagnostic}))
         return 1
     except (
         ValueError,
