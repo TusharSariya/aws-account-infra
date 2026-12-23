@@ -113,3 +113,17 @@ def test_requests_account_for_ordered_init_sidecars_overhead_and_partial_admissi
     assert demand["cpu"] == Decimal("6.5")
     assert demand["pods"] == 2
     assert placement([item], {"a": node(PRIMARY)}, {"a": available_budget(LIMITS)}) is not None
+
+
+def test_arc_dependency_cannot_wake_operator_cordoned_service_host(monkeypatch):
+    from homelab_capacity import kueue
+
+    monkeypatch.setattr(kueue, "SERVICE_HOST", "primary")
+    runner = pending(podset(name=SECONDARY))
+    runner["metadata"]["namespace"] = "arc-runners"
+    runner["spec"]["queueName"] = "ci"
+    objects = inventory(runner)
+    budgets = {"secondary": LIMITS}
+    assert unreserved_demand(objects, budgets) == {"primary", "secondary"}
+    objects["nodes"][0]["spec"] = {"unschedulable": True}
+    assert not unreserved_demand(objects, budgets)

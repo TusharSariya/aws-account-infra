@@ -391,17 +391,23 @@ def test_pending_priority_uses_awake_capacity_with_overflow_and_cancellation():
 
 
 @pytest.mark.parametrize(
-    "awake,paused,expected",
+    "awake,paused,cordon,expected",
     [
-        ({"primary"}, set(), []),
-        ({"secondary"}, set(), []),
-        (set(), set(), ["secondary"]),
-        (set(), {"secondary"}, ["primary"]),
-        (set(), {"primary", "secondary"}, []),
+        ({"primary"}, set(), "owned", []),
+        ({"secondary"}, set(), "owned", []),
+        (set(), set(), "owned", ["secondary"]),
+        (set(), {"secondary"}, "owned", ["primary"]),
+        (set(), {"primary", "secondary"}, "owned", []),
+        (set(), set(), "uncordoned", ["secondary"]),
+        (set(), set(), "operator", []),
+        (set(), set(), "missing-record", []),
+        (set(), set(), "wrong-operation", []),
+        (set(), set(), "wrong-node", []),
+        (set(), set(), "completed-record", []),
     ],
 )
 def test_coordinator_restarts_with_measured_budgets_and_wakes_only_when_needed(
-    tmp_path, monkeypatch, awake, paused, expected
+    tmp_path, monkeypatch, awake, paused, cordon, expected
 ):
     from time import time
     from types import SimpleNamespace
@@ -419,9 +425,27 @@ def test_coordinator_restarts_with_measured_budgets_and_wakes_only_when_needed(
     objects.update(leases=[], workloads=[interactive(pending("chat"))])
     journal = Journal(str(tmp_path))
     quota = dict(first["status"]["allocatable"])
-    for host in ("primary", "secondary"):
+    for host, node in zip(("primary", "secondary"), (first, second), strict=True):
+        node["metadata"]["uid"] = host
         journal.write(host + ".json", {"paused": host in paused})
         journal.write(host + "-capacity.json", {"quotas": quota, "observed_at": time()})
+        if host in awake or cordon == "uncordoned":
+            continue
+        node["spec"] = {"unschedulable": True}
+        if cordon != "operator":
+            node["metadata"]["annotations"] = {
+                "homelab.tfdraw.dev/power-intent": "sleep",
+                "homelab.tfdraw.dev/power-operation": (
+                    "different-operation" if cordon == "wrong-operation" else host + "-sleep"
+                ),
+            }
+        if cordon != "missing-record":
+            journal.write(host + "-platform.json", {
+                "phase": "complete" if cordon == "completed-record" else "quiesced",
+                "service_host": kueue.SERVICE_HOST,
+                "id": host + "-sleep",
+                "node": {"metadata": {"uid": "different-node" if cordon == "wrong-node" else host}},
+            })
     api = SimpleNamespace(
         inventory=lambda: objects,
         get=lambda *_: {
