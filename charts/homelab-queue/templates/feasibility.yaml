@@ -1,6 +1,19 @@
 {{- if and .Values.dynamic .Values.feasibilityProfiles }}
 {{- $resources := list "cpu" "memory" "ephemeral-storage" "pods" }}
 {{- $profileNames := keys .Values.feasibilityProfiles | sortAlpha }}
+{{- $reserves := dict }}
+{{- if .Values.interactiveHeadroom.flavorsEnabled }}
+{{- range $host, $worker := dict "primary" .Values.worker "secondary" "talos-worker-02" }}
+{{- with index $.Values.interactiveHeadroom.byWorker $host }}
+{{- $ceiling := . }}
+{{- $budget := dict }}
+{{- range $resource := $resources }}
+{{- $_ := set $budget $resource (toString (index $ceiling $resource | default "0")) }}
+{{- end }}
+{{- $_ := set $reserves $worker $budget }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $namespaces := pluck "namespace" (index .Values.queues 0) }}
 {{- range $queue := rest .Values.queues }}
 {{- $namespaces = append $namespaces $queue.namespace }}
@@ -54,6 +67,23 @@ spec:
   variables:
     - name: profiles
       expression: '{{ toJson $.Values.feasibilityProfiles }}'
+    - name: reserves
+      expression: '{{ toJson $reserves }}'
+    - name: interactive
+      expression: >-
+        request.namespace == 'homelab-services' &&
+        {{- if $kind.template }}
+        has({{ $kind.template }}.metadata.labels) &&
+        ['kueue.x-k8s.io/queue-name', 'kueue.x-k8s.io/priority-class'].all(k,
+          k in {{ $kind.template }}.metadata.labels &&
+          {{ $kind.template }}.metadata.labels[k] == 'homelab-interactive')
+        {{- else }}
+        object.spec.queueName == 'homelab-interactive' && has(object.spec.priority) &&
+        object.spec.priority == 1000 && has(object.spec.priorityClassRef) &&
+        object.spec.priorityClassRef.name == 'homelab-interactive' &&
+        object.spec.priorityClassRef.kind == 'WorkloadPriorityClass' &&
+        object.spec.priorityClassRef.group == 'kueue.x-k8s.io'
+        {{- end }}
     - name: podsets
       expression: >-
         {{- if $kind.template }}
@@ -69,6 +99,13 @@ spec:
       expression: >-
         variables.podsets.map(p, variables.profiles.filter(h,
           {{- include "homelab-queue.profile-host" . | nindent 10 }}))
+    - name: protectedEligible
+      expression: >-
+        variables.podsets.map(p, variables.interactive && has(p.spec.tolerations) &&
+          p.spec.tolerations.exists(t,
+            has(t.key) && t.key == 'homelab.tfdraw.dev/interactive-headroom' &&
+            (!has(t.operator) || t.operator in ['', 'Equal']) &&
+            has(t.value) && t.value == 'true' && has(t.effect) && t.effect == 'NoSchedule'))
     {{- range $index, $resource := $resources }}
     - name: demand{{ $index }}
       expression: >-
@@ -101,17 +138,24 @@ spec:
     - expression: >-
         variables.podsets.all(p, size(variables.hosts[variables.podsets.indexOf(p)]) == 0 ||
           variables.hosts[variables.podsets.indexOf(p)].exists(h,
-            variables.demand{{ $index }}[variables.podsets.indexOf(p)] <= quantity(variables.profiles[h][{{ $resource | quote }}]).asApproximateFloat()))
+            variables.demand{{ $index }}[variables.podsets.indexOf(p)] <= {{ include "homelab-queue.standard-ceiling" $resource }} ||
+            (variables.protectedEligible[variables.podsets.indexOf(p)] &&
+             variables.demand{{ $index }}[variables.podsets.indexOf(p)] <= {{ include "homelab-queue.protected-ceiling" $resource }})))
       messageExpression: >-
         'Requested {{ $resource }} ' + string(variables.demand{{ $index }}.max()) +
-        ' exceeds the maximum eligible retained worker profile {{ range $i, $profile := $profileNames }}{{ if $i }}, {{ end }}{{ $profile }}={{ index $.Values.feasibilityProfiles $profile $resource }}{{ end }}. Resize the Pod or split into independent work.'
+        ' exceeds the maximum eligible retained worker flavor. {{ range $i, $profile := $profileNames }}{{ if $i }}, {{ end }}{{ $profile }}={{ index $.Values.feasibilityProfiles $profile $resource }}{{ with index $reserves $profile }} before {{ index . $resource }} interactive reserve{{ end }}{{ end }}. Resize the Pod or split into independent work.'
     {{- end }}
     - expression: >-
         variables.podsets.all(p, variables.hosts[variables.podsets.indexOf(p)].exists(h,
+          (
           {{- range $index, $resource := $resources }}{{ if $index }} &&{{ end }}
-          variables.demand{{ $index }}[variables.podsets.indexOf(p)] <= quantity(variables.profiles[h][{{ $resource | quote }}]).asApproximateFloat()
-          {{- end }}))
-      message: No single eligible retained worker profile fits the combined requests. Resize the Pod or split independent work across workers.
+          variables.demand{{ $index }}[variables.podsets.indexOf(p)] <= {{ include "homelab-queue.standard-ceiling" $resource }}
+          {{- end }}) ||
+          (variables.protectedEligible[variables.podsets.indexOf(p)] &&
+          {{- range $index, $resource := $resources }}{{ if $index }} &&{{ end }}
+          variables.demand{{ $index }}[variables.podsets.indexOf(p)] <= {{ include "homelab-queue.protected-ceiling" $resource }}
+          {{- end }})))
+      message: No single eligible retained worker flavor fits the combined requests. Resize the Pod or split independent work across workers.
     {{- if eq $kind.name "workload" }}
     {{- range $index, $resource := $resources }}
     - expression: >-
@@ -121,6 +165,18 @@ spec:
           variables.demand{{ $index }}[variables.podsets.indexOf(p)]).sum() <=
           quantity(variables.profiles[h][{{ $resource | quote }}]).asApproximateFloat())
       message: Grouped {{ $resource }} requests exceed the retained pool or the single worker required by placement. Resize or split into independent Workloads.
+    {{- if $reserves }}
+    - expression: >-
+        variables.podsets.filter(p, !variables.protectedEligible[variables.podsets.indexOf(p)]).map(p,
+          variables.demand{{ $index }}[variables.podsets.indexOf(p)]).sum() <=
+          variables.profiles.map(h, {{ include "homelab-queue.standard-ceiling" $resource }}).sum() &&
+        variables.profiles.all(h, variables.podsets.filter(p,
+          !variables.protectedEligible[variables.podsets.indexOf(p)] &&
+          variables.hosts[variables.podsets.indexOf(p)] == [h]).map(p,
+          variables.demand{{ $index }}[variables.podsets.indexOf(p)]).sum() <=
+          {{ include "homelab-queue.standard-ceiling" $resource }})
+      message: Grouped standard {{ $resource }} requests exceed retained worker capacity after the interactive reserve. Resize or split into independent Workloads.
+    {{- end }}
     {{- end }}
     {{- end }}
 ---

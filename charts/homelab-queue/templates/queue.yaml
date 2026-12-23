@@ -76,6 +76,9 @@ apiVersion: kueue.x-k8s.io/v1beta2
 kind: ClusterQueue
 metadata: {name: homelab-compute}
 spec:
+{{- if and $existing (eq ($existing.spec.stopPolicy | default "None") "Hold") }}
+  stopPolicy: Hold
+{{- end }}
 {{- if $shared }}
   cohortName: homelab-batch-capacity
 {{- end }}

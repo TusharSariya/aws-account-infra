@@ -25,15 +25,49 @@ def module(name, path):
 
 
 class Contracts(unittest.TestCase):
+    def test_batch_benchmark_applies_interactive_reserve_before_percentage(self):
+        feasibility = module('rollout_feasibility', 'scripts/kueue-feasibility.py')
+        config = yaml.safe_load((ROOT / 'config/environments/kubernetes/homelab-ci/pool-values.yaml').read_text())
+        config['interactiveHeadroom']['byWorker']['primary'] = {
+            'cpu': '2', 'memory': '11Gi', 'ephemeral-storage': '9Gi', 'pods': '3',
+        }
+        pod = {'spec': {
+            'nodeSelector': {'kubernetes.io/hostname': 'talos-worker-01'},
+            'containers': [{'name': 'test', 'resources': {
+                'requests': {'cpu': '21937m', 'memory': '1Gi', 'ephemeral-storage': '1Gi'},
+            }}],
+        }}
+        feasibility.verify_template('runner/test', pod, config)
+        amounts = pod['spec']['containers'][0]['resources']['requests']
+        amounts['cpu'] = '21938m'
+        with self.assertRaisesRegex(ValueError, 'exceeds its reviewed batch placement'):
+            feasibility.verify_template('runner/test', pod, config)
+
+        config['largeBatchProfiles'] = {'runner/test': {
+            'worker': 'talos-worker-01', 'reason': 'A reviewed large request',
+        }}
+        amounts['cpu'] = '35950m'
+        feasibility.verify_template('runner/test', pod, config)
+        amounts['cpu'] = '35951m'
+        with self.assertRaisesRegex(ValueError, 'exceeds its reviewed batch placement'):
+            feasibility.verify_template('runner/test', pod, config)
+
     def test_power_gate_uses_the_v1beta2_strategy_and_both_flavors(self):
         docs = self.render('charts/homelab-queue', values='config/environments/kubernetes/homelab-ci/pool-values.yaml')
         queue = next(d for d in docs if d['kind'] == 'ClusterQueue')
         self.assertEqual(queue['apiVersion'], 'kueue.x-k8s.io/v1beta2')
         self.assertNotIn('admissionChecks', queue['spec'])
         self.assertEqual(queue['spec']['admissionChecksStrategy'], {'admissionChecks': [{'name': 'homelab-host-ready'}]})
-        self.assertEqual([f['name'] for f in queue['spec']['resourceGroups'][0]['flavors']], ['homelab-secondary', 'homelab-worker'])
-        self.assertFalse(any(
-            item['metadata']['name'].startswith('homelab-interactive-headroom-') for item in docs
+        flavors = queue['spec']['resourceGroups'][0]['flavors']
+        self.assertEqual([f['name'] for f in flavors], [
+            'homelab-secondary-protected', 'homelab-worker-protected',
+            'homelab-secondary', 'homelab-worker',
+        ])
+        self.assertTrue(all(
+            r['nominalQuota'] == '0' for f in flavors[:2] for r in f['resources']
+        ))
+        self.assertTrue(any(
+            item['metadata']['name'] == 'homelab-interactive-headroom-pods' for item in docs
         ))
 
     def test_opt_in_protected_flavors_select_the_same_workers_and_start_closed(self):

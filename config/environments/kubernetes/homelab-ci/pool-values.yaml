@@ -2,6 +2,11 @@ dynamic: true
 preferWorker02: true
 serviceNode: talos-worker-02
 worker: talos-worker-01
+# Stage the admission boundary with zero protected quota. Populating byWorker
+# opens capacity and requires the checked rollout in docs/homelab-kueue.md.
+interactiveHeadroom:
+  flavorsEnabled: true
+  byWorker: {}
 # Allocatable already excludes Kubernetes reservations and eviction thresholds.
 storageHeadroom: 0
 # StrictFIFO: the AI runtime needs the whole worker pool; at the head of the queue it blocks new runner
