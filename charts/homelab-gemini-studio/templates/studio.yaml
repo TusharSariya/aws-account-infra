@@ -114,6 +114,10 @@ spec:
     - {name: http, port: 3000}
     - {name: activity, port: 3001}
     - {name: jobs, port: 3002}
+    {{- if .Values.fullBackup.enabled }}
+    # Prometheus discovers backup status by this name. The listener also serves /activity.
+    - {name: metrics, port: 9101, targetPort: 3001}
+    {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -287,6 +291,12 @@ spec:
       ports: [{port: 3000}, {port: 3001}]
     - from: [{podSelector: {matchLabels: {app: gemini-compression}}}]
       ports: [{port: 3002}]
+    {{- if $.Values.fullBackup.enabled }}
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+          podSelector: {matchLabels: {app: prometheus}}
+      ports: [{port: 3001, protocol: TCP}]
+    {{- end }}
   {{- else if $sync }}
   ingress:
     - from: [{podSelector: {matchLabels: {app: gemini-studio}}}]

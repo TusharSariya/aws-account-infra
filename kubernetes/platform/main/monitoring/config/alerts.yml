@@ -55,3 +55,49 @@ groups:
         for: 2m
         labels: {severity: warning}
         annotations: {summary: 'Retained queue observations are unavailable or stale'}
+  # Studio sleeps with its worker, so its series go stale. Each record carries the
+  # last scraped value forward. It reads its own samples, so it outlives retention
+  # while Prometheus runs, and survives a Prometheus outage shorter than 47h
+  # (retention is 48h). The up series exists only while the Service has a metrics
+  # port, so disabling full backup closes every alert.
+  - name: gemini-studio-backup
+    rules:
+      - record: gemini_studio_backup:unprotected:last
+        expr: |
+          (
+            max(gemini_studio_backup_unprotected{job="gemini-studio-backup"})
+            or max(last_over_time(gemini_studio_backup:unprotected:last[47h]))
+          )
+          and on() up{job="gemini-studio-backup"}
+      # Zero means the app could not read its ledger. Keep the last known end.
+      - record: gemini_studio_backup:allocation_end_timestamp_seconds:last
+        expr: |
+          (
+            max(gemini_studio_backup_allocation_end_timestamp_seconds{job="gemini-studio-backup"} > 0)
+            or max(last_over_time(gemini_studio_backup:allocation_end_timestamp_seconds:last[47h]))
+          )
+          and on() up{job="gemini-studio-backup"}
+      - alert: GeminiStudioBackupUnprotected
+        expr: gemini_studio_backup:unprotected:last == 1
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: 'Gemini Studio last reported that it is running without full backup protection'}
+      - alert: GeminiStudioBackupAllocationEnding
+        expr: |
+          (gemini_studio_backup:allocation_end_timestamp_seconds:last - time() <= 86400)
+          and (gemini_studio_backup:allocation_end_timestamp_seconds:last > time())
+        labels: {severity: warning}
+        annotations: {summary: 'Gemini full backup allocation ends within 24 hours and must be renewed by hand'}
+      - alert: GeminiStudioBackupAllocationEnded
+        expr: gemini_studio_backup:allocation_end_timestamp_seconds:last <= time()
+        labels: {severity: critical}
+        annotations: {summary: 'Gemini full backup allocation has ended'}
+      # The monitor exists only with full backup enabled. No Studio target then means
+      # monitoring was not re-rendered or installed, or the Service lost its port.
+      - alert: GeminiStudioBackupStatusNotScraped
+        expr: |
+          max(gemini_full_backup_checked_timestamp_seconds{job="gemini-backup-monitor"})
+          unless on() up{job="gemini-studio-backup"}
+        for: 30m
+        labels: {severity: warning}
+        annotations: {summary: 'Full backup is monitored but Prometheus has no Studio backup status target'}

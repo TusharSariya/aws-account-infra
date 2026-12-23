@@ -332,6 +332,69 @@ def test_incremental_configuration_fences_legacy_backup_and_sync():
     assert "STUDIO_INCREMENTAL_BACKUP" not in str(compression)
 
 
+def test_backup_status_scrape_exists_only_with_full_backup():
+    options = dict(enabled=True, migration=False, compact=True, syncEnabled=True)
+    disabled = render(**options)
+    docs = render(**options, fullBackup={
+        "enabled": True,
+        "recipient": "age1" + "a" * 58,
+        "maxBytes": "10485760",
+        "sourceRevision": "1" * 40,
+        "infrastructureRevision": "2" * 40,
+        "configRevision": "3" * 64,
+    })
+    metrics = {"name": "metrics", "port": 9101, "targetPort": 3001}
+    scraper = {
+        "from": [{
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}},
+            "podSelector": {"matchLabels": {"app": "prometheus"}},
+        }],
+        "ports": [{"port": 3001, "protocol": "TCP"}],
+    }
+    for kind, field, entry in (("Service", "ports", metrics), ("NetworkPolicy", "ingress", scraper)):
+        key = kind, "gemini-studio"
+        assert docs[key]["spec"][field] == disabled[key]["spec"][field] + [entry]
+
+
+def test_monitoring_opens_the_studio_scrape_only_with_full_backup():
+    module = runpy.run_path(str(ROOT / "kubernetes/platform/main/monitoring/render.py"))
+    states = {}
+    for enabled in (False, True):
+        items = module["render"](full_backup=enabled)["items"]
+        states[enabled] = {(o["kind"], o["metadata"]["name"]): o for o in items}
+    off, on = states[False], states[True]
+    policy = "NetworkPolicy", "gemini-studio-backup-metrics-egress"
+    assert on.keys() - off.keys() == {policy}
+    assert on[policy]["spec"]["podSelector"] == {"matchLabels": {"app": "prometheus"}}
+    assert on[policy]["spec"]["egress"] == [{
+        "to": [{
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "homelab-services"}},
+            "podSelector": {"matchLabels": {"app": "gemini-studio"}},
+        }],
+        "ports": [{"protocol": "TCP", "port": 3001}],
+    }]
+    assert {key for key in off if on[key] != off[key]} == {
+        ("ConfigMap", "prometheus"), ("ClusterRole", "main-node-metrics")
+    }
+    config = ("ConfigMap", "prometheus")
+    jobs = {
+        state: {job["job_name"]: job for job in yaml.safe_load(
+            docs[config]["data"]["prometheus.yml"])["scrape_configs"]}
+        for state, docs in states.items()
+    }
+    assert jobs[True].keys() - jobs[False].keys() == {"gemini-studio-backup"}
+    assert jobs[True]["gemini-studio-backup"]["kubernetes_sd_configs"][0]["selectors"] == [
+        {"role": "service", "field": "metadata.name=gemini-studio"}
+    ]
+    role = "ClusterRole", "main-node-metrics"
+    assert on[role]["rules"][-1] == {
+        "apiGroups": [""], "resources": ["services"], "verbs": ["list", "watch"],
+        "resourceNames": ["gemini-backup-monitor", "retained-queue-metrics", "gemini-studio"],
+    }
+    # The committed manifests follow the committed Gemini values.
+    assert module["full_backup_enabled"]() is yaml.safe_load(VALUES.read_text())["fullBackup"]["enabled"]
+
+
 def test_portable_storage_credentials_are_scoped_to_the_consuming_pods():
     docs = render(**portable_values())
     allowed = {
