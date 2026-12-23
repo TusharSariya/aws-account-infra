@@ -231,6 +231,45 @@ class Contracts(unittest.TestCase):
         self.assertEqual(priority['value'], 0)
         self.assertNotIn('globalDefault', priority)
 
+    def test_app_queue_priority_and_backfill_rollout_gate(self):
+        values = 'config/environments/kubernetes/homelab-ci/pool-values.yaml'
+        rollback = 'config/environments/kubernetes/homelab-ci/pool-rollback-values.yaml'
+        for path in (values, rollback):
+            with self.subTest(path=path):
+                docs = self.render('charts/homelab-queue', values=path)
+                priorities = {d['metadata']['name']: d['value'] for d in docs if d['kind'] == 'WorkloadPriorityClass'}
+                self.assertEqual(priorities, {'homelab-interactive': 1000, 'homelab-compute': 0})
+                pod_priority = next(d for d in docs if d['kind'] == 'PriorityClass')
+                self.assertEqual((pod_priority['metadata']['name'], pod_priority['value'],
+                                  pod_priority['globalDefault'], pod_priority['preemptionPolicy']),
+                                 ('homelab-nonpreempting', 0, False, 'Never'))
+                queue = next(d for d in docs if d['kind'] == 'ClusterQueue')['spec']
+                self.assertEqual(queue['queueingStrategy'], 'StrictFIFO')
+                self.assertEqual(queue['preemption'], {'withinClusterQueue': 'Never', 'reclaimWithinCohort': 'Never'})
+                local_queues = {(d['metadata']['namespace'], d['metadata']['name'], d['spec']['clusterQueue'])
+                                for d in docs if d['kind'] == 'LocalQueue'}
+                self.assertEqual(local_queues, {
+                    ('homelab-services', 'homelab-interactive', 'homelab-compute'),
+                    ('homelab-services', 'homelab-background', 'homelab-compute'),
+                    ('arc-runners', 'ci', 'homelab-compute'),
+                    ('homelab-models', 'ai', 'homelab-compute'),
+                    ('homelab-jobs', 'argo', 'homelab-compute'),
+                })
+                app_accounts = {d['metadata']['name'] for d in docs
+                                if d['kind'] == 'ServiceAccount' and d['metadata']['namespace'] == 'homelab-services'
+                                and d['automountServiceAccountToken'] is False}
+                self.assertEqual(app_accounts, {'open-webui', 'litellm', 'gemini-generation',
+                                                'gemini-compression', 'gemini-sync'})
+                namespaces = set(queue['namespaceSelector']['matchExpressions'][0]['values'])
+                self.assertEqual(namespaces, {ns for ns, _, _ in local_queues})
+        args = ['helm', 'template', 'test', str(ROOT/'charts/homelab-queue'), '--set', 'strategy=BestEffortFIFO']
+        guarded = subprocess.run(args, capture_output=True, text=True)
+        self.assertNotEqual(guarded.returncode, 0)
+        self.assertIn('#463/#464', guarded.stderr)
+        rendered = subprocess.check_output([*args, '--set', 'backfillSafeguardsReady=true'])
+        docs = [d for d in yaml.safe_load_all(rendered) if d]
+        self.assertEqual(next(d for d in docs if d['kind'] == 'ClusterQueue')['spec']['queueingStrategy'], 'BestEffortFIFO')
+
     def test_runner_entire_pod_resources_and_no_host_mounts(self):
         documents = self.render('live/kubernetes/homelab-management/.terraform/gha-runner-scale-set-0.14.2.tgz',
             name='homelab-talos',namespace='arc-runners',values='config/environments/kubernetes/homelab-ci/arc-runner-values.yaml')
@@ -242,6 +281,8 @@ class Contracts(unittest.TestCase):
         self.assertEqual(requests(pod,'cpu'),4)
         self.assertEqual(requests(pod,'memory'),16*1024**3)
         self.assertEqual(pod['metadata']['labels']['kueue.x-k8s.io/queue-name'],'ci')
+        self.assertEqual(pod['metadata']['labels']['kueue.x-k8s.io/priority-class'], 'homelab-compute')
+        self.assertEqual(pod['spec']['priorityClassName'], 'homelab-nonpreempting')
         for c in pod['spec']['containers']+pod['spec']['initContainers']:
             self.assertEqual(c['resources']['requests'],c['resources']['limits'])
             self.assertIn('@sha256:',c['image'])
@@ -276,12 +317,15 @@ class Contracts(unittest.TestCase):
         manager = yaml.safe_load(config['data']['controller_manager_config.yaml'])
         self.assertEqual(manager['integrations']['frameworks'],['pod','deployment'])
         self.assertFalse(manager['manageJobsWithoutQueueName'])
+        namespaces = manager['managedJobsNamespaceSelector']['matchExpressions'][0]['values']
+        self.assertIn('homelab-services', namespaces)
         self.assertEqual(manager['resources']['excludeResourcePrefixes'], [])
         render = module('postrender','scripts/kueue-postrender.py').render
         hooks = [h for d in render(raw) if d['kind'].endswith('WebhookConfiguration') for h in d['webhooks']]
         for name in ['mpod.kb.io','vpod.kb.io','mdeployment.kb.io','vdeployment.kb.io']:
             hook = next(h for h in hooks if h['name']==name)
             self.assertEqual(hook['failurePolicy'],'Fail')
+            self.assertEqual(hook['namespaceSelector']['matchExpressions'][0]['values'], namespaces)
             self.assertEqual(hook['objectSelector']['matchExpressions'][0]['operator'],'Exists')
             if 'deployment' in name:
                 self.assertIn('object.spec.replicas != 0',hook['matchConditions'][-1]['expression'])

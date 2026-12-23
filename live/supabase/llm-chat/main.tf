@@ -1,3 +1,4 @@
+# Existing production project. The deployed name and S3 state key are stable.
 terraform {
   required_version = ">= 1.11.5"
   required_providers {

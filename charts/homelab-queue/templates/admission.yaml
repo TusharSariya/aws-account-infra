@@ -50,16 +50,30 @@ spec:
       expression: "request.namespace == 'homelab-models' ? 'ai' : request.namespace == 'homelab-jobs' ? 'argo' : 'ci'"
     - name: init
       expression: "has(object.spec.initContainers) ? object.spec.initContainers : []"
+    - name: labels
+      expression: "has(object.metadata.labels) ? object.metadata.labels : {}"
     - name: sidecars
       expression: "variables.init.filter(c, has(c.restartPolicy) && c.restartPolicy == 'Always')"
   validations:
     - expression: >-
-        variables.operational ? (!has(object.metadata.labels) || !('kueue.x-k8s.io/queue-name' in object.metadata.labels)) :
-        has(object.metadata.labels) && 'kueue.x-k8s.io/queue-name' in object.metadata.labels &&
-        object.metadata.labels['kueue.x-k8s.io/queue-name'] == variables.queue &&
-        'kueue.x-k8s.io/workload-priority-class' in object.metadata.labels &&
-        object.metadata.labels['kueue.x-k8s.io/workload-priority-class'] == 'homelab-compute'
-      message: Application compute must use its namespace LocalQueue and equal homelab-compute priority; operational Pods must stay outside Kueue.
+        variables.operational ?
+        !('kueue.x-k8s.io/queue-name' in variables.labels ||
+          'kueue.x-k8s.io/priority-class' in variables.labels ||
+          'kueue.x-k8s.io/workload-priority-class' in variables.labels) :
+        'kueue.x-k8s.io/queue-name' in variables.labels &&
+        variables.labels['kueue.x-k8s.io/queue-name'] == variables.queue &&
+        ('kueue.x-k8s.io/priority-class' in variables.labels ||
+          'kueue.x-k8s.io/workload-priority-class' in variables.labels) &&
+        (!('kueue.x-k8s.io/priority-class' in variables.labels) ||
+          variables.labels['kueue.x-k8s.io/priority-class'] == 'homelab-compute') &&
+        (!('kueue.x-k8s.io/workload-priority-class' in variables.labels) ||
+          variables.labels['kueue.x-k8s.io/workload-priority-class'] == 'homelab-compute')
+      message: Standard compute must use its namespace LocalQueue and homelab-compute priority. Operational Pods must stay outside Kueue.
+    - expression: >-
+        variables.operational ||
+        ['kueue.x-k8s.io/prebuilt-workload-name', 'kueue.x-k8s.io/pod-group-name'].all(k,
+          !(k in variables.labels || (has(object.metadata.annotations) && k in object.metadata.annotations)))
+      message: Standard compute must allow Kueue to construct its Workload from the admitted Pod.
     - expression: >-
         variables.operational || request.operation != 'CREATE' ||
         ((!has(object.spec.nodeName) || object.spec.nodeName == '') &&
@@ -73,11 +87,15 @@ spec:
         (has(object.spec.schedulingGates) && object.spec.schedulingGates.exists(g, g.name == 'kueue.x-k8s.io/admission'))
       message: Only Kueue may remove its admission gate.
     - expression: >-
-        variables.operational || ((!has(object.spec.priorityClassName) || object.spec.priorityClassName == '') &&
+        variables.operational ||
+        (('kueue.x-k8s.io/priority-class' in variables.labels ?
+          (has(object.spec.priorityClassName) && object.spec.priorityClassName == 'homelab-nonpreempting' &&
+           (!has(object.spec.preemptionPolicy) || object.spec.preemptionPolicy == 'Never')) :
+          (!has(object.spec.priorityClassName) || object.spec.priorityClassName == '')) &&
         (!has(object.spec.resources)) &&
         (object.spec.containers + variables.init).all(c, has(c.resources) && has(c.resources.requests) &&
         'cpu' in c.resources.requests && 'memory' in c.resources.requests && 'ephemeral-storage' in c.resources.requests))
-      message: Compute requires explicit container CPU/RAM/ephemeral-storage requests and default Pod priority; Pod-level resource overrides are forbidden.
+      message: Compute requires explicit container CPU/RAM/ephemeral-storage requests and zero, non-preempting Pod priority for the current label; Pod-level resource overrides are forbidden.
 {{ if not .Values.dynamic }}
 {{ range $resource, $quota := dict "cpu" .Values.cpu "memory" .Values.memory "ephemeral-storage" .Values.scratch }}
     - expression: >-
