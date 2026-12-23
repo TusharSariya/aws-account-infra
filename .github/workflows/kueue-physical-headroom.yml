@@ -1,0 +1,81 @@
+name: Protected physical interactive headroom measurement
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Plan or apply one credential-free physical measurement
+        type: choice
+        options: [plan, apply]
+        default: plan
+      worker:
+        description: Already idle, operator-frozen retained worker
+        type: choice
+        options: [talos-worker-01, talos-worker-02]
+        required: true
+      run_id:
+        description: Fresh 32-character lowercase hexadecimal run identifier
+        required: true
+        type: string
+      reviewed_digest:
+        description: Exact SHA-256 from the protected plan, required for apply
+        type: string
+
+permissions: {}
+jobs:
+  smoke:
+    if: github.repository == 'TusharSariya/aws-account-infra' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.event.repository.fork == false
+    runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    environment: prod
+    concurrency:
+      group: tofu-apply
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          tailscale: 'true'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8
+        if: runner.environment == 'github-hosted'
+        with:
+          use-cache: false
+          oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
+          audience: ${{ vars.TS_OIDC_AUDIENCE }}
+          tags: tag:github-ci
+          version: 1.102.4
+          hostname: gh-headroom-measure-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: runner.environment == 'github-hosted'
+        run: sudo tailscale set --accept-routes=true --accept-dns=false
+      - run: uv run scripts/talos-ci.py setup --acceptance --checks-only
+      - name: Review or execute the physical headroom fixture
+        env:
+          TALOS_SECRETS_B64: ${{ secrets.TALOS_SECRETS_B64 }}
+          OPERATION: ${{ inputs.operation }}
+          RUN_ID: ${{ inputs.run_id }}
+          WORKER: ${{ inputs.worker }}
+          REVIEWED_DIGEST: ${{ inputs.reviewed_digest }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ ! "$RUN_ID" =~ ^[a-f0-9]{32}$ || ( "$OPERATION" == apply && ! "$REVIEWED_DIGEST" =~ ^[a-f0-9]{64}$ ) ]]; then
+            echo "A fresh run ID and, for apply, a reviewed digest are required."
+            exit 1
+          fi
+          private=$(mktemp -d "$RUNNER_TEMP/physical-headroom.XXXXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          uv run scripts/talos-ci.py prepare --private "$private"
+          unset TALOS_SECRETS_B64
+          uv run scripts/talos-ci.py connect --private "$private"
+          uv run --with PyYAML==6.0.3 python scripts/kueue-physical-headroom.py "$OPERATION" --worker "$WORKER" \
+            --run "$RUN_ID" --revision "$GITHUB_SHA" --reviewed-digest "$REVIEWED_DIGEST" \
+            --kubeconfig "$private/kubeconfig" \
+            --kubectl "$HOME/.cache/aws-account-infra/talos/kubectl-v1.36.3"
