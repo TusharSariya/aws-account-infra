@@ -2159,11 +2159,20 @@ def test_prepare_selects_fullbackup_template_release_with_unchanged_images(monke
         for name in ("application-controller", "server", "redis", "repo-server")
     ]
 
+    # A finished Pod left by a control-plane restart is not a fifth controller.
+    leftover = {
+        "metadata": {"name": "argocd-server-old", "uid": "old",
+                     "labels": {"app.kubernetes.io/name": "argocd-server"}},
+        "spec": {"nodeName": "talos-cp-01", "containers": [{"name": "server"}]},
+        "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}],
+                   "containerStatuses": [{"name": "server", "state": {"terminated": {"exitCode": 0}}}]},
+    }
+
     def kube(action, target, *_args, **_kw):
         if action == "apply":
             assert target == "--dry-run=server"
             return None
-        return {"pods": {"items": controller}, "applications.argoproj.io": current}[target]
+        return {"pods": {"items": [*controller, leftover]}, "applications.argoproj.io": current}[target]
 
     roles = {
         name: {

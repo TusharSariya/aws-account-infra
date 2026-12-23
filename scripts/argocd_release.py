@@ -1008,7 +1008,8 @@ def prepare(private, summary, credentials):
         run("git", "diff", "--name-only", "-z", "HEAD^1", "HEAD").decode().split("\0")
     )
     adopting_any = any(x["actions"] == ["forget"] for x in summary)
-    pods = kube("get", "pods", ns="argocd")["items"]
+    # Control-plane restarts leave finished Argo CD Pods behind. They serve nothing.
+    pods = legacy_studio.nonterminal_pods(kube("get", "pods", ns="argocd")["items"])
     require(
         {p["metadata"]["labels"]["app.kubernetes.io/name"] for p in pods}
         == {
