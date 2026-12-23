@@ -46,6 +46,42 @@ def run(args, *, env=None, data=None):
     return result.stdout
 
 
+class RolloutFailure(Exception):
+    """A diagnostic composed only from fixed labels."""
+
+
+def tofu_failure(result):
+    output = (result.stdout + b"\n" + result.stderr).lower()
+    checks = (
+        (rb"accessdenied|access denied|unauthorizedoperation|not authorized|forbidden|status code: 403",
+         "AWS authorization denied"),
+        (rb"shared config profile|credential chain|valid credential sources|expiredtoken|invalidclienttokenid|unrecognizedclient",
+         "AWS credentials or profile unavailable"),
+        (rb"error acquiring the state lock|error locking state|conditionalcheckfailedexception",
+         "state lock unavailable"),
+        (rb"invalid value for (input )?variable|no value for required variable|resource precondition failed",
+         "variable or resource validation failed"),
+        (rb"backend initialization required|error configuring (the )?s3 backend|failed to load state",
+         "backend or state unavailable"),
+        (rb"failed to (load|install) provider|could not load plugin|failed to query available provider packages",
+         "provider initialization failed"),
+    )
+    for pattern, label in checks:
+        if re.search(pattern, output):
+            return label
+    return "unclassified error"
+
+
+def run_tofu(tofu, phase, arguments, env):
+    try:
+        result = subprocess.run(tofu + [phase, *arguments], env=env, capture_output=True, check=False)
+    except OSError:
+        raise RolloutFailure(f"OpenTofu {phase}: executable unavailable") from None
+    if result.returncode:
+        raise RolloutFailure(f"OpenTofu {phase}: {tofu_failure(result)}")
+    return result.stdout
+
+
 def public_config(raw, group):
     def unique_pairs(pairs):
         result = {}
@@ -236,27 +272,39 @@ def protected_rollout(args):
         raw = env.pop(secret, "")
         env.pop(variable, None)
         if raw:
-            configs[group] = public_config(raw, group)
-            env[variable] = json.dumps(configs[group])
+            try:
+                configs[group] = public_config(raw, group)
+            except (ValueError, OSError):
+                raise RolloutFailure(f"Protected input: invalid {group} configuration") from None
     if "catalog" in configs and "active" not in configs:
-        raise ValueError("Catalog backup requires the active storage input")
+        raise RolloutFailure("Protected input: catalog requires active storage configuration")
     issuers = [
         ssl.PEM_cert_to_DER_cert(role["ca_pem"].strip())
         for config in configs.values() for role in config.values()
     ]
     if len(issuers) != len(set(issuers)):
-        raise ValueError("Each role must use a separate issuer")
+        raise RolloutFailure("Protected input: issuers must be distinct across roles")
     # Ignore ambient ToFu tracing and injected arguments in this protected path.
     for name in tuple(env):
         if name.startswith(("TF_LOG", "TF_CLI_ARGS", "TOFU_LOG")):
             del env[name]
     tofu = ["tofu", f"-chdir={args.directory}"]
+    run_tofu(tofu, "init", ["-input=false", "-no-color", "-lockfile=readonly"], env)
+    for group, config in configs.items():
+        env[INPUTS[group][1]] = json.dumps(config)
     with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as temp:
         plan = str(Path(temp) / "plan")
-        run(tofu + ["plan", "-input=false", "-no-color", "-lock-timeout=60s", "-var", "aws_profile=",
-                    "-var-file", str(args.var_file), "-out", plan], env=env)
-        saved = json.loads(run(tofu + ["show", "-json", plan], env=env))
-        variables = saved.get("variables", {})
+        run_tofu(tofu, "plan", ["-input=false", "-no-color", "-lock-timeout=60s",
+                               "-var-file", str(args.var_file), "-var", "aws_profile=", "-out", plan], env)
+        try:
+            saved = json.loads(run_tofu(tofu, "show", ["-json", plan], env))
+        except (ValueError, UnicodeError):
+            raise RolloutFailure("OpenTofu show: invalid saved-plan JSON") from None
+        if not isinstance(saved, dict) or not isinstance(saved.get("variables"), dict):
+            raise RolloutFailure("OpenTofu show: invalid saved-plan structure")
+        variables = saved["variables"]
+        if variables.get("aws_profile", {}).get("value") != "":
+            raise RolloutFailure("Saved plan validation: an explicit AWS profile would override the CI identity")
         for group, (_, variable) in INPUTS.items():
             planned = variables.get(variable.removeprefix("TF_VAR_"), {}).get("value")
             expected = configs.get(group)
@@ -276,7 +324,7 @@ def protected_rollout(args):
             print("No storage changes.", flush=True)
         print(f"\nReview digest: `{digest}`", flush=True)
         if args.mode == "apply" and changes:
-            run(tofu + ["apply", "-input=false", "-no-color", "-lock-timeout=60s", plan], env=env)
+            run_tofu(tofu, "apply", ["-input=false", "-no-color", "-lock-timeout=60s", plan], env)
             print("Applied the reviewed recovery plan.", flush=True)
 
 
@@ -309,6 +357,9 @@ def main():
     args = parser.parse_args()
     try:
         args.action(args)
+    except RolloutFailure as error:
+        print(str(error), file=sys.stderr)
+        return 1
     except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
         # Never forward parsed values, raw JSON, subprocess output or filenames.
         print("Gemini active storage operation failed. Check input shape, custody files, and plan safety.", file=sys.stderr)
