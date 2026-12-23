@@ -104,6 +104,16 @@ spec:
       containers:
         - name: {{ $role }}
           image: {{ index $images (ternary "sync" $role $remote) | quote }}
+          {{- if $remote }}
+          command: [node, --import, tsx, --input-type=module, -e]
+          args:
+            - |
+{{ $.Files.Get "start-portable-remote.js" | indent 14 }}
+            - /archive/config
+            - /archive/cert.pem
+            - /archive/key.pem
+            - /remote/session
+          {{- end }}
           resources:
 {{ index $release.resources $role | toYaml | indent 12 }}
           securityContext:
@@ -116,6 +126,8 @@ spec:
             initialDelaySeconds: 45
           env:
             - {name: STUDIO_STATE_BACKEND, value: durable}
+            # All three roles share one environment-scoped DB connection budget.
+            - {name: STUDIO_DATABASE_POOL_SIZE, value: {{ ternary "2" "1" $web | quote }}}
             - name: STUDIO_DATABASE_URL
               valueFrom: {secretKeyRef: {name: {{ $app }}-database, key: url}}
             - {name: STUDIO_DATABASE_CA_FILE, value: /database/ca.crt}
@@ -159,16 +171,17 @@ spec:
             {{- end }}
             {{- if or $web $remote }}
             - name: SYNC_TOKEN
-              valueFrom: {secretKeyRef: {name: gemini-transfer, key: token}}
+              valueFrom: {secretKeyRef: {name: gemini-portable-transfer, key: token}}
             {{- end }}
             {{- if $remote }}
             - {name: MEGA_CMD, value: "1"}
             - {name: S3_REGION, value: us-east-1}
             - {name: S3_PREFIX, value: v1}
-            - {name: AWS_CONFIG_FILE, value: /remote/config}
+            - {name: HOME, value: /tmp/mega}
+            - {name: AWS_CONFIG_FILE, value: /archive/config}
             - {name: AWS_EC2_METADATA_DISABLED, value: "true"}
             - name: S3_BUCKET
-              valueFrom: {secretKeyRef: {name: gemini-remote, key: bucket}}
+              valueFrom: {secretKeyRef: {name: gemini-portable-archive, key: bucket}}
             {{- end }}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
@@ -183,7 +196,8 @@ spec:
             - {name: identity, mountPath: /identity, readOnly: true}
             {{- end }}
             {{- if $remote }}
-            - {name: remote, mountPath: /remote, readOnly: true}
+            - {name: archive, mountPath: /archive, readOnly: true}
+            - {name: mega-session, mountPath: /remote, readOnly: true}
             {{- end }}
       volumes:
         - name: tmp
@@ -210,12 +224,25 @@ spec:
         - name: identity
           projected:
             sources:
-              - serviceAccountToken: {audience: gemini-studio, expirationSeconds: 3600, path: token}
-              - configMap: {name: gemini-generation-federation}
+              - serviceAccountToken: {audience: gemini-generation, expirationSeconds: 3600, path: token}
+              - configMap:
+                  name: gemini-generation-federation
+                  items: [{key: adc.json, path: adc.json}]
         {{- end }}
         {{- if $remote }}
-        - name: remote
-          secret: {secretName: gemini-remote, defaultMode: 0440}
+        - name: archive
+          secret:
+            secretName: gemini-portable-archive
+            defaultMode: 0440
+            items:
+              - {key: config, path: config}
+              - {key: cert.pem, path: cert.pem}
+              - {key: key.pem, path: key.pem}
+        - name: mega-session
+          secret:
+            secretName: gemini-portable-mega
+            defaultMode: 0440
+            items: [{key: session, path: session}]
         {{- end }}
 {{- end }}
 {{- end }}

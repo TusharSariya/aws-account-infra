@@ -340,7 +340,11 @@ def test_portable_storage_credentials_are_scoped_to_the_consuming_pods():
             "gemini-generation-database",
             "gemini-generation-active-objects",
         },
-        "gemini-sync-owner": {"gemini-sync-owner-database", "gemini-remote"},
+        "gemini-sync-owner": {
+            "gemini-sync-owner-database",
+            "gemini-portable-archive",
+            "gemini-portable-mega",
+        },
     }
     for name, expected in allowed.items():
         pod = docs["Deployment", name]["spec"]["template"]["spec"]
@@ -361,5 +365,61 @@ def test_portable_storage_credentials_are_scoped_to_the_consuming_pods():
             if mount.get("readOnly") is True
         } >= {volume["name"] for volume in pod["volumes"] if "secret" in volume}
         credentials = env["AWS_CONFIG_FILE"]["value"]
-        assert credentials == ("/remote/config" if name == "gemini-sync-owner" else "/objects/config")
+        assert credentials == ("/archive/config" if name == "gemini-sync-owner" else "/objects/config")
         assert all("recovery" not in secret and "migration" not in secret for secret in secrets)
+
+
+def test_portable_generation_and_mega_identity_boundaries():
+    docs = render(**portable_values())
+    deployments = ("gemini-studio", "gemini-generation", "gemini-sync-owner")
+    pods = {
+        name: docs["Deployment", name]["spec"]["template"]["spec"]
+        for name in deployments
+    }
+
+    def environment(name):
+        return {entry["name"]: entry for entry in pods[name]["containers"][0]["env"]}
+
+    def volumes(name):
+        return {volume["name"]: volume for volume in pods[name]["volumes"]}
+
+    generation = volumes("gemini-generation")["identity"]["projected"]["sources"]
+    token, config = generation
+    assert token["serviceAccountToken"] == {
+        "audience": "gemini-generation", "expirationSeconds": 3600, "path": "token",
+    }
+    assert config["configMap"] == {
+        "name": "gemini-generation-federation",
+        "items": [{"key": "adc.json", "path": "adc.json"}],
+    }
+    assert all("identity" not in volumes(name) for name in ("gemini-studio", "gemini-sync-owner"))
+
+    remote = pods["gemini-sync-owner"]
+    assert volumes("gemini-sync-owner")["mega-session"]["secret"] == {
+        "secretName": "gemini-portable-mega", "defaultMode": 288,
+        "items": [{"key": "session", "path": "session"}],
+    }
+    assert volumes("gemini-sync-owner")["archive"]["secret"]["secretName"] == "gemini-portable-archive"
+    assert environment("gemini-sync-owner")["AWS_CONFIG_FILE"]["value"] == "/archive/config"
+    assert environment("gemini-sync-owner")["HOME"]["value"] == "/tmp/mega"
+    assert "gemini-remote" not in str(remote)
+    for name in ("gemini-sync-owner", "gemini-studio"):
+        assert environment(name)["SYNC_TOKEN"]["valueFrom"]["secretKeyRef"] == {
+            "name": "gemini-portable-transfer", "key": "token",
+        }
+    container = remote["containers"][0]
+    assert container["command"] == ["node", "--import", "tsx", "--input-type=module", "-e"]
+    assert container["args"][0].strip() == (CHART / "start-portable-remote.js").read_text().strip()
+    assert container["args"][1:] == ["/archive/config", "/archive/cert.pem", "/archive/key.pem", "/remote/session"]
+    assert all(
+        "gemini-portable-mega" not in str(obj) and "gemini-portable-archive" not in str(obj)
+        for (kind, name), obj in docs.items()
+        if (kind, name) != ("Deployment", "gemini-sync-owner")
+    )
+
+    assert [int(environment(name)["STUDIO_DATABASE_POOL_SIZE"]["value"]) for name in deployments] == [2, 1, 1]
+    jobs = docs["ConfigMap", "gemini-background-jobs"]["data"]
+    assert all(
+        all(key not in template for key in ("STUDIO_DATABASE_URL", "gemini-generation-federation", "gemini-portable-transfer"))
+        for template in jobs.values()
+    )
