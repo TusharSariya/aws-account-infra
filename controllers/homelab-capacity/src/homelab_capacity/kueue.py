@@ -174,6 +174,8 @@ def pending_hosts(workload):
         ("arc-runners", "ci"),
         ("homelab-jobs", "argo"),
         ("homelab-models", "ai"),
+        ("homelab-services", "homelab-interactive"),
+        ("homelab-services", "homelab-background"),
     }:
         return set()
     selectors = [

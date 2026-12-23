@@ -16,7 +16,7 @@ def render(documents):
                     continue
                 hook['namespaceSelector'] = {'matchExpressions': [dict(
                     key='kubernetes.io/metadata.name', operator='In',
-                    values=['homelab-models', 'homelab-jobs', 'arc-runners'])]}
+                    values=['homelab-models', 'homelab-jobs', 'arc-runners', 'homelab-services'])]}
                 hook['objectSelector'] = {'matchExpressions': [dict(
                     key='kueue.x-k8s.io/queue-name', operator='Exists')]}
                 if any('deployments' in rule.get('resources', []) for rule in rules):

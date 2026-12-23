@@ -1,0 +1,8 @@
+{{- /* The existing Gemini Studio release owns gemini-studio. */ -}}
+{{- range $name := list "open-webui" "litellm" "gemini-generation" "gemini-compression" "gemini-sync" }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: {{ $name }}, namespace: homelab-services}
+automountServiceAccountToken: false
+{{- end }}

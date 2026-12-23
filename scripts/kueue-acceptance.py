@@ -130,8 +130,8 @@ def main():
     def create(suffix, resources=SMALL, *, seconds=600):
         name = 'queue-proof-' + run_id + '-' + suffix
         pod = {'apiVersion':'v1','kind':'Pod','metadata':{'name':name,'namespace':'homelab-jobs','labels':{
-            'homelab/acceptance-run':run_id,'kueue.x-k8s.io/queue-name':'argo','kueue.x-k8s.io/workload-priority-class':'homelab-compute'}},
-            'spec':{'restartPolicy':'Never','terminationGracePeriodSeconds':1,'automountServiceAccountToken':False,'serviceAccountName':'homelab-job',
+            'homelab/acceptance-run':run_id,'kueue.x-k8s.io/queue-name':'argo','kueue.x-k8s.io/priority-class':'homelab-compute'}},
+            'spec':{'priorityClassName':'homelab-nonpreempting','restartPolicy':'Never','terminationGracePeriodSeconds':1,'automountServiceAccountToken':False,'serviceAccountName':'homelab-job',
                     'nodeSelector': {HOSTNAME: args.worker},
                     'schedulingGates':[{'name':'kueue.x-k8s.io/admission'}],
                     'securityContext':{'runAsNonRoot':True,'runAsUser':8737,'seccompProfile':{'type':'RuntimeDefault'}},
