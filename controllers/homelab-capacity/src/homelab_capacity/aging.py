@@ -151,11 +151,13 @@ def observe_batch_protection(
     now,
     profiles=None,
     native_only=False,
+    deployments=(),
     thresholds=Thresholds(),
 ):
     """Map trusted cluster observations into the durable planner's standard ledger."""
     from collections import defaultdict
 
+    from .aging_deployment import MODEL_NAMESPACE, deployment_source
     from .aging_native import LANES, NAMESPACE, job_owner
     from .capacity import quantity
     from .config import INVENTORY
@@ -231,12 +233,19 @@ def observe_batch_protection(
         gate = metadata.get("annotations", {}).get("kueue.x-k8s.io/admission-gated-by")
         if gate and gate != ADMISSION_GATE:
             continue
-        if native_only and (
-            metadata["namespace"] != NAMESPACE
-            or not job_owner(workload)
-            or (gate != ADMISSION_GATE and spec.get("queueName") not in LANES.values())
-        ):
-            continue
+        if native_only:
+            if metadata["namespace"] == MODEL_NAMESPACE:
+                if not deployment_source(workload, objects, deployments):
+                    continue
+            elif (
+                metadata["namespace"] != NAMESPACE
+                or not job_owner(workload)
+                or (
+                    gate != ADMISSION_GATE
+                    and spec.get("queueName") not in LANES.values()
+                )
+            ):
+                continue
         podsets = spec.get("podSets", [])
         requests = {r: Decimal(0) for r in RESOURCES}
         for podset in podsets:

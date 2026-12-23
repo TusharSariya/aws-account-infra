@@ -72,15 +72,25 @@ filesystem protections in place.
 
 ## Activation
 
-1. Use a fresh protected management plan from the exact intended revision.
-   Verify the already deployed alias-aware coordinator image, Kueue
-   0.19.6, host identities, the normal protected apply runner and absence
+1. Verify the ready `retained-host-coordinator` Pod uses the reviewed
+   alias-aware image. The coordinator image pinned in #550 contains
+   protected flavor accounting and the standalone quota partitioner.
+   If the active image predates this support, use a protected management
+   plan that changes only the image while the existing queue shapes are
+   still in place. The management configuration applies the queue before
+   the coordinator when both releases change. Verify the replacement
+   writer is ready, has loaded its configuration and has restored the
+   current quota and admission check before planning the alias stage.
+   Use a fresh protected plan from the exact intended revision. Verify
+   Kueue 0.19.6, host identities, the protected apply runner and absence
    of competing deployments. Quiesce producer submissions and wait for
    active work before structural changes. Apply the alias-only stage with
    an empty reserve, StrictFIFO and the native Job gate still closed.
-   Check protected aliases are zero, standard quota and normal admission
-   recover, policy type-check warnings are empty, no new preemption is
-   enabled, and the registry/data/Chat/Studio services stay healthy.
+   Wait for the coordinator rollout and Kueue to observe the current
+   queue generation. Check both protected aliases are zero for all four
+   resources, standard quota and normal admission recover, policy
+   type-check warnings are empty, preemption remains disabled, and the
+   registry/data/Chat/Studio services stay healthy.
 2. Before assigning protected quota, review workloads admitted under the
    previous limits. Wait for any reservation that would exceed its new
    standard ceiling. Verify a genuine approved app opts into the exact
@@ -95,7 +105,11 @@ filesystem protections in place.
    prerequisites before changing their application releases. Keep the
    current writer and StrictFIFO for this phase.
 3. Adopt shared quota in a separate drained maintenance window after the
-   aging actuator tests and rollback rehearsal. Stop new producers,
+   aging actuator tests and rollback rehearsal. Before enabling a reviewed
+   Deployment, publish and verify a coordinator image containing its UID
+   handoff code and pin it through a separate protected management plan.
+   Confirm the new writer runs with the current standalone queue before
+   planning Cohort adoption. Stop new producers,
    including native dispatch. Hold `homelab-compute` using `Hold`, leave any
    running reservation to finish, and confirm Kueue observes the hold.
    Pause the standalone writer through the reviewed coordinator mode
@@ -115,18 +129,51 @@ filesystem protections in place.
 4. Keep StrictFIFO until the sustained-arrival test for #255, native
    Gemini aging and registered non-native aging all pass. Start with the
    600/1200/1800 second selection, protection and alert thresholds.
-   Issue #255's historical Pod is 31.25 CPU, 77 GiB RAM, 1 GiB scratch and
-   one slot. The raw capacity ceiling alone can accommodate that shape
-   after reserve, but a live profile must retain this budget after
-   platform commitments and honor the Pod's real placement. The historical
-   release was removed from tracked infrastructure. A dormant former
-   Deployment is not a reviewed activation target. Use an equivalent
-   isolated reviewed producer to prove the regression and separately
-   establish which production producer may use the actuator.
+   Recheck the measured capacity and producer requirements below before
+   registering any Deployment.
 5. Enable the reviewed protected producer registration and BestEffortFIFO
    together with its safeguard, only after the gates above. Enable native
    dispatcher Jobs and its aging gate only after the policy, grant, queues
    and coordinator have been verified end to end.
+
+## Deployment capacity for #255
+
+The dormant `homelab-models/ai-runtime` Deployment is pinned to Worker 02
+and remains outside tracked infrastructure. Its four regular containers
+request 31.25 CPU, 77 GiB memory, and 1 GiB ephemeral storage combined.
+The sequential init container requests 100m CPU, 64 MiB memory, and
+16 MiB ephemeral storage. Those requests fall below the combined regular
+requests for every resource, so the effective Pod uses the regular
+totals and one Pod slot.
+
+| Worker 02 budget | CPU | Memory | Ephemeral storage | Pods |
+| --- | ---: | ---: | ---: | ---: |
+| Staged raw ceiling after the proposed reserve | 35.95 | 82.73 GiB | 1,147,479,123,281 B | 107 |
+| Effective budget observed 2026-12-22 before reserve | 28.730 | 71.54 GiB | 1,112,881,587,537 B | 92 |
+| Same effective budget after the proposed reserve | 26.730 | 60.54 GiB | 1,103,217,911,121 B | 89 |
+| Minimum effective budget before reserve for this Pod | 33.25 | 88 GiB | 10 GiB | 4 |
+
+The measured budget falls short by 4.52 CPU and 16.46 GiB after reserve.
+It also falls short without reserve. Worker 01 had enough measured
+capacity after reserve, but the hostname constraint and its disposable
+scratch role exclude it. The aging observer leaves the source outside
+the eligibility clock at the measured budget, and the wake planner
+does not wake a worker for it. A local capacity regression exercises
+each of the four minimum resource boundaries and starts the clock only
+when Worker 02 meets all four.
+
+A registered Deployment must use the `Recreate` strategy. With one
+replica, a rolling update keeps the old Pod until its replacement is
+Ready, while the old Pod still holds the only aging grant and its quota.
+The replacement can then stay gated indefinitely. The same single grant
+means a second registered Pod or a gated native Job gets no starvation
+protection while an admitted Deployment Pod runs. Native Jobs that fit
+are still released to the standard queue.
+
+Keep the Deployment registration empty until an approved producer
+fits after platform commitments and reserve. For this unchanged shape,
+require a fresh Worker 02 measurement at or above all four minima.
+A changed request, placement or producer needs its own review.
 
 ## Contention smoke and rollback
 

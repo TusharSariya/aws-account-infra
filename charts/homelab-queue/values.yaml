@@ -34,3 +34,4 @@ geminiJobs:
 batchAging:
   nativeGemini: false
   sharedCohort: false
+  deployments: []

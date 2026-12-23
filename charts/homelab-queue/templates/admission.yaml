@@ -61,7 +61,12 @@ spec:
           'kueue.x-k8s.io/priority-class' in variables.labels ||
           'kueue.x-k8s.io/workload-priority-class' in variables.labels) :
         'kueue.x-k8s.io/queue-name' in variables.labels &&
-        variables.labels['kueue.x-k8s.io/queue-name'] == variables.queue &&
+        (variables.labels['kueue.x-k8s.io/queue-name'] == variables.queue
+{{- if .Values.batchAging.deployments }}
+          || (request.namespace == 'homelab-models' &&
+              variables.labels['kueue.x-k8s.io/queue-name'] in ['homelab-aging-primary', 'homelab-aging-secondary'])
+{{- end }}
+        ) &&
         ('kueue.x-k8s.io/priority-class' in variables.labels ||
           'kueue.x-k8s.io/workload-priority-class' in variables.labels) &&
         (!('kueue.x-k8s.io/priority-class' in variables.labels) ||
