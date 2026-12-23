@@ -995,6 +995,11 @@ def test_snapshot_checks_real_parked_chart_inventory(monkeypatch, parked_chat, s
     assert evidence["parked"]["deployments"] == dict(zip(cut.NAMES, cut.NAMES))
     assert len(policy_checks) == int(grouped)
 
+    # The deployment preflight exempts a serving grouped Pod; Chat itself still parks.
+    objects["get", "lease", cut.GATEWAY]["metadata"]["annotations"].pop(cut.DRAIN)
+    with pytest.raises(ValueError, match="maintenance fence"):
+        ar.snapshot("llm-chat", False, after=not grouped, parked_release=not grouped)
+
 
 def test_staged_studio_policy_and_destination_are_isolated():
     from copy import deepcopy

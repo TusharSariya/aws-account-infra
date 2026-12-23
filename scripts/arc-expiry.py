@@ -23,6 +23,12 @@ def command(args, value=None):
     return result.stdout
 
 
+def standard_flavors(queue):
+    """Standard blockers cannot use the protected interactive aliases."""
+    return [f for g in queue['spec']['resourceGroups'] for f in g['flavors']
+            if not f['name'].endswith('-protected')]
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -79,7 +85,7 @@ def start(private, ref):
                   state='starting', ref=ref, github_run=None, candidates=[])
     from kueue_capacity import quantity
     queue = json.loads(kubectl(private, 'get', 'clusterqueue', 'homelab-compute', '-o', 'json'))
-    flavors = [f for g in queue['spec']['resourceGroups'] for f in g['flavors']]
+    flavors = standard_flavors(queue)
     if queue['spec']['queueingStrategy'] not in ('BestEffortFIFO', 'StrictFIFO'):
         raise ValueError('Deploy the dynamic queue first')
     resources = {'cpu': '1', 'memory': '64Mi', 'ephemeral-storage': '16Mi'}

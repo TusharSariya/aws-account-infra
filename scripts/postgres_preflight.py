@@ -8,6 +8,26 @@ import yaml
 from kueue_capacity import quantity
 
 
+def serving_chat(pod, get):
+    """The healthy grouped Chat Pod is a service, like the split layout's unqueued Pods."""
+    meta, spec, status = pod['metadata'], pod.get('spec', {}), pod.get('status', {})
+    labels = meta.get('labels', {})
+    owner = next((o for o in meta.get('ownerReferences', []) if o.get('controller')), {})
+    if not (meta.get('namespace') == 'homelab-services' and not meta.get('deletionTimestamp') and
+            labels.get('app') == 'open-webui' and
+            labels.get('kueue.x-k8s.io/queue-name') == 'homelab-interactive' and
+            labels.get('kueue.x-k8s.io/priority-class') == 'homelab-interactive' and
+            spec.get('priorityClassName') == 'homelab-nonpreempting' and
+            spec.get('serviceAccountName') == 'open-webui' and
+            owner.get('kind') == 'ReplicaSet' and status.get('phase') == 'Running' and
+            any(c['type'] == 'Ready' and c['status'] == 'True' for c in status.get('conditions', []))):
+        return False
+    replicaset = get('get', 'replicaset', owner['name'], '-n', 'homelab-services')['metadata']
+    return replicaset.get('uid') == owner.get('uid') and any(
+        o.get('controller') and o.get('kind') == 'Deployment' and o.get('name') == 'open-webui'
+        for o in replicaset.get('ownerReferences', []))
+
+
 def verify(kubectl, run):
     def get(*args):
         return json.loads(run([kubectl, '--request-timeout=30s', *args, '-o', 'json']))
@@ -29,7 +49,8 @@ def verify(kubectl, run):
                 labels.get('actions.github.com/repository') == repository[1]):
             continue
         if (pod.get('status', {}).get('phase') not in ('Succeeded', 'Failed') and
-                ('kueue.x-k8s.io/queue-name' in labels or labels.get('app') == 'ai-runtime')):
+                ('kueue.x-k8s.io/queue-name' in labels or labels.get('app') == 'ai-runtime') and
+                not serving_chat(pod, get)):
             raise ValueError('Wait for active AI/CI work to finish; deployment never interrupts it')
     runtime = get('get', 'deployment', 'ai-runtime', '-n', 'homelab-models')
     if runtime['spec'].get('replicas', 1) != 0:

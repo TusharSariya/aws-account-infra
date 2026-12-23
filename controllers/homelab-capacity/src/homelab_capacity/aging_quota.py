@@ -2,6 +2,12 @@
 
 from decimal import Decimal
 
+from .aging_deployment import (
+    MODEL_NAMESPACE,
+    deployment_handoff,
+    deployment_source,
+    reserve_deployment_grant,
+)
 from .aging_native import GRANT, LANES, NAMESPACE
 from .capacity import quantity
 from .effective import RESOURCES
@@ -248,7 +254,10 @@ def reclaim_native_grant(kube, lane, grant, objects):
     ):
         return False
     data = grant.get("data", {})
-    if not data.get("jobUID") or data.get("queue") != lane["metadata"]["name"]:
+    if (
+        not (data.get("jobUID") or data.get("podUID"))
+        or data.get("queue") != lane["metadata"]["name"]
+    ):
         return False
     if any(
         job["metadata"]["uid"] == data["jobUID"]
@@ -259,10 +268,17 @@ def reclaim_native_grant(kube, lane, grant, objects):
         for job in objects["jobs"]
     ):
         return False
+    if data.get("podUID") and any(
+        pod["metadata"]["uid"] == data["podUID"]
+        and pod.get("status", {}).get("phase") not in {"Succeeded", "Failed"}
+        for pod in objects["pods"]
+    ):
+        return False
+    owner_uid = data.get("jobUID") or data.get("podUID")
     for workload in objects["workloads"]:
         meta, status = workload["metadata"], workload.get("status", {})
         related = meta["uid"] == data.get("workloadUID") or any(
-            o["uid"] == data["jobUID"] for o in meta.get("ownerReferences", [])
+            o["uid"] == owner_uid for o in meta.get("ownerReferences", [])
         )
         reserved = status.get("admission", {}).get("clusterQueue") == data["queue"]
         if (related or reserved) and not finished(workload):
@@ -287,12 +303,21 @@ def reclaim_native_grant(kube, lane, grant, objects):
 
 
 def reconcile_native_aging(
-    kube, objects, budgets, headroom, plan, ready, profiles=None, registry_ready=True
+    kube,
+    objects,
+    budgets,
+    headroom,
+    plan,
+    ready,
+    profiles=None,
+    registry_ready=True,
+    *,
+    deployments=(),
 ):
     """Actuate only the current UID, with all unknown or unavailable lanes held."""
     from .aging_native import native_handoff, release_standard_job, reserve_native_grant
-    from .kueue import unreserved_demand
     from .feasibility import podset_requests
+    from .kueue import unreserved_demand
 
     grant = kube.get("configmaps", GRANT, NAMESPACE)
     data = grant.get("data", {})
@@ -304,6 +329,28 @@ def reconcile_native_aging(
     else:
         selected = plan.worker if plan and plan.protected else None
         uid = plan.uid if selected else None
+    fitting = []
+    if not uid and deployments:
+        fitting_workers = {}
+        unreserved_demand(
+            objects,
+            {h: budgets[h] for h in ready if h in budgets},
+            awake=ready,
+            profiles=profiles,
+            headroom=headroom,
+            fitting=fitting,
+            fitting_workers=fitting_workers,
+            registry_ready=registry_ready,
+        )
+        for candidate in fitting:
+            if not deployment_source(candidate, objects, deployments):
+                continue
+            candidate_uid = candidate["metadata"]["uid"]
+            assigned = fitting_workers[candidate_uid]
+            if len(assigned) == 1:
+                uid = candidate_uid
+                selected = next(iter(assigned))
+                break
     if selected not in ready:
         selected = None
     target = next(
@@ -311,7 +358,7 @@ def reconcile_native_aging(
         None,
     )
     if target and (
-        target["metadata"].get("namespace") != NAMESPACE
+        target["metadata"].get("namespace") not in {NAMESPACE, MODEL_NAMESPACE}
         or target["metadata"].get("deletionTimestamp")
         or any(
             c["type"] == "Admitted" and c["status"] == "True"
@@ -322,60 +369,96 @@ def reconcile_native_aging(
     ):
         target = None
     requests = None
+    source_pod = None
     if target:
         from .aging import ADMISSION_GATE
         from .aging_native import job_owner
 
-        owner = job_owner(target)
-        annotation = (
-            target["metadata"]
-            .get("annotations", {})
-            .get("kueue.x-k8s.io/admission-gated-by")
-        )
-        if owner and (
-            data.get("jobUID") == owner["uid"]
-            if data.get("jobUID")
-            else annotation == ADMISSION_GATE
-        ):
-            job = next(
-                (j for j in objects["jobs"] if j["metadata"]["uid"] == owner["uid"]),
-                None,
+        if target["metadata"]["namespace"] == MODEL_NAMESPACE:
+            source_pod = deployment_source(
+                target, objects, deployments, routed=bool(data.get("podUID"))
             )
             if (
-                job
-                and not job["metadata"].get("deletionTimestamp")
-                and job["spec"].get("suspend")
+                source_pod
+                and data.get("podUID")
+                and data["podUID"] != source_pod["metadata"]["uid"]
             ):
-                requests = dict.fromkeys(RESOURCES, Decimal(0))
-                for podset in target["spec"].get("podSets", []):
-                    for resource, amount in podset_requests(podset).items():
-                        if resource not in requests and amount:
-                            raise ValueError("Unexpected native aged resource")
-                        if resource in requests:
-                            requests[resource] += amount
+                source_pod = None
+            eligible_source = source_pod is not None
+        else:
+            owner = job_owner(target)
+            annotation = (
+                target["metadata"]
+                .get("annotations", {})
+                .get("kueue.x-k8s.io/admission-gated-by")
+            )
+            eligible_source = False
+            if owner and (
+                data.get("jobUID") == owner["uid"]
+                if data.get("jobUID")
+                else annotation == ADMISSION_GATE
+            ):
+                job = next(
+                    (
+                        j
+                        for j in objects["jobs"]
+                        if j["metadata"]["uid"] == owner["uid"]
+                    ),
+                    None,
+                )
+                eligible_source = bool(
+                    job
+                    and not job["metadata"].get("deletionTimestamp")
+                    and job["spec"].get("suspend")
+                )
+        if eligible_source:
+            requests = dict.fromkeys(RESOURCES, Decimal(0))
+            for podset in target["spec"].get("podSets", []):
+                for resource, amount in podset_requests(podset).items():
+                    if resource not in requests and amount:
+                        raise ValueError("Unexpected aged resource")
+                    if resource in requests:
+                        requests[resource] += amount
+    # A Deployment Pod runs indefinitely and keeps its grant. Once admitted it
+    # no longer needs protection, so it must not hold back other gated work.
+    parked = bool(data.get("podUID")) and any(
+        w["metadata"]["uid"] == data.get("workloadUID")
+        and not finished(w)
+        and any(
+            c["type"] == "Admitted" and c["status"] == "True"
+            for c in w.get("status", {}).get("conditions", [])
+        )
+        for w in objects["workloads"]
+    )
+    idle = not any(data.values()) or parked
     armed = reconcile_shared_quotas(
         kube,
         budgets,
         headroom,
         selected=selected if requests else None,
         requests=requests,
-        ordinary_ready=not any(data.values()) and not target,
+        ordinary_ready=idle and not target,
     )
     if armed and target and not target.get("status", {}).get("admission"):
+        if source_pod:
+            token = reserve_deployment_grant(kube, target, source_pod, selected)
+            if token:
+                return deployment_handoff(kube, target, source_pod, token, selected)
+            return None
         token = reserve_native_grant(kube, target, selected)
         if token:
             return native_handoff(kube, target, token, selected)
-    if armed and not target and not any(data.values()):
-        fitting = []
-        unreserved_demand(
-            objects,
-            {host: budgets[host] for host in ready if host in budgets},
-            awake=ready,
-            profiles=profiles,
-            headroom=headroom,
-            fitting=fitting,
-            registry_ready=registry_ready,
-        )
+    if armed and not target and idle:
+        if not deployments or parked:
+            unreserved_demand(
+                objects,
+                {host: budgets[host] for host in ready if host in budgets},
+                awake=ready,
+                profiles=profiles,
+                headroom=headroom,
+                fitting=fitting,
+                registry_ready=registry_ready,
+            )
         return release_standard_job(kube, fitting)
     if data.get("workloadUID") and not requests and data.get("queue") in LANES.values():
         lane = kube.get(QUEUE_RESOURCE, data["queue"])
