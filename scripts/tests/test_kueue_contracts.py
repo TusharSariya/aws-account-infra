@@ -69,7 +69,7 @@ class Contracts(unittest.TestCase):
         self.assertEqual(sorted(chart['gateways']), sorted(g['name'] for g in gateways if g['namespace'] == 'homelab-models'))
         self.assertEqual(sorted(chart['services']), [])
         policy = next(d for d in self.render('charts/homelab-queue', values='config/environments/kubernetes/homelab-ci/pool-values.yaml')
-                      if d['kind'] == 'ValidatingAdmissionPolicy')
+                      if d['kind'] == 'ValidatingAdmissionPolicy' and d['metadata']['name'] == 'homelab-compute-admission')
         operational = next(v['expression'] for v in policy['spec']['variables'] if v['name'] == 'operational')
         for name in chart['gateways'] + chart['services']:
             self.assertIn('"%s"' % name, operational)

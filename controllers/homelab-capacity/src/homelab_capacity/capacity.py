@@ -5,22 +5,30 @@ import re
 
 
 def quantity(value):
-    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([a-zA-Z]*)", str(value))
+    match = re.fullmatch(r"(\+?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))([eE][+-]?[0-9]+|[a-zA-Z]*)", str(value))
     if not match:
         raise ValueError("Unsupported Kubernetes quantity: " + str(value))
     number, unit = match.groups()
     scales = {
         "": 1,
-        "m": Decimal(".001"),
+        "n": Decimal("1e-9"),
+        "u": Decimal("1e-6"),
+        "m": Decimal("1e-3"),
         "Ki": 1024,
         "Mi": 1024**2,
         "Gi": 1024**3,
         "Ti": 1024**4,
+        "Pi": 1024**5,
+        "Ei": 1024**6,
         "k": 1000,
         "M": 1000**2,
         "G": 1000**3,
         "T": 1000**4,
+        "P": 1000**5,
+        "E": 1000**6,
     }
+    if re.fullmatch(r"[eE][+-]?[0-9]+", unit):
+        return Decimal(number + unit)
     if unit not in scales:
         raise ValueError("Unsupported Kubernetes quantity suffix: " + unit)
     return Decimal(number) * scales[unit]

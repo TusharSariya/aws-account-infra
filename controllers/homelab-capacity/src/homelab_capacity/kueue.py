@@ -1,5 +1,6 @@
 """Kueue admission protocol for retained, bounded worker capacity."""
 
+from collections import defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -15,18 +16,23 @@ PROTECTED_FLAVORS = {
     f"{flavor}-protected": host for flavor, host in STANDARD_FLAVORS.items()
 }
 FLAVORS = STANDARD_FLAVORS | PROTECTED_FLAVORS
+PROTECTED_TAINT = "homelab.tfdraw.dev/interactive-headroom"
 
 
-def queue_order(workload):
-    """Match the retained queue's Kueue priority, requeue timestamp and UID order."""
-    meta, spec = workload["metadata"], workload.get("spec", {})
+def interactive_priority(workload):
+    spec = workload.get("spec", {})
     ref = spec.get("priorityClassRef") or {}
-    interactive = (
+    return (
         ref.get("name") == "homelab-interactive"
         and ref.get("group") == "kueue.x-k8s.io"
         and ref.get("kind") == "WorkloadPriorityClass"
         and spec.get("priority") == 1000
     )
+
+
+def queue_order(workload):
+    """Match the retained queue's Kueue priority, requeue timestamp and UID order."""
+    meta = workload["metadata"]
     timestamp = meta.get("creationTimestamp", "")
     for condition in workload.get("status", {}).get("conditions", []):
         if (
@@ -37,7 +43,16 @@ def queue_order(workload):
             timestamp = condition.get("lastTransitionTime", timestamp)
             break
     # Kubernetes serializes these timestamps in UTC RFC 3339.
-    return (-1000 if interactive else 0, timestamp, meta["uid"])
+    return (-1000 if interactive_priority(workload) else 0, timestamp, meta["uid"])
+
+
+def interactive_headroom(pool):
+    config = pool.get("interactiveHeadroom", {})
+    return config.get("byWorker", {}) if config.get("flavorsEnabled") else {}
+
+
+def protected_quota(total, requested):
+    return {r: min(amount, quantity(requested.get(r, 0))) for r, amount in total.items()}
 
 
 def finished(workload):
@@ -188,10 +203,7 @@ def partition_quotas(queue, budgets, headroom):
         }
         if any(usage[standard][r] + usage[protected][r] > total[r] for r in RESOURCES):
             continue
-        target_protected = {
-            r: min(total[r], quantity(headroom.get(host, {}).get(r, 0)))
-            for r in RESOURCES
-        }
+        target_protected = protected_quota(total, headroom.get(host, {}))
         target_standard = {r: total[r] - target_protected[r] for r in RESOURCES}
         for flavor, other, target in (
             (standard, protected, target_standard),
@@ -331,70 +343,98 @@ def unreserved_demand(
     unavailable=frozenset(),
     awake=frozenset(),
     recovering=frozenset(),
+    profiles=None,
+    headroom=None,
 ):
-    """Prefer fitting awake hosts, then sleeping hosts in retained flavor order."""
-    from .capacity import requests
-    from .effective import eligible
+    """Wake only when reviewed placement and a measured budget both fit."""
+    from .feasibility import available_budget, placement
 
-    nodes = {
-        host: next(
-            (n for n in objects["nodes"] if n["metadata"]["name"] == entry["node"]),
-            None,
+    def permits_protected(podset, flavor):
+        if flavor not in PROTECTED_FLAVORS:
+            return True
+        return protected_producer and any(
+            toleration.get("key") == PROTECTED_TAINT
+            and toleration.get("operator", "Equal") == "Equal"
+            and toleration.get("value") == "true"
+            and toleration.get("effect") == "NoSchedule"
+            for toleration in podset["template"]["spec"].get("tolerations", [])
         )
-        for host, entry in INVENTORY.items()
-    }
-    free = {
-        h: {r: quantity(potential.get(h, {}).get(r, "0")) for r in RESOURCES}
-        for h in nodes
-    }
-    for w in objects["workloads"]:
-        if not owned(w) or finished(w):
+
+    usage = defaultdict(lambda: defaultdict(Decimal))
+    for workload in objects["workloads"]:
+        if not owned(workload) or finished(workload):
             continue
-        for a in w.get("status", {}).get("admission", {}).get("podSetAssignments", []):
-            for r in RESOURCES:
-                flavor = a.get("flavors", {}).get(r)
-                if flavor in FLAVORS:
-                    free[FLAVORS[flavor]][r] -= quantity(
-                        a.get("resourceUsage", {}).get(
-                            r, a.get("count", 1) if r == "pods" else 0
-                        )
+        for assignment in workload["status"]["admission"].get("podSetAssignments", []):
+            for resource, flavor in assignment.get("flavors", {}).items():
+                if flavor not in FLAVORS:
+                    continue
+                usage[flavor][resource] += quantity(
+                    assignment.get("resourceUsage", {}).get(
+                        resource, assignment.get("count", 1) if resource == "pods" else 0
                     )
-    demand = set()
-    pending = (w for w in objects["workloads"] if pending_hosts(w))
-    for w in sorted(pending, key=queue_order):
-        podsets = w.get("spec", {}).get("podSets", [])
-        candidates = [
-            h
-            for h in WAKE_ORDER
-            if h not in unavailable
-            and nodes[h]
-            and potential.get(h)
-            and all(eligible(p["template"]["spec"], nodes[h]) for p in podsets)
-        ]
-        if not candidates:
+                )
+
+    nodes = {node["metadata"]["name"]: node for node in objects["nodes"]}
+    workers, free = {}, {}
+    standard_flavor = {host: flavor for flavor, host in STANDARD_FLAVORS.items()}
+    ordered_hosts = sorted(WAKE_ORDER, key=lambda host: (host not in awake, host not in recovering))
+    for host in ordered_hosts:
+        name = INVENTORY[host]["node"]
+        node, sample = nodes.get(name), potential.get(host)
+        if (
+            host in unavailable or not node or not sample
+            or node.get("spec", {}).get("unschedulable", False)
+        ):
             continue
-        amounts = {
-            r: sum(
-                (
-                    quantity(p.get("count", 1))
-                    * (1 if r == "pods" else requests(p["template"], r))
-                    for p in podsets
-                ),
-                quantity(0),
+        status = node.get("status", {})
+        if any(
+            condition["type"] in {"MemoryPressure", "DiskPressure", "PIDPressure"}
+            and condition["status"] == "True"
+            for condition in status.get("conditions", [])
+        ):
+            continue
+        budget = available_budget(sample)
+        reviewed = (profiles or {}).get(name, {})
+        allocatable = status.get("allocatable", {})
+        for resource in budget:
+            ceiling = min(
+                quantity(bound[resource])
+                for bound in (sample, reviewed, allocatable)
+                if resource in bound
             )
-            for r in RESOURCES
-        }
-        fits = [
-            h for h in candidates if all(amounts[r] <= free[h][r] for r in RESOURCES)
-        ]
-        if not fits:
+            budget[resource] = ceiling
+        standard = standard_flavor[host]
+        protected = f"{standard}-protected"
+        reserve = protected_quota(budget, (headroom or {}).get(host, {}))
+        # A reservation from an older partition can consume the other side's
+        # unused capacity. Charge each flavor's existing reservations once.
+        for flavor, other, other_quota in (
+            (protected, standard, {r: budget[r] - reserve[r] for r in budget}),
+            (standard, protected, reserve),
+        ):
+            workers[flavor] = node
+            free[flavor] = {
+                r: total - max(other_quota[r], usage[other][r]) - usage[flavor][r]
+                for r, total in budget.items()
+            }
+
+    demand = set()
+    pending = (workload for workload in objects["workloads"] if pending_hosts(workload))
+    for workload in sorted(pending, key=queue_order):
+        ci = workload["metadata"]["namespace"] == "arc-runners"
+        if ci and SERVICE_HOST in unavailable:
             continue
-        host = min(fits, key=lambda h: (h not in awake, h not in recovering))
-        if w["metadata"]["namespace"] == "arc-runners" and SERVICE_HOST in unavailable:
+        podsets = workload.get("spec", {}).get("podSets", [])
+        protected_producer = (
+            workload["metadata"]["namespace"] == "homelab-services"
+            and workload["spec"].get("queueName") == "homelab-interactive"
+            and interactive_priority(workload)
+        )
+        after = placement(podsets, workers, free, allows=permits_protected)
+        if after is None:
             continue
-        demand.add(host)
-        if w["metadata"]["namespace"] == "arc-runners":
+        demand.update(FLAVORS[f] for f in workers if after[f] is not free[f])
+        if ci:
             demand.add(SERVICE_HOST)
-        for r in RESOURCES:
-            free[host][r] -= amounts[r]
+        free = after
     return demand

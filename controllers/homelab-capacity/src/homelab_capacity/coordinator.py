@@ -21,6 +21,7 @@ from .kueue import (
     CONTROLLER,
     admission_patch,
     assigned_hosts,
+    interactive_headroom,
     pending_hosts,
     unreserved_demand,
 )
@@ -496,8 +497,14 @@ class Coordinator:
             h: self.journal.read(h + "-capacity.json", {}).get("quotas", {})
             for h in INVENTORY.keys() - unavailable
         }
+        pool = self.config.get("capacity", {}).get("pool", {})
         return host in unreserved_demand(
-            objects, potential, unavailable=unavailable, awake={host}
+            objects,
+            potential,
+            unavailable=unavailable,
+            awake={host},
+            profiles=pool.get("feasibilityProfiles"),
+            headroom=interactive_headroom(pool),
         )
 
     def effect(self, host, action, objects):
@@ -680,13 +687,15 @@ class Coordinator:
         self.persist(host)
 
     def tick(self):
+        pool = self.config.get("capacity", {}).get("pool", {})
+        headroom = interactive_headroom(pool)
         for host, state in self.states.items():
             recovery_expired(state, time.monotonic())
             self.persist(host)
         try:
             objects = self.kube.inventory()
         except Exception:
-            if self.config.get("capacity", {}).get("pool", {}).get("dynamic") and any(
+            if pool.get("dynamic") and any(
                 mode != "observe" for mode in self.config["modes"].values()
             ):
                 from .kueue import reconcile_quotas
@@ -843,6 +852,8 @@ class Coordinator:
             unavailable=INVENTORY.keys() - awake - recovering - sleeping,
             awake=awake,
             recovering=recovering,
+            profiles=pool.get("feasibilityProfiles"),
+            headroom=headroom,
         )
         observed, ready = {}, set()
         for host, obs in observations.items():
@@ -927,7 +938,7 @@ class Coordinator:
             except Exception as exc:  # noqa: BLE001 - fail closed at external-effect boundaries
                 ready.discard(host)
                 self.observation_failed(host, exc)
-        if self.config.get("capacity", {}).get("pool", {}).get("dynamic") and any(
+        if pool.get("dynamic") and any(
             mode != "observe" for mode in self.config["modes"].values()
         ):
             from .kueue import reconcile_quotas
@@ -958,12 +969,7 @@ class Coordinator:
                 budgets[host] = (
                     sample.get("quotas", {}) if fresh or retained_reservation else {}
                 )
-            headroom = self.config["capacity"]["pool"].get("interactiveHeadroom", {})
-            reconcile_quotas(
-                self.kube,
-                budgets,
-                headroom=headroom.get("byWorker", {}) if headroom.get("flavorsEnabled") else {},
-            )
+            reconcile_quotas(self.kube, budgets, headroom=headroom)
         # Nexus must be healthy before the service host counts as a CI dependency.
         nexus = next(
             (
@@ -1013,7 +1019,7 @@ class Coordinator:
                                     ).timestamp(),
                                 )
         allowed = None
-        if self.config.get("capacity", {}).get("pool", {}).get("dynamic"):
+        if pool.get("dynamic"):
             from .kueue import admission_budget
 
             samples = {

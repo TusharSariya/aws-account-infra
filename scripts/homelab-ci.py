@@ -286,6 +286,13 @@ def management_preflight(kube):
         for resource in ([] if pool.get('dynamic') else ['cpu', 'memory']):
             if quantity(pool[resource]) + quantity(pool['platformReserve'][resource]) > quantity(node['status']['allocatable'][resource]):
                 raise ValueError('Potential pool exceeds retained worker capacity')
+        profile = pool.get('feasibilityProfiles', {}).get(name, {})
+        for resource, limit in profile.items():
+            observed = node['status']['allocatable'].get(resource, '0')
+            if quantity(limit) > quantity(observed):
+                raise ValueError(
+                    f'{name} reviewed {resource} profile {limit} exceeds observed {observed}; review hardware changes'
+                )
         report[name] = {'allocatable': dict(node['status']['allocatable']),
                         'effective_quota': effective.get('homelab-worker' if name.endswith('01') else 'homelab-secondary', {}),
                         'ready': any(c['type'] == 'Ready' and c['status'] == 'True' for c in node['status']['conditions'])}

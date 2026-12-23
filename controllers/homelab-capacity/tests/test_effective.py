@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from homelab_capacity.effective import commitments, effective
 from homelab_capacity.kueue import (
+    PROTECTED_TAINT,
     admission_budget,
     admission_patch,
     unreserved_demand,
@@ -388,6 +389,59 @@ def test_pending_priority_uses_awake_capacity_with_overflow_and_cancellation():
     assert unreserved_demand(objects, budgets, awake={"secondary"}) == {"secondary"}
     assert unreserved_demand(objects, budgets, awake={"primary"}) == {"primary"}
     assert unreserved_demand(objects, budgets) == {"primary"}
+
+
+def test_standard_demand_uses_reviewed_worker_capacity_after_headroom():
+    first, objects, _ = fixture()
+    second = deepcopy(first)
+    second["metadata"]["name"] = "talos-worker-02"
+    objects["nodes"].append(second)
+    batch = pending("standard", cpu="5")
+    objects["workloads"] = [batch]
+    sample = {"memory": "16Gi", "ephemeral-storage": "64Gi", "pods": "10"}
+    budgets = {"primary": sample | {"cpu": "6"}, "secondary": sample | {"cpu": "8"}}
+    reserve = {"cpu": "2", "memory": "4Gi", "ephemeral-storage": "10Gi", "pods": "1"}
+    headroom = dict.fromkeys(budgets, reserve)
+
+    assert unreserved_demand(objects, budgets, awake={"primary"}) == {"primary"}
+    assert unreserved_demand(objects, budgets, awake={"primary"}, headroom=headroom) == {
+        "secondary"
+    }
+    assert unreserved_demand(
+        objects, budgets, headroom=headroom, unavailable={"secondary"},
+    ) == set()
+    profiles = {"talos-worker-02": sample | {"cpu": "6"}}
+    assert unreserved_demand(
+        objects, budgets, headroom=headroom, profiles=profiles,
+    ) == set()
+
+
+def test_only_marked_interactive_podsets_wake_into_unoccupied_protected_capacity():
+    _, objects, _ = fixture()
+    existing = workload("standard-reservation", cpu="6")
+    chat = interactive(pending("chat", hostname="talos-worker-01"))
+    chat["metadata"]["namespace"] = "homelab-services"
+    chat["spec"]["queueName"] = "homelab-interactive"
+    spec = chat["spec"]["podSets"][0]["template"]["spec"]
+    objects["workloads"] = [existing, chat]
+    budgets = {"primary": {"cpu": "8", "memory": "16Gi", "ephemeral-storage": "64Gi", "pods": "10"}}
+    headroom = {"primary": {"cpu": "2", "memory": "4Gi", "ephemeral-storage": "10Gi", "pods": "1"}}
+
+    assert unreserved_demand(objects, budgets, headroom=headroom) == set()
+    spec["tolerations"] = [{"operator": "Exists"}]
+    assert unreserved_demand(objects, budgets, headroom=headroom) == set()
+    spec["tolerations"] = [{"key": PROTECTED_TAINT, "value": "true", "effect": "NoSchedule"}]
+    assert unreserved_demand(objects, budgets, headroom=headroom) == {"primary"}
+    chat["spec"]["queueName"] = "homelab-background"
+    assert unreserved_demand(objects, budgets, headroom=headroom) == set()
+    chat["spec"]["queueName"] = "homelab-interactive"
+
+    # Older standard reservations can remain above the new standard cap.
+    assignment = existing["status"]["admission"]["podSetAssignments"][0]
+    assignment["resourceUsage"]["cpu"] = "7"
+    assert unreserved_demand(objects, budgets, headroom=headroom) == set()
+    spec["containers"][0]["resources"]["requests"]["cpu"] = "1"
+    assert unreserved_demand(objects, budgets, headroom=headroom) == {"primary"}
 
 
 @pytest.mark.parametrize(
