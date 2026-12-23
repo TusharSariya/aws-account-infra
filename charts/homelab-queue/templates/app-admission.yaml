@@ -94,13 +94,13 @@ spec:
         has(object.spec.template.spec.nodeSelector) && has(oldObject.spec.template.spec.nodeSelector) &&
         'kubernetes.io/hostname' in object.spec.template.spec.nodeSelector &&
         object.spec.template.spec.nodeSelector == {
-          'homelab.tfdraw.dev/stateless-compute': 'true', variables.ownerLabel: 'true',
+          'homelab.tfdraw.dev/stateless-compute': 'true', string(variables.ownerLabel): 'true',
           'kubernetes.io/hostname': string(object.spec.template.spec.nodeSelector['kubernetes.io/hostname'])} &&
         oldObject.spec.template.spec.nodeSelector.all(k,
           k == 'kubernetes.io/hostname' ||
           (k in object.spec.template.spec.nodeSelector &&
            oldObject.spec.template.spec.nodeSelector[k] == object.spec.template.spec.nodeSelector[k])) &&
-        ['homelab.tfdraw.dev/stateless-compute', variables.ownerLabel].all(k,
+        ['homelab.tfdraw.dev/stateless-compute', string(variables.ownerLabel)].all(k,
           k in oldObject.spec.template.spec.nodeSelector && oldObject.spec.template.spec.nodeSelector[k] == 'true') &&
         object.spec.template.spec.nodeSelector['kubernetes.io/hostname'] in ['talos-worker-01', 'talos-worker-02'] &&
         size(dyn(object.spec)) == size(dyn(oldObject.spec)) &&
