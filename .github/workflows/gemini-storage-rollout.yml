@@ -37,9 +37,6 @@ jobs:
         with:
           role-to-assume: ${{ inputs.mode == 'apply' && vars.TOFU_APPLY_ROLE_ARN || vars.TOFU_PLAN_ROLE_ARN }}
           aws-region: us-east-1
-      - name: Initialize the recovery backend
-        working-directory: live/aws/staging/workloads/homelab-recovery
-        run: tofu init -input=false -lockfile=readonly
       - name: Review or apply the recovery plan
         shell: bash
         env:

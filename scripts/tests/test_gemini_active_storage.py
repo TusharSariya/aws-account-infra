@@ -99,8 +99,9 @@ class ActiveStorageTest(unittest.TestCase):
         self.assertEqual(self.payload.read_text(), self.input)
 
     def protected_run(
-        self, raw, actions, fail=False, catalog="", override=False, *, digest=None,
+        self, raw, actions, catalog="", override=False, *, digest=None,
         address=FIXTURE_ADDRESS, before=None, after=SENTINEL, revision=FIXTURE_REVISION,
+        failure_phase="", failure_message="", saved_profile="",
     ):
         with tempfile.TemporaryDirectory(dir=self.root) as directory:
             root = Path(directory)
@@ -117,8 +118,15 @@ class ActiveStorageTest(unittest.TestCase):
                 "catalog = os.environ.get('TF_VAR_gemini_catalog_backup', '')\n"
                 "with pathlib.Path(os.environ['CALLS']).open('a') as calls:\n"
                 "    print(command, bool(config), bool(catalog), file=calls)\n"
+                "if command == os.environ['FAILURE_PHASE']:\n"
+                f"    print({SENTINEL!r}, file=sys.stderr)\n"
+                "    print(os.environ['FAILURE_MESSAGE'], file=sys.stderr)\n"
+                "    sys.exit(1)\n"
+                "if command == 'plan':\n"
+                "    assert sys.argv.index('-var-file') < sys.argv.index('aws_profile=')\n"
                 "if command == 'show':\n"
                 "    variables = {\n"
+                "        'aws_profile': {'value': os.environ['SAVED_PROFILE']},\n"
                 "        'gemini_active_storage': {'value': json.loads(config or 'null')},\n"
                 "        'gemini_catalog_backup': {'value': json.loads(catalog or 'null')},\n"
                 "    }\n"
@@ -126,10 +134,6 @@ class ActiveStorageTest(unittest.TestCase):
                 "        variables['gemini_catalog_backup']['value'] = {}\n"
                 "    change = json.loads(os.environ['CHANGE'])\n"
                 "    print(json.dumps({'variables': variables, 'resource_changes': [change]}))\n"
-                "else:\n"
-                f"    print({SENTINEL!r}, file=sys.stderr)\n"
-                "    if os.environ['FAIL'] == '1':\n"
-                "        sys.exit(1)\n"
             )
             fake.chmod(0o700)
             env = {
@@ -141,7 +145,9 @@ class ActiveStorageTest(unittest.TestCase):
                     "address": address,
                     "change": {"actions": actions, "before": before, "after": after, "after_unknown": {}},
                 }),
-                "FAIL": str(int(fail)),
+                "FAILURE_PHASE": failure_phase,
+                "FAILURE_MESSAGE": failure_message,
+                "SAVED_PROFILE": saved_profile,
                 "OVERRIDE": str(int(override)),
                 "TF_LOG_CORE": "TRACE",
                 "GEMINI_ACTIVE_STORAGE": raw,
@@ -158,13 +164,13 @@ class ActiveStorageTest(unittest.TestCase):
     def test_protected_plan_passes_input_only_to_tofu(self):
         result, calls = self.protected_run(self.input, ["create"])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["plan True False", "show True False"])
+        self.assertEqual(calls, ["init False False", "plan True False", "show True False"])
 
     def test_missing_secret_and_replacement_never_apply(self):
         for actions in (["delete"], ["create", "delete"], ["delete", "create"]):
             result, calls = self.protected_run("", actions)
             self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(calls, ["plan False False", "show False False"])
+            self.assertEqual(calls, ["init False False", "plan False False", "show False False"])
 
     def test_invalid_input_never_invokes_tofu(self):
         result, calls = self.protected_run(SENTINEL, ["no-op"])
@@ -172,19 +178,41 @@ class ActiveStorageTest(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_protected_plan_failure_does_not_expose_diagnostics(self):
-        result, calls = self.protected_run(self.input, ["no-op"], fail=True)
+        for phase, message, category, calls_expected in (
+            ("init", "Failed to install provider", "provider initialization failed", ["init False False"]),
+            ("plan", "AccessDenied: example private ARN", "AWS authorization denied",
+             ["init False False", "plan True False"]),
+            ("plan", "Error: failed to get shared config profile", "AWS credentials or profile unavailable",
+             ["init False False", "plan True False"]),
+            ("plan", "Error: Invalid value for input variable", "variable or resource validation failed",
+             ["init False False", "plan True False"]),
+            ("show", "private failure detail", "unclassified error",
+             ["init False False", "plan True False", "show True False"]),
+        ):
+            with self.subTest(phase=phase, category=category):
+                result, calls = self.protected_run(
+                    self.input, ["no-op"], failure_phase=phase, failure_message=message,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stderr.strip(), f"OpenTofu {phase}: {category}")
+                self.assertEqual(calls, calls_expected)
+                self.assertNotIn(message, result.stdout + result.stderr)
+
+    def test_explicit_profile_in_saved_plan_is_rejected(self):
+        result, calls = self.protected_run(self.input, ["create"], saved_profile=SENTINEL)
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(calls, ["plan True False"])
+        self.assertIn("an explicit AWS profile would override the CI identity", result.stderr)
+        self.assertEqual(calls, ["init False False", "plan True False", "show True False"])
 
     def test_joint_protected_plan(self):
         result, calls = self.protected_run(self.input, ["create"], catalog=self.catalog_input)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["plan True True", "show True True"])
+        self.assertEqual(calls, ["init False False", "plan True True", "show True True"])
 
     def test_missing_catalog_secret_never_applies_deletions(self):
         result, calls = self.protected_run(self.input, ["delete"])
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(calls, ["plan True False", "show True False"])
+        self.assertEqual(calls, ["init False False", "plan True False", "show True False"])
 
     def test_reject_catalog_without_active_and_issuers_shared_between_roles(self):
         result, calls = self.protected_run("", ["no-op"], catalog=self.catalog_input)
@@ -201,7 +229,7 @@ class ActiveStorageTest(unittest.TestCase):
         result, calls = self.protected_run(self.input, ["create"], override=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("differs from protected configuration", result.stderr)
-        self.assertEqual(calls, ["plan True False", "show True False"])
+        self.assertEqual(calls, ["init False False", "plan True False", "show True False"])
 
     def test_exact_reviewed_digest_is_required_to_apply(self):
         report, _ = self.protected_run(self.input, ["create"], catalog=self.catalog_input)
@@ -209,7 +237,7 @@ class ActiveStorageTest(unittest.TestCase):
         self.assertIn(f"`create` `{FIXTURE_ADDRESS}`", report.stdout)
         result, calls = self.protected_run(self.input, ["create"], catalog=self.catalog_input, digest=digest)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["plan True True", "show True True", "apply True True"])
+        self.assertEqual(calls, ["init False False", "plan True True", "show True True", "apply True True"])
 
         for overrides in (
             {"after": "different"},
@@ -224,7 +252,7 @@ class ActiveStorageTest(unittest.TestCase):
                 result, calls = self.protected_run(self.input, digest=digest, **arguments)
                 self.assertIn("digest changed", result.stderr)
                 self.assertNotIn("Review digest", result.stdout)
-                self.assertEqual(calls, ["plan True True", "show True True"])
+                self.assertEqual(calls, ["init False False", "plan True True", "show True True"])
 
         result, calls = self.protected_run(self.input, ["create"], digest="")
         self.assertIn("requires a reviewed", result.stderr)
@@ -234,7 +262,7 @@ class ActiveStorageTest(unittest.TestCase):
         result, calls = self.protected_run(self.input, ["update"], address="aws_iam_role.unrelated")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("outside the reviewed storage rollout", result.stderr)
-        self.assertEqual(calls, ["plan True False", "show True False"])
+        self.assertEqual(calls, ["init False False", "plan True False", "show True False"])
         self.assertNotIn("unrelated", result.stdout)
 
     def test_initial_versioned_bucket_is_reported(self):
@@ -242,4 +270,4 @@ class ActiveStorageTest(unittest.TestCase):
         result, calls = self.protected_run(self.input, ["create"], address=address)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"`create` `{address}`", result.stdout)
-        self.assertEqual(calls, ["plan True False", "show True False"])
+        self.assertEqual(calls, ["init False False", "plan True False", "show True False"])
