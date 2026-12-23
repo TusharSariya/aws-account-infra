@@ -127,3 +127,42 @@ For rollback, switch Studio back to its retained legacy configuration and
 disable the affected profile and trust anchor through a protected plan.
 Allow existing sessions to expire before treating access as revoked. Keep the
 bucket and its versioning configuration in state.
+
+### Stage Roles Anywhere credentials offline
+
+Create separate owner-only passphrase files for each issuer and leaf. Each file
+contains one passphrase on its first line. From an offline operator session,
+issue into new directories outside the repository on encrypted storage.
+
+```sh
+python3 scripts/gemini-active-storage.py issue --role web --suffix current \
+  --directory "$CUSTODY/web" --issuer-pass-file "$PINS/web-issuer" \
+  --leaf-pass-file "$PINS/web-leaf"
+python3 scripts/gemini-active-storage.py issue --role recovery --suffix current \
+  --directory "$CUSTODY/recovery" --issuer-pass-file "$PINS/recovery-issuer" \
+  --leaf-pass-file "$PINS/recovery-leaf"
+python3 scripts/gemini-active-storage.py public-input \
+  --web-issuer "$CUSTODY/web/issuer.pem" --web-leaf "$CUSTODY/web/leaf.pem" \
+  --recovery-issuer "$CUSTODY/recovery/issuer.pem" --recovery-leaf "$CUSTODY/recovery/leaf.pem" \
+  --output "$CUSTODY/active-input.json"
+```
+
+Keep issuer keys offline. Store the recovery leaf and its separate passphrase
+in operator custody. Import only the web leaf and its corresponding signer
+into the protected web credential path when deploying it. The helper encrypts
+both keys for custody and verifies each leaf against its dedicated issuer.
+It uses 30-day leaves. Renew ahead of expiration and pass `--web-leaf` or
+`--recovery-leaf` twice to stage exact old and new subjects during rotation.
+
+After #444 and #445 approval, upload only `active-input.json` into the GitHub
+`prod` environment secret `GEMINI_ACTIVE_STORAGE`. The JSON contains public CA
+certificates, exact permitted common names and enable flags. Both profiles
+are disabled unless `public-input` receives `--enable-web` or
+`--enable-recovery`. Update the same protected input to disable issuance.
+
+Public pull request plans exclude the active-storage resources and their
+dependents. The protected apply job validates the input, builds a fresh saved
+plan under runner scratch, blocks deletions and replacements, and applies that
+plan. It publishes only a change/no-change status and removes the temporary
+plan. A missing secret after initial provisioning cannot delete the resources.
+Retain the protected secret while the active-storage stack is enrolled.
