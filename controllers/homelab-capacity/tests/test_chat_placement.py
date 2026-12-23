@@ -650,7 +650,7 @@ def cold_grouped_start(control, objects, monkeypatch):
         clock[0] += seconds
         # The gateway keeps renewing its Lease while the worker boots.
         objects["leases"][0]["spec"]["renewTime"] = datetime.fromtimestamp(
-            clock[0], UTC
+            clock[0] - 1, UTC
         ).isoformat()
         p.reconcile(control, objects, seen, observations)
 
