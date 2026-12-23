@@ -11,6 +11,8 @@ QUEUE = "kueue.x-k8s.io/queue-name"
 PRIORITY = "kueue.x-k8s.io/priority-class"
 GATE = "kueue.x-k8s.io/admission-gated-by"
 CONTROLLER = "homelab.tfdraw.dev/batch-aging"
+ACTOR = "aging-coordinator"
+PEER = "aging-peer"
 WORKER = "aging.fixture/worker"
 INTERACTIVE_TAINT = "homelab.tfdraw.dev/interactive-headroom"
 IMAGE = (
@@ -222,7 +224,7 @@ class Cluster:
             pod["metadata"]["annotations"] = {GATE: CONTROLLER}
         return pod
 
-    def guarded_pod_patch(self, name, uid, path, value, *, check=True):
+    def guarded_pod_patch(self, name, uid, path, value, *, actor=ACTOR, check=True):
         pod = self.get("pod", name, "-n", NAMESPACE)
         operations = [
             {"op": "test", "path": "/metadata/uid", "value": uid},
@@ -242,6 +244,8 @@ class Cluster:
             "-n",
             NAMESPACE,
             "--type=json",
+            "--as",
+            f"system:serviceaccount:{NAMESPACE}:{actor}",
             "-p",
             json.dumps(operations),
             check=check,
@@ -299,16 +303,71 @@ def uid_policy():
                     }
                 ],
             },
+            "variables": [
+                {
+                    "name": "oldProtected",
+                    "expression": (
+                        f"oldObject != null && has(oldObject.metadata.labels) && "
+                        f"'{QUEUE}' in oldObject.metadata.labels && "
+                        f"oldObject.metadata.labels['{QUEUE}'] == 'protected'"
+                    ),
+                },
+                {
+                    "name": "newProtected",
+                    "expression": (
+                        f"has(object.metadata.labels) && '{QUEUE}' in object.metadata.labels && "
+                        f"object.metadata.labels['{QUEUE}'] == 'protected'"
+                    ),
+                },
+                {
+                    "name": "selected",
+                    "expression": (
+                        "oldObject != null && has(oldObject.metadata.uid) && "
+                        "oldObject.metadata.uid == params.data.uid"
+                    ),
+                },
+                {
+                    "name": "coordinator",
+                    "expression": (
+                        f"request.userInfo.username == 'system:serviceaccount:{NAMESPACE}:{ACTOR}'"
+                    ),
+                },
+                {
+                    "name": "oldGated",
+                    "expression": (
+                        f"oldObject != null && has(oldObject.metadata.annotations) && "
+                        f"'{GATE}' in oldObject.metadata.annotations && "
+                        f"oldObject.metadata.annotations['{GATE}'] == '{CONTROLLER}'"
+                    ),
+                },
+                {
+                    "name": "newGated",
+                    "expression": (
+                        f"has(object.metadata.annotations) && '{GATE}' in object.metadata.annotations && "
+                        f"object.metadata.annotations['{GATE}'] == '{CONTROLLER}'"
+                    ),
+                },
+            ],
             "validations": [
                 {
                     "expression": (
-                        f"!has(object.metadata.labels) || !('{QUEUE}' in object.metadata.labels) || "
-                        f"object.metadata.labels['{QUEUE}'] != 'protected' || "
-                        "(oldObject != null && has(oldObject.metadata.uid) && "
-                        "oldObject.metadata.uid == params.data.uid)"
+                        "!variables.newProtected || (variables.selected && "
+                        "(variables.oldProtected || (variables.coordinator && "
+                        "variables.oldGated && variables.newGated)))"
                     ),
-                    "message": "protected queue is exclusive to the selected producer UID",
-                }
+                    "message": "protected queue is exclusive to the selected producer UID and coordinator",
+                },
+                {
+                    "expression": (
+                        "!variables.oldGated || variables.newGated || "
+                        "(variables.selected && variables.coordinator && variables.oldProtected && variables.newProtected)"
+                    ),
+                    "message": "only the coordinator can release the selected protected producer",
+                },
+                {
+                    "expression": "!variables.oldProtected || variables.newProtected",
+                    "message": "protected producer queue is fixed for its lifetime",
+                },
             ],
         },
         api="admissionregistration.k8s.io/v1",
@@ -330,6 +389,42 @@ def uid_policy():
     return policy, binding
 
 
+def producer_rbac():
+    # Both identities can patch fixture Pods. The policy restricts what they
+    # may change even though this fixture grants the same API verbs.
+    api = "rbac.authorization.k8s.io/v1"
+    role = manifest("Role", "aging-pod-patch", {}, api=api, namespace=NAMESPACE)
+    role.pop("spec")
+    role["rules"] = [
+        {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "patch"]}
+    ]
+    binding = manifest(
+        "RoleBinding", "aging-pod-patch", {}, api=api, namespace=NAMESPACE
+    )
+    binding.pop("spec")
+    binding["roleRef"] = {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": "aging-pod-patch",
+    }
+    binding["subjects"] = [
+        {"kind": "ServiceAccount", "name": name, "namespace": NAMESPACE}
+        for name in (ACTOR, PEER)
+    ]
+    return (
+        role,
+        binding,
+        *(
+            {
+                "apiVersion": "v1",
+                "kind": "ServiceAccount",
+                "metadata": {"name": name, "namespace": NAMESPACE},
+            }
+            for name in (ACTOR, PEER)
+        ),
+    )
+
+
 def trial(cluster):
     manager = cluster.get(
         "deployment", "kueue-controller-manager", "-n", "kueue-system"
@@ -339,7 +434,7 @@ def trial(cluster):
     )
     cluster.apply(manifest("Namespace", NAMESPACE, {}, api="v1"))
     fix_protected_uid(cluster, "")
-    cluster.apply(*uid_policy())
+    cluster.apply(*producer_rbac(), *uid_policy())
     cluster.apply(
         *(
             {
@@ -419,8 +514,14 @@ def trial(cluster):
     denied = cluster.guarded_pod_patch("peer", peer_uid, path, "protected", check=False)
     assert (
         denied.returncode and "exclusive to the selected producer UID" in denied.stderr
-    )
+    ), denied.stderr
 
+    bypass = cluster.guarded_pod_patch(
+        "large", uid, path, "protected", actor=PEER, check=False
+    )
+    assert (
+        bypass.returncode and "exclusive to the selected producer UID" in bypass.stderr
+    )
     cluster.guarded_pod_patch("large", uid, path, "protected")
     cluster.wait(
         lambda: (
@@ -429,9 +530,16 @@ def trial(cluster):
         "gated workload did not follow its producer",
     )
     assert cluster.workload("large")["metadata"]["annotations"][GATE] == CONTROLLER
-    cluster.guarded_pod_patch(
-        "large", uid, "/metadata/annotations/" + GATE.replace("/", "~1"), None
+    gate_path = "/metadata/annotations/" + GATE.replace("/", "~1")
+    early = cluster.guarded_pod_patch(
+        "large", uid, gate_path, None, actor=PEER, check=False
     )
+    assert early.returncode and "only the coordinator can release" in early.stderr
+    cluster.guarded_pod_patch("large", uid, gate_path, None)
+    reroute = cluster.guarded_pod_patch(
+        "large", uid, path, "standard", actor=PEER, check=False
+    )
+    assert reroute.returncode and "queue is fixed" in reroute.stderr, reroute.stderr
     cluster.wait(
         lambda: (
             GATE not in cluster.workload("large")["metadata"].get("annotations", {})

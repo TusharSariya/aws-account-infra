@@ -24,11 +24,13 @@ standard budget. The protected batch request keeps priority zero. Both
 ClusterQueues disable preemption.
 
 A scoped Kubernetes admission policy binds eligibility for the protected
-LocalQueue to the selected Pod UID. The controller can first move the selected
-Pod's queue label while its Kueue admission gate is still present. It observes
+LocalQueue to the selected Pod UID and the coordinator service account. The coordinator can
+first move the selected Pod's queue label while its Kueue admission gate is
+still present. It observes
 the resulting Workload in the protected LocalQueue with its gate intact before
 removing the producer gate. The API rejects the same move for an equal-sized
-peer. An ordinary AdmissionCheck occurs after quota reservation and cannot
+peer. It also denies a second identity with the same Pod patch permission from
+routing the selected UID or releasing its gate. An ordinary AdmissionCheck occurs after quota reservation and cannot
 enforce the separation.
 
 The trial starts with 12 CPUs available on the service flavor. The standard
@@ -102,9 +104,9 @@ The Cohort proof does not select a production design or satisfy the
 - Authorize protected queue transitions and gate removal for the coordinator
   identity at each producer API. Deny protected routing via direct Workload
   writes to producer identities, queue-label inheritance and a replacement
-  producer with the same name. The fixture policy covers only Pod UID
-  membership and assumes trusted fixture administration. Production needs
-  both identity and UID controls.
+  producer with the same name. The fixture proves identity and UID
+  restrictions for a Pod producer. Production needs the corresponding rules
+  for each participating producer API and RBAC for its queue authority.
 - Persist the selected producer UID, Workload UID, worker and phase. Pre-create
   one closed lane per worker and fail closed on an incomplete eligibility
   snapshot. If dependency readiness, eligibility or maintenance changes after
