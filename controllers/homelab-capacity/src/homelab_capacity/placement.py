@@ -8,15 +8,24 @@ from datetime import datetime
 from . import chat
 from .config import INVENTORY
 from .errors import RetryObservation
-from .kueue import assigned_hosts, finished, owned
+from .kueue import STATELESS_POOL as POOL
+from .kueue import (
+    assigned_hosts,
+    finished,
+    interactive_fits,
+    interactive_headroom,
+    owned,
+    reservation_usage,
+    startup_budgets,
+)
 from .roles import SERVICE_HOST
 
-POOL = "homelab.tfdraw.dev/stateless-compute"
 OWNER = "homelab.tfdraw.dev/llm-chat-owner"
 SELECTOR = {POOL: "true", OWNER: "true"}
 NAMES = chat.REGISTRY[chat.GATEWAY]
 ACTIVITY = "homelab.tfdraw.dev/last-activity"
 INTENT = "chat-placement.json"
+ACTIVITY_JOURNAL = "gateway-activity.json"
 QUEUE = "kueue.x-k8s.io/queue-name"
 INTERACTIVE = "homelab-interactive"
 STARTUP_SECONDS = 300
@@ -328,7 +337,27 @@ def startup_fenced(control):
     return bool(control.journal.read(INTENT, {}).get("startup_token"))
 
 
-def reconcile(control, objects, seen):
+def wait_for_group_capacity(control, lease, record, seen, key, last, requested):
+    now = time.time()
+    if "capacity_deadline" not in record or (
+        requested and last > record["capacity_activity"]
+    ):
+        record.update(capacity_deadline=now + STARTUP_SECONDS, capacity_activity=last)
+        control.journal.write(INTENT, record)
+    if now < record["capacity_deadline"]:
+        return True
+    # Persist the consumed activity before clearing a fence or removing the
+    # intent. A process restart must not requeue the same timed-out request.
+    seen[key] = max(seen.get(key, 0), record["capacity_activity"])
+    control.journal.write(ACTIVITY_JOURNAL, seen)
+    token = record.get("startup_token")
+    if token and lease["metadata"]["annotations"].get(chat.DRAIN) == token:
+        chat.set_drain(control.kube, lease, "")
+    control.journal.write(INTENT, {})
+    return False
+
+
+def reconcile(control, objects, seen, observations=None):
     """Advance one guarded effect, retaining wake intent across crashes and label handoff."""
     items = deployments(objects)
     if not items:
@@ -396,9 +425,28 @@ def reconcile(control, objects, seen):
             control, objects, record, items["open-webui"], can_start=False
         )
         return
+    web = items["open-webui"]
+    needs_group_capacity = (
+        grouped(items) and not web["spec"].get("replicas", 1) and not chat_pods(objects)
+    )
+    if (
+        needs_group_capacity
+        and "startup_deadline" not in record
+        and not wait_for_group_capacity(
+            control, lease, record, seen, key, last, requested
+        )
+    ):
+        return
+
     isolated = False
     if current and not ready(workers[current]):
-        observation = control.observation(current, objects)
+        observation = (
+            control.observation(current, objects)
+            if observations is None
+            else observations.get(current)
+        )
+        if observation is None:
+            raise RetryObservation("Chat owner observation unavailable")
         isolated = (
             observation.identity_ok
             and observation.power == "off"
@@ -415,22 +463,44 @@ def reconcile(control, objects, seen):
     ):
         # A temporary API or kubelet outage is not proof of isolation.
         return
-    target = record.get("target") or select(workers, current, isolated, control.states)
-    if (
-        current
-        and isolated
-        and target == current
-        and running
-        and not requested
-        and "target" in record
-        and control.states[current].phase == "off"
-    ):
-        # A worker can fail while its deployment is still starting.
-        target = select(workers, current, True, control.states)
-        record.pop("target")
-    if "target" not in record:
-        record["target"] = target
-        control.journal.write(INTENT, record)
+    if needs_group_capacity:
+        template = web["spec"]["template"]
+        usage = reservation_usage(objects["workloads"])
+        headroom = interactive_headroom(
+            control.config.get("capacity", {}).get("pool", {})
+        )
+        candidates = [
+            host
+            for host, budget in startup_budgets(control, workers, observations or {})
+            if (not current or isolated or host == current)
+            and interactive_fits(host, template, budget, headroom.get(host, {}), usage)
+        ]
+        if not candidates:
+            raise RetryObservation("No eligible Chat worker with verified capacity")
+        target = record.get("target")
+        if target not in candidates:
+            target = candidates[0]
+            record["target"] = target
+            control.journal.write(INTENT, record)
+    else:
+        target = record.get("target") or select(
+            workers, current, isolated, control.states
+        )
+        if (
+            current
+            and isolated
+            and target == current
+            and running
+            and not requested
+            and "target" in record
+            and control.states[current].phase == "off"
+        ):
+            # A worker can fail while its deployment is still starting.
+            target = select(workers, current, True, control.states)
+            record.pop("target")
+        if "target" not in record:
+            record["target"] = target
+            control.journal.write(INTENT, record)
     if control.states[target].paused or control.states[target].phase == "blocked":
         raise RetryObservation("Selected Chat worker unavailable")
     for pod in chat_pods(objects):
@@ -457,7 +527,6 @@ def reconcile(control, objects, seen):
             return
         state = control.states[target]
         if grouped(items):
-            web = items["open-webui"]
             if not record.get("startup_token") and rollout_ready(web):
                 if requested and ready(node):
                     state.wake_requested = True

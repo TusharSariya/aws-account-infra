@@ -4,20 +4,18 @@ import time
 from uuid import uuid4
 
 from . import chat, placement
-from .capacity import quantity, requests
+from .capacity import requests
 from .config import INVENTORY
 from .effective import RESOURCES
 from .errors import RetryObservation
 from .kueue import (
-    PROTECTED_FLAVORS,
-    STANDARD_FLAVORS,
-    free_flavor_capacity,
+    interactive_fits,
     interactive_headroom,
-    owns_sleep_cordon,
     reservation_usage,
-    tolerates_interactive_headroom,
+    startup_budgets,
 )
-from .roles import SERVICE_HOST, WAKE_ORDER
+from .roles import SERVICE_HOST
+from .roles import WAKE_ORDER as WAKE_ORDER
 
 GATEWAY = "gemini-gateway"
 POLICY = "gemini-studio-portable"
@@ -142,79 +140,19 @@ def _fits(host, items, budget, headroom, usage):
         for r in RESOURCES
     ):
         return False
-    standard = next(f for f, worker in STANDARD_FLAVORS.items() if worker == host)
-    web = items[WEB]["spec"]["template"]
-    free = free_flavor_capacity(standard, budget, headroom, usage)
-    return any(
-        (flavor not in PROTECTED_FLAVORS or tolerates_interactive_headroom(web))
-        and all(
-            (1 if r == "pods" else requests(web, r)) <= available[r] for r in RESOURCES
-        )
-        for flavor, available in free.items()
+    return interactive_fits(
+        host, items[WEB]["spec"]["template"], budget, headroom, usage
     )
 
 
 def candidates(control, objects, items, workers, observations):
-    awake, sleeping = [], []
     usage = reservation_usage(objects["workloads"])
-    pool = control.config.get("capacity", {}).get("pool", {})
-    headroom = interactive_headroom(pool)
-    for host in WAKE_ORDER:
-        obs, node = observations.get(host), workers.get(host)
-        state = control.states[host]
-        if (
-            not obs
-            or not node
-            or not obs.identity_ok
-            or not obs.complete
-            or obs.maintenance
-            or state.paused
-            or state.shutdown_requested
-            or state.pending
-            or state.phase in {"blocked", "draining", "stopping"}
-            or control.config["modes"][host] != "automatic"
-            or node["metadata"].get("labels", {}).get(placement.POOL) != "true"
-            or node["metadata"].get("deletionTimestamp")
-        ):
-            continue
-        if any(
-            c["type"] in {"MemoryPressure", "DiskPressure", "PIDPressure"}
-            and c["status"] == "True"
-            for c in node.get("status", {}).get("conditions", [])
-        ):
-            continue
-        if node.get("spec", {}).get("unschedulable"):
-            saved = control.journal.read(host + "-platform.json", {})
-            if obs.power != "off" or not owns_sleep_cordon(node, saved):
-                continue
-        sample = control.journal.read(host + "-capacity.json", {})
-        limits = pool.get("feasibilityProfiles", {})
-        bounds = (
-            limits.get(node["metadata"]["name"], {}),
-            node.get("status", {}).get("allocatable", {}),
-        )
-        measured = {
-            r: min(
-                [
-                    quantity(value),
-                    *(quantity(bound[r]) for bound in bounds if r in bound),
-                ]
-            )
-            for r, value in sample.get("quotas", {}).items()
-        }
-        if not _fits(host, items, measured, headroom.get(host, {}), usage):
-            continue
-        if (
-            obs.power == "on"
-            and obs.ready
-            and 0 <= time.time() - sample.get("observed_at", 0) <= 30
-        ):
-            awake.append(host)
-        elif obs.power == "off" and (not obs.mains_transition or obs.cloud_healthy):
-            # Off workers cannot produce a fresh measurement. Their last safe
-            # budget only permits boot; admission still needs a fresh sample.
-            sleeping.append(host)
-    return awake + sleeping
+    headroom = interactive_headroom(control.config.get("capacity", {}).get("pool", {}))
+    return [
+        host
+        for host, budget in startup_budgets(control, workers, observations)
+        if _fits(host, items, budget, headroom.get(host, {}), usage)
+    ]
 
 
 def activity(objects):

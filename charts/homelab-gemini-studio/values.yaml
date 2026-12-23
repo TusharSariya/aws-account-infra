@@ -21,6 +21,8 @@ resources:
 
 # Portable templates are staged with zero foreground replicas and no submitted Jobs.
 portable: false
+# Enable only after the protected flavors and producer admission policies are active.
+interactiveHeadroom: false
 portableRelease:
   # Record the candidate release separately from the active legacy gitlink.
   sourceRevision: ""
