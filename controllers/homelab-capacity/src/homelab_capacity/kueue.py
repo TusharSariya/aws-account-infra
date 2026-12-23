@@ -350,6 +350,50 @@ def owns_sleep_cordon(node, record):
     )
 
 
+def tolerates_interactive_headroom(template):
+    return any(
+        toleration.get("key") == PROTECTED_TAINT
+        and toleration.get("operator", "Equal") == "Equal"
+        and toleration.get("value") == "true"
+        and toleration.get("effect") == "NoSchedule"
+        for toleration in template["spec"].get("tolerations", [])
+    )
+
+
+def reservation_usage(workloads):
+    usage = defaultdict(lambda: defaultdict(Decimal))
+    for workload in workloads:
+        if not owned(workload) or finished(workload):
+            continue
+        for assignment in workload["status"]["admission"].get("podSetAssignments", []):
+            for resource, flavor in assignment.get("flavors", {}).items():
+                if flavor not in FLAVORS:
+                    continue
+                usage[flavor][resource] += quantity(
+                    assignment.get("resourceUsage", {}).get(
+                        resource, assignment.get("count", 1) if resource == "pods" else 0
+                    )
+                )
+    return usage
+
+
+def free_flavor_capacity(standard, budget, headroom, usage):
+    protected = f"{standard}-protected"
+    reserve = protected_quota(budget, headroom)
+    # Older reservations can consume spare capacity from the other partition.
+    # Charge each reservation once when calculating the remaining flavor quotas.
+    return {
+        flavor: {
+            r: total - max(other_quota[r], usage[other][r]) - usage[flavor][r]
+            for r, total in budget.items()
+        }
+        for flavor, other, other_quota in (
+            (protected, standard, {r: budget[r] - reserve[r] for r in budget}),
+            (standard, protected, reserve),
+        )
+    }
+
+
 def unreserved_demand(
     objects,
     potential,
@@ -365,30 +409,11 @@ def unreserved_demand(
     from .feasibility import available_budget, placement
 
     def permits_protected(podset, flavor):
-        if flavor not in PROTECTED_FLAVORS:
-            return True
-        return protected_producer and any(
-            toleration.get("key") == PROTECTED_TAINT
-            and toleration.get("operator", "Equal") == "Equal"
-            and toleration.get("value") == "true"
-            and toleration.get("effect") == "NoSchedule"
-            for toleration in podset["template"]["spec"].get("tolerations", [])
+        return flavor not in PROTECTED_FLAVORS or (
+            protected_producer and tolerates_interactive_headroom(podset["template"])
         )
 
-    usage = defaultdict(lambda: defaultdict(Decimal))
-    for workload in objects["workloads"]:
-        if not owned(workload) or finished(workload):
-            continue
-        for assignment in workload["status"]["admission"].get("podSetAssignments", []):
-            for resource, flavor in assignment.get("flavors", {}).items():
-                if flavor not in FLAVORS:
-                    continue
-                usage[flavor][resource] += quantity(
-                    assignment.get("resourceUsage", {}).get(
-                        resource, assignment.get("count", 1) if resource == "pods" else 0
-                    )
-                )
-
+    usage = reservation_usage(objects["workloads"])
     nodes = {node["metadata"]["name"]: node for node in objects["nodes"]}
     workers, free = {}, {}
     standard_flavor = {host: flavor for flavor, host in STANDARD_FLAVORS.items()}
@@ -423,20 +448,11 @@ def unreserved_demand(
                 if resource in bound
             )
             budget[resource] = ceiling
-        standard = standard_flavor[host]
-        protected = f"{standard}-protected"
-        reserve = protected_quota(budget, (headroom or {}).get(host, {}))
-        # A reservation from an older partition can consume the other side's
-        # unused capacity. Charge each flavor's existing reservations once.
-        for flavor, other, other_quota in (
-            (protected, standard, {r: budget[r] - reserve[r] for r in budget}),
-            (standard, protected, reserve),
-        ):
-            workers[flavor] = node
-            free[flavor] = {
-                r: total - max(other_quota[r], usage[other][r]) - usage[flavor][r]
-                for r, total in budget.items()
-            }
+        quotas = free_flavor_capacity(
+            standard_flavor[host], budget, (headroom or {}).get(host, {}), usage
+        )
+        workers.update({flavor: node for flavor in quotas})
+        free.update(quotas)
 
     demand = set()
     pending = (workload for workload in objects["workloads"] if pending_hosts(workload))

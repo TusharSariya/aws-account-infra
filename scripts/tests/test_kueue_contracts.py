@@ -32,6 +32,9 @@ class Contracts(unittest.TestCase):
         self.assertNotIn('admissionChecks', queue['spec'])
         self.assertEqual(queue['spec']['admissionChecksStrategy'], {'admissionChecks': [{'name': 'homelab-host-ready'}]})
         self.assertEqual([f['name'] for f in queue['spec']['resourceGroups'][0]['flavors']], ['homelab-secondary', 'homelab-worker'])
+        self.assertFalse(any(
+            item['metadata']['name'].startswith('homelab-interactive-headroom-') for item in docs
+        ))
 
     def test_opt_in_protected_flavors_select_the_same_workers_and_start_closed(self):
         result = subprocess.run(
@@ -60,6 +63,27 @@ class Contracts(unittest.TestCase):
         self.assertEqual([flavor['name'] for flavor in standard], ['homelab-secondary', 'homelab-worker'])
         for flavor in (protected, overflow):
             self.assertTrue(all(resource['nominalQuota'] == '0' for resource in flavor['resources']))
+        policies = {
+            item['metadata']['name']: item for item in docs
+            if item['kind'] == 'ValidatingAdmissionPolicy'
+            and item['metadata']['name'].startswith('homelab-interactive-headroom-')
+        }
+        bindings = {
+            item['spec']['policyName'] for item in docs
+            if item['kind'] == 'ValidatingAdmissionPolicyBinding'
+            and item['spec']['validationActions'] == ['Deny']
+        }
+        self.assertLessEqual(policies.keys(), bindings)
+        covered = {
+            resource for item in policies.values()
+            for rule in item['spec']['matchConstraints']['resourceRules']
+            for resource in rule['resources']
+        }
+        self.assertLessEqual(
+            {'pods', 'deployments', 'replicasets', 'jobs', 'cronjobs',
+             'autoscalingrunnersets', 'ephemeralrunnersets', 'ephemeralrunners',
+             'autoscalinglisteners'}, covered,
+        )
 
     def test_pool_values_select_strict_fifo_and_register_the_operational_gateways(self):
         pool = yaml.safe_load((ROOT/'config/environments/kubernetes/homelab-ci/pool-values.yaml').read_text())
