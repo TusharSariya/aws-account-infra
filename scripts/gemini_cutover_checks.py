@@ -15,6 +15,7 @@ from pathlib import Path
 import yaml
 
 import argocd_release as ar
+import gemini_legacy_release as legacy
 import gemini_portable_release as portable
 from main_cluster_guard import PHYSICAL, service_node
 
@@ -49,6 +50,11 @@ ROLLBACK_SECRETS = {
     (NS, "gemini-codec"): {"token"},
     (NS, "gemini-transfer"): {"token"},
     (NS, "gemini-remote"): {"bucket", "config"},
+}
+# Legacy full backup needs these again after a rollback.
+BACKUP_SECRETS = {
+    (NS, "gemini-recovery-monitor"): {"bucket", "config", "tls.crt", "tls.key"},
+    (NS, "gemini-backup-writer"): {"bucket", "config", "tls.crt", "tls.key"},
 }
 CONFIGMAPS = {
     "gemini-generation-federation": {"project", "adc.json"},
@@ -212,6 +218,48 @@ def require_portable(live, want):
     require(actual == target, f"Live {name} differs from the reviewed portable template")
 
 
+# Retained full backup objects.
+
+def observe_backup(cutover):
+    """Legacy full backup mode and the four backup objects, before anything changes.
+
+    Returns (False, None) when the objects never existed. A partial or foreign
+    set is refused. Turned off, the retained monitor must already be stopped.
+    """
+    web = cutover.kube("get", "deployment", "gemini-studio")
+    full_backup = legacy.backup_mode(web["spec"]) != "disabled"
+    if not full_backup and not any(cutover.get(*key) for key in ar.BACKUP_RESOURCES):
+        return False, None
+    inventory = ar.stopped_backup_inventory("gemini", query=cutover.kube, stopped=False)
+    monitor = cutover.kube("get", "deployment", ar.BACKUP_MONITOR)
+    replicas = monitor["spec"]["replicas"]
+    require(
+        replicas == (1 if full_backup else 0),
+        "The backup monitor replicas do not match the legacy full backup setting",
+    )
+    return full_backup, {
+        "objects": {f"{kind}/{name}": list(value) for (kind, name), value in inventory.items()},
+        "replicas": replicas,
+        "template": template_intent(monitor),
+    }
+
+
+def verify_backup(cutover, record, *, stopped):
+    """The four retained objects are still exactly the recorded ones."""
+    inventory = ar.stopped_backup_inventory("gemini", query=cutover.kube, stopped=stopped)
+    for (kind, name), (uid, fingerprint) in inventory.items():
+        recorded_uid, recorded = record["objects"][f"{kind}/{name}"]
+        # A Deployment spec carries its replica count; its template is compared below.
+        require(
+            uid == recorded_uid and (kind == "Deployment" or fingerprint == recorded),
+            f"Retained backup object changed: {kind} {name}",
+        )
+    require(
+        template_intent(cutover.kube("get", "deployment", ar.BACKUP_MONITOR)) == record["template"],
+        "The backup monitor does not have the recorded template",
+    )
+
+
 def template_hashes(config):
     return {
         role: hashlib.sha256(config["data"][role + ".json"].encode()).hexdigest()
@@ -224,6 +272,8 @@ def candidate_values(values):
     return {
         **values, "portable": True, "migration": False, "compact": False,
         "expose": False, "syncEnabled": False, "megaCmd": False,
+        # Full claim backup is a legacy feature; the chart refuses it in portable mode.
+        "fullBackup": {**values.get("fullBackup", {}), "enabled": False, "incremental": False},
     }
 
 
@@ -638,6 +688,18 @@ def preflight(cutover, *, values_path, artifacts, token="", database_probe=True)
     check("release identity", identity)
     check("switch file", switch)
     check("portable render", render)
+
+    def backup_disabled():
+        values = yaml.safe_load(Path(values_path).read_text())
+        backup = values.get("fullBackup") or {}
+        require(
+            not values.get("portable")
+            or not (backup.get("enabled") or backup.get("incremental")),
+            "Committed portable values still enable full backup; set fullBackup.enabled "
+            "and fullBackup.incremental to false",
+        )
+
+    check("full backup off in portable values", backup_disabled)
     check("image pins, gitlink and build receipt", artifacts_match)
 
     for (namespace, name), keys in {**PORTABLE_SECRETS, **ROLLBACK_SECRETS}.items():
@@ -759,6 +821,26 @@ def preflight(cutover, *, values_path, artifacts, token="", database_probe=True)
 
     check("database schema and publication state", database)
 
+    def retained_backup():
+        state = cutover.load()
+        if state and state["stage"] not in ("holding", "rolled-back"):
+            return
+        full_backup, record = observe_backup(cutover)
+        if not record:
+            return
+        # A rollback synchronizes legacy, and legacy full backup needs its identities.
+        groups = {"Deployment": ("deployments", "apps"), "Service": ("services", ""),
+                  "NetworkPolicy": ("networkpolicies", "networking.k8s.io"),
+                  "ConfigMap": ("configmaps", "")}
+        for kind, name in ar.BACKUP_RESOURCES:
+            resource, group = groups[kind]
+            can(cutover, ARGOCD, "patch", resource, group=group, name=name)
+        for (namespace, name), keys in (BACKUP_SECRETS if full_backup else {}).items():
+            missing = keys - object_keys(cutover, namespace, "secret", name)
+            require(not missing, f"{name} is missing keys " + ", ".join(sorted(missing)))
+
+    check("retained backup objects", retained_backup)
+
     def legacy_app():
         state = cutover.load()
         app = cutover.kube("get", "applications.argoproj.io", "homelab-gemini-studio", ns="argocd")
@@ -766,7 +848,14 @@ def preflight(cutover, *, values_path, artifacts, token="", database_probe=True)
             return
         revision = app["spec"]["source"]["targetRevision"]
         require(app["spec"] == ar.application("gemini", revision)["spec"], "Legacy Application policy drifted")
-        require(ar.healthy(app, revision), "Legacy Application is not healthy at its revision")
+        full_backup, record = observe_backup(cutover)
+        require(
+            ar.healthy_studio(
+                app, revision, pruning=True,
+                permitted_drift=ar.BACKUP_RESOURCES if record and not full_backup else (),
+            ),
+            "Legacy Application is not healthy at its revision",
+        )
         cutover.run("git", "-C", str(ar.ROOT), "cat-file", "-e", revision + "^{commit}")
 
     check("rollback revision", legacy_app)

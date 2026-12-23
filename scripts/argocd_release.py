@@ -411,11 +411,13 @@ def bootstrap_full_backup(unit, before):
     return created
 
 
-def stopped_backup_inventory(unit):
+def stopped_backup_inventory(unit, *, query=None, stopped=True):
+    """Identities of the four tracked backup objects, with the monitor stopped by default."""
+    query = query or kube
     release = application(unit, "0" * 40)["metadata"]["name"]
     identities = {}
     for kind, name in BACKUP_RESOURCES:
-        live = kube("get", kind, name, "--ignore-not-found")
+        live = query("get", kind, name, "--ignore-not-found")
         require(live, f"Retained FullBackup rollback resource missing: {name}")
         meta = live["metadata"]
         group = live["apiVersion"].split("/")[0] if "/" in live["apiVersion"] else ""
@@ -432,10 +434,10 @@ def stopped_backup_inventory(unit):
             sort_keys=True, separators=(",", ":"),
         ).encode()).hexdigest()
         identities[kind, name] = (meta["uid"], fingerprint)
-        if kind == "Deployment":
+        if kind == "Deployment" and stopped:
             require(
                 live["spec"]["replicas"] == 0
-                and not legacy_studio.nonterminal_pods(kube("get", "pods", "-l", "app=" + name)["items"]),
+                and not legacy_studio.nonterminal_pods(query("get", "pods", "-l", "app=" + name)["items"]),
                 "Stop the backup monitor before disabling FullBackup",
             )
     return identities

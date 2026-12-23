@@ -34,6 +34,15 @@ VIRGIN = {
     "jobs": 0, "jobEvents": 0, "advancedJobs": 0, "generationRequests": 0, "owner": False,
     "ownerHistory": 0, "megaHandoff": False, "megaOwned": False, "backlogView": True,
 }
+MONITOR = "gemini-backup-monitor"
+RETAINED = (("configmap", "gemini-full-backup"), ("networkpolicy", MONITOR),
+            ("service", MONITOR), ("deployment", MONITOR))
+# Legacy full backup is on by default, whatever the committed values say later.
+FULL_BACKUP = {
+    "enabled": True, "incremental": True, "recipient": "age1" + "q" * 58,
+    "maxBytes": "1700000000", "sourceRevision": SOURCE, "infrastructureRevision": "d" * 40,
+    "configRevision": "e" * 64,
+}
 
 
 class Interrupted(BaseException):
@@ -68,7 +77,7 @@ class Clock:
 
 
 class Cluster:
-    def __init__(self, directory, clock):
+    def __init__(self, directory, clock, backup="on"):
         self.clock = clock
         self.objects = {}
         self.writes = 0
@@ -81,7 +90,17 @@ class Cluster:
         self.version = 0
         self.lease_races = 0
         self.web_starts = True
+        # "on", "off" (never enabled) or "retained" (turned off, objects kept).
+        self.backup = backup
+        self.capture = None  # (seconds, makes progress) for the next fenced drain
+        self.captures = {}
+        self.rendered = {}
         values = yaml.safe_load(ar.gemini_values().read_text())
+        values["fullBackup"] = dict(
+            FULL_BACKUP, enabled=backup == "on", incremental=backup == "on")
+        # The legacy side stays legacy after the window commits portable values.
+        values.update(portable=False, migration=False, compact=True, expose=True,
+                      syncEnabled=True, megaCmd=True)
         values["portableRelease"] = {
             "sourceRevision": SOURCE, "images": PINS,
         }
@@ -112,6 +131,15 @@ class Cluster:
 
     def build(self):
         legacy = cached_render(ar.application("gemini", LEGACY_SHA)["spec"]["source"], self.legacy_values)
+        if self.backup == "retained":
+            on = self.legacy_values.parent / "backup-on.yaml"
+            values = yaml.safe_load(self.legacy_values.read_text())
+            on.write_text(yaml.safe_dump({**values, "fullBackup": FULL_BACKUP}))
+            extra = cached_render(ar.application("gemini", LEGACY_SHA)["spec"]["source"], on)
+            for _, name in ar.BACKUP_RESOURCES:
+                for kind in [k for k, n in extra if n == name]:
+                    legacy[kind, name] = extra[kind, name]
+            legacy["Deployment", MONITOR]["spec"]["replicas"] = 0
         for (kind, name), obj in legacy.items():
             group = obj["apiVersion"].rsplit("/", 1)[0] if "/" in obj["apiVersion"] else ""
             obj["metadata"].setdefault("annotations", {})[ar.TRACKING] = (
@@ -121,6 +149,14 @@ class Cluster:
                 obj["spec"]["volumeName"] = "pv-" + name
                 obj["status"] = {"phase": "Bound"}
             self.put(kind.lower(), name, obj)
+        self.rendered = {
+            ("pvc" if k == "PersistentVolumeClaim" else k.lower(), n): o["spec"].get("replicas")
+            if k == "Deployment" else None
+            for (k, n), o in legacy.items()
+        }
+        if self.backup == "retained":
+            for key in RETAINED:
+                del self.rendered[key]
         for name in ("gemini-data", "gemini-catalog"):
             self.put("pv", "pv-" + name, {"spec": {
                 "persistentVolumeReclaimPolicy": "Retain",
@@ -204,10 +240,17 @@ class Cluster:
         token = annotations.get(gc.DRAIN, "")
         now = time.time()
         lease["spec"]["renewTime"] = datetime.fromtimestamp(now, timezone.utc).isoformat()
+        drained, background = token, 0
+        web = self.obj("pod", "gemini-studio-pod")
+        if (token and self.capture and web
+                and any("persistentVolumeClaim" in v for v in web["spec"]["volumes"])):
+            seconds, progress = self.capture
+            if now - self.captures.setdefault(token, now) < seconds:
+                drained, background = "", 1 if progress else 0
         annotations.update({
             gc.legacy.ACTIVE: "0", gc.legacy.ACK: token,
-            gc.legacy.STATUS: json.dumps({"at": now, "drained": token, "runs": 0,
-                                          "pending": 0, "background": 0}),
+            gc.legacy.STATUS: json.dumps({"at": now, "drained": drained, "runs": 0,
+                                          "pending": 0, "background": background}),
         })
         self.version += 1
         lease["metadata"]["resourceVersion"] = str(self.version)
@@ -224,8 +267,10 @@ class Cluster:
         is_portable = any(r["name"] == "gemini-generation" for r in app["spec"]["ignoreDifferences"])
         docs = cached_render(source, self.values if is_portable else self.legacy_values)
         ignored = {r["name"] for r in app["spec"]["ignoreDifferences"]}
+        self.rendered = {}
         for (kind, name), want in docs.items():
             kind = "pvc" if kind == "PersistentVolumeClaim" else kind.lower()
+            self.rendered[kind, name] = want["spec"].get("replicas") if kind == "deployment" else None
             live = self.obj(kind, name)
             if kind == "pvc":
                 continue
@@ -247,6 +292,29 @@ class Cluster:
             self.put(kind, name, want)
         self.healthy(app, source["targetRevision"])
         self.settle()
+        self.refresh(app)
+
+    def refresh(self, app):
+        """Argo's comparison: unrendered tracked objects need pruning, replicas drift."""
+        ignored = {r["name"] for r in app["spec"]["ignoreDifferences"]}
+        resources, out_of_sync = [], False
+        for (ns, kind, name), obj in self.objects.items():
+            annotations = obj["metadata"].get("annotations", {})
+            if ns != NS or ar.TRACKING not in annotations:
+                continue
+            pruning = (kind, name) not in self.rendered
+            replicas = self.rendered.get((kind, name))
+            drift = pruning or (
+                kind == "deployment" and name not in ignored
+                and obj["spec"]["replicas"] != replicas)
+            if not drift:
+                continue
+            resources.append({
+                "kind": obj["kind"], "name": name, "namespace": NS, "status": "OutOfSync",
+                **({"requiresPruning": True} if pruning else {})})
+            out_of_sync |= annotations.get("argocd.argoproj.io/compare-options") != "IgnoreExtraneous"
+        app["status"]["resources"] = resources
+        app["status"]["sync"]["status"] = "OutOfSync" if out_of_sync else "Synced"
 
     def coordinator(self):
         drain = self.obj("lease", "gemini-gateway")["metadata"]["annotations"].get(gc.DRAIN)
@@ -268,7 +336,8 @@ class Cluster:
     def writers(self):
         legacy, portable = set(), set()
         for (ns, kind, name), pod in self.objects.items():
-            if ns != NS or kind != "pod" or name.startswith("gemini-gateway"):
+            if (ns != NS or kind != "pod" or name.startswith("gemini-gateway")
+                    or pod["status"]["phase"] == "Failed"):
                 continue
             app = pod["metadata"]["labels"]["app"]
             mounted = any("persistentVolumeClaim" in v for v in pod["spec"].get("volumes", []))
@@ -285,6 +354,15 @@ class Cluster:
             assert legacy or portable, "ingress opened without a backend"
         for name in ("gemini-data", "gemini-catalog"):
             assert self.obj("pvc", name), "a rollback claim was lost"
+        if self.backup != "off":
+            for key in RETAINED:
+                assert self.obj(*key), f"retained {key} was lost"
+        if self.obj("pod", MONITOR + "-pod"):
+            assert not portable, "backup monitor runs beside portable writers"
+
+    def monitor_replicas(self):
+        monitor = self.obj("deployment", MONITOR)
+        return monitor["spec"]["replicas"] if monitor else 0
 
     def write(self, description, apply):
         self.writes += 1
@@ -292,9 +370,17 @@ class Cluster:
         failing = self.writes == self.fail_at
         if failing and not self.fail_after:
             raise Interrupted(description)
+        before = self.monitor_replicas()
         result = apply()
         self.settle()
         self.invariant()
+        after = self.monitor_replicas()
+        if before and not after:
+            # Stopped only once drained, behind closed ingress, after the writers.
+            assert self.obj("service", "gemini-gateway")["spec"]["selector"] == gc.CLOSED
+            assert not self.writers()[0] - {"gemini-studio"} and not self.obj("pod", "gemini-studio-pod")
+        if after and not before:
+            assert "gemini-studio" in self.writers()[0], "monitor started before Studio web"
         if failing:
             raise Interrupted(description)
         return result
@@ -326,6 +412,10 @@ class Cluster:
 
             return self.write(f"{verb} {kind} {name}", apply)
         kind = args[1].lower()
+        if kind == "applications.argoproj.io" and verb == "get":
+            found = self.obj(kind, args[2], ns)
+            if found:
+                self.refresh(found)
         kind = {"pods": "pod", "jobs": "job", "endpointslices": "endpointslice",
                 "persistentvolumeclaim": "pvc"}.get(kind, kind)
         if verb == "patch":
@@ -396,7 +486,8 @@ class Cluster:
         namespace, words = words[1], words[2:]
         if words[0] == "get":
             kind, name = words[1], words[2]
-            table = {**checks.PORTABLE_SECRETS, **checks.ROLLBACK_SECRETS}
+            table = {**checks.PORTABLE_SECRETS, **checks.ROLLBACK_SECRETS,
+                     **checks.BACKUP_SECRETS}
             keys = (table[namespace, name] if kind == "secret" else checks.CONFIGMAPS[name])
             return "\n".join(keys - {k for u, r, k in self.denied if u == "secret" and r == name}).encode()
         if "--dry-run=server" in words:
@@ -457,13 +548,13 @@ class Cluster:
 
 
 class Harness:
-    def __init__(self, directory, monkeypatch):
+    def __init__(self, directory, monkeypatch, backup="on"):
         clock = Clock()
         monkeypatch.setattr(time, "time", clock)
         monkeypatch.setattr(time, "monotonic", clock)
         monkeypatch.setattr(time, "sleep", clock.sleep)
         monkeypatch.setattr(ar, "render_source", cached_render)
-        self.cluster = c = Cluster(directory, clock)
+        self.cluster = c = Cluster(directory, clock, backup)
         monkeypatch.setattr(ar, "gemini_values", lambda: c.values)
         monkeypatch.setattr(gc, "SWITCH", c.switch)
         self.environment = {
@@ -549,6 +640,7 @@ class Harness:
         c = self.cluster
         assert self.state()["stage"] == "complete"
         assert c.writers() == (set(), set(PORTABLE_NAMES))
+        assert c.monitor_replicas() == 0 and not c.obj("pod", MONITOR + "-pod")
         assert c.obj("service", "gemini-gateway")["spec"]["selector"] == gc.OPEN
         self.assert_released()
 
@@ -557,6 +649,15 @@ class Harness:
         assert self.state()["stage"] == "rolled-back"
         assert c.writers() == (set(LEGACY_NAMES), set())
         assert c.obj("service", "gemini-gateway")["spec"]["selector"] == gc.OPEN
+        assert c.monitor_replicas() == (1 if c.backup == "on" else 0)
+        assert bool(c.obj("pod", MONITOR + "-pod")) == (c.backup == "on")
+        app = c.obj("applications.argoproj.io", "homelab-gemini-studio", ns="argocd")
+        assert app["spec"] == ar.application("gemini", LEGACY_SHA)["spec"]
+        if c.backup == "on":
+            for kind, name in RETAINED:
+                annotations = c.obj(kind, name)["metadata"]["annotations"]
+                assert not {"argocd.argoproj.io/compare-options",
+                            "argocd.argoproj.io/sync-options"} & annotations.keys()
         assert not c.obj("lease", "gemini-gateway")["metadata"]["annotations"].get(gc.DRAIN)
         self.assert_released()
 
@@ -771,12 +872,12 @@ def test_rollback_after_reopening_requires_a_covering_export(harness):
     harness.assert_legacy()
 
 
-def interrupted_writes(tmp_path_factory, monkeypatch, scenario, after):
+def interrupted_writes(tmp_path_factory, monkeypatch, scenario, after, backup="on"):
     """Interrupt at write 1, 2, 3 ... until the scenario finishes uninterrupted."""
     index = 1
     while True:
         with monkeypatch.context() as patch:
-            harness = Harness(tmp_path_factory.mktemp("run"), patch).prepare()
+            harness = Harness(tmp_path_factory.mktemp("run"), patch, backup).prepare()
             c = harness.cluster
             c.fail_after = after
             check = scenario(harness, lambda: setattr(c, "fail_at", c.writes + index))
@@ -962,3 +1063,189 @@ def test_quiesced_cutover_can_return_to_portable(harness):
     harness.drive(harness.activate)
     harness.assert_portable()
     assert not harness.cluster.obj("cronjob", "gemini-dispatcher", ns=CONTROL)["spec"]["suspend"]
+
+
+# Legacy full backup.
+
+def lease_annotations(harness):
+    return harness.cluster.obj("lease", "gemini-gateway")["metadata"]["annotations"]
+
+
+def test_freeze_waits_out_a_capture_then_stops_the_monitor(harness):
+    c = harness.cluster
+    c.capture = (600, True)
+    started = c.clock()
+    harness.drive(harness.freeze, stop_at_publication=True)
+    assert c.clock() - started >= 600
+    assert c.writers() == (set(), set()) and c.monitor_replicas() == 0
+    record = harness.state()["backup"]
+    assert record["replicas"] == 1 and record["template"]["containers"][0]["name"] == "monitor"
+    assert {key: value[0] for key, value in record["objects"].items()} == {
+        f"{kind}/{name}": c.obj(kind.lower(), name)["metadata"]["uid"]
+        for kind, name in ar.BACKUP_RESOURCES}
+    log = c.log
+    assert log.index("patch deployment " + MONITOR) > log.index("patch deployment gemini-studio")
+
+
+@pytest.mark.parametrize("capture,match", [
+    ((600, False), "no fresh first-capture progress"),
+    ((1000, True), "did not acknowledge"),
+])
+def test_stalled_or_endless_capture_keeps_the_fence(harness, capture, match):
+    c = harness.cluster
+    c.capture = capture
+    started = c.clock()
+    with pytest.raises(ValueError, match=match):
+        harness.freeze()
+    assert 180 <= c.clock() - started < 1000
+    assert lease_annotations(harness)[gc.DRAIN].startswith(gc.TOKEN)
+    assert harness.state()["stage"] == "fencing"
+    assert c.writers()[0] == set(LEGACY_NAMES) and c.monitor_replicas() == 1
+    c.capture = None
+    harness.drive(harness.rollback)
+    harness.assert_legacy()
+
+
+@pytest.mark.parametrize("backup", ["off", "retained"])
+def test_capture_is_not_allowed_without_full_backup(tmp_path, monkeypatch, backup):
+    harness = Harness(tmp_path, monkeypatch, backup).prepare()
+    harness.cluster.capture = (600, True)
+    with pytest.raises(ValueError, match="did not acknowledge"):
+        harness.freeze()
+    assert harness.state()["full_backup"] is False
+
+
+def test_final_rollback_drain_allows_the_restored_capture(harness):
+    c = harness.cluster
+    harness.drive(harness.freeze, stop_at_publication=True)
+    c.capture, c.captures = (600, True), {}
+    harness.drive(harness.rollback)
+    assert c.captures
+    harness.assert_legacy()
+
+
+@pytest.mark.parametrize("backup", ["off", "retained"])
+def test_cutover_and_rollback_without_full_backup(tmp_path, monkeypatch, backup):
+    harness = Harness(tmp_path, monkeypatch, backup).prepare()
+    harness.complete()
+    harness.assert_portable()
+    assert bool(harness.state()["backup"]) == (backup == "retained")
+    harness.cutover().quiesce()
+    export = manifest(harness)
+    harness.drive(lambda: harness.rollback(export))
+    harness.assert_legacy()
+
+
+@pytest.mark.parametrize("stop", ["frozen", "synced"])
+@pytest.mark.parametrize("backup", ["on", "off", "retained"])
+@pytest.mark.parametrize("after", [False, True], ids=["before-write", "after-write"])
+def test_interrupted_early_rollback_resumes(tmp_path_factory, monkeypatch, stop, backup, after):
+    def scenario(harness, arm):
+        harness.drive(harness.freeze, stop_at_publication=True)
+        if stop == "synced":
+            with pytest.raises(gc.Handoff):
+                harness.activate()
+        assert harness.state()["stage"] == stop
+        arm()
+        harness.drive(harness.rollback)
+        return harness.assert_legacy
+
+    assert interrupted_writes(tmp_path_factory, monkeypatch, scenario, after, backup) > 10
+
+
+def test_retained_objects_await_pruning_after_the_portable_sync(harness):
+    harness.complete()
+    c = harness.cluster
+    app = c.obj("applications.argoproj.io", "homelab-gemini-studio", ns="argocd")
+    c.refresh(app)
+    pruning = {(r["kind"], r["name"]) for r in app["status"]["resources"] if r.get("requiresPruning")}
+    assert set(ar.BACKUP_RESOURCES) <= pruning
+    assert ar.healthy(app, SHA)
+    for kind, name in RETAINED:
+        annotations = c.obj(kind, name)["metadata"]["annotations"]
+        assert annotations["argocd.argoproj.io/compare-options"] == "IgnoreExtraneous"
+        assert annotations["argocd.argoproj.io/sync-options"] == "Prune=false,Delete=false"
+
+
+def test_portable_sync_accepts_no_other_drift(harness):
+    harness.drive(harness.freeze, stop_at_publication=True)
+    harness.cluster.put("service", "gemini-stray", {
+        "apiVersion": "v1", "kind": "Service", "spec": {},
+        "metadata": {"annotations": {ar.TRACKING: "homelab-gemini-studio:/Service:x/stray"}}})
+    with pytest.raises(ValueError, match="Timed out waiting for the pinned revision"):
+        harness.activate()
+    assert harness.state()["stage"] == "syncing"
+
+
+def replace_uid(c, kind, name):
+    c.obj(kind, name)["metadata"]["uid"] = "replaced"
+
+
+def change_config(c, kind, name):
+    c.obj(kind, name)["data"]["recovery-config.json"] = "{}"
+
+
+def change_monitor(c, kind, name):
+    c.obj(kind, name)["spec"]["template"]["spec"]["containers"][0]["image"] = PINS["web"]
+
+
+def start_monitor(c, kind, name):
+    c.obj(kind, name)["spec"]["replicas"] = 1
+
+
+@pytest.mark.parametrize("change,key,match", [
+    (replace_uid, ("deployment", MONITOR), "Retained backup object changed"),
+    (replace_uid, ("service", MONITOR), "Retained backup object changed"),
+    (change_config, ("configmap", "gemini-full-backup"), "Retained backup object changed"),
+    (change_monitor, ("deployment", MONITOR), "recorded template"),
+    (start_monitor, ("deployment", MONITOR), "Stop the backup monitor"),
+])
+def test_changed_backup_identity_is_refused(harness, change, key, match):
+    harness.drive(harness.freeze, stop_at_publication=True)
+    c = harness.cluster
+    change(c, *key)
+    writes = c.writes
+    with pytest.raises(ValueError, match=match):
+        harness.activate()
+    assert harness.state()["stage"] == "frozen"
+    assert not any(line.startswith("argo sync") for line in c.log)
+    assert c.writes - writes <= 1  # the maintenance hold only
+
+
+@pytest.mark.parametrize("break_it", [
+    lambda c: c.obj("service", MONITOR)["metadata"]["annotations"].update(
+        {ar.TRACKING: "other:/Service:homelab-services/" + MONITOR}),
+    lambda c: c.obj("deployment", MONITOR)["metadata"].update(ownerReferences=[{"uid": "x"}]),
+    lambda c: c.objects.pop((NS, "networkpolicy", MONITOR)),
+])
+def test_foreign_or_partial_backup_objects_fence_nothing(harness, break_it):
+    c = harness.cluster
+    break_it(c)
+    c.invariant = lambda: None
+    with pytest.raises(ValueError, match="nothing was fenced"):
+        harness.freeze()
+    assert not lease_annotations(harness).get(gc.DRAIN)
+    assert c.writers()[0] == set(LEGACY_NAMES) and c.monitor_replicas() == 1
+
+
+def test_preflight_refuses_portable_values_with_full_backup(harness, tmp_path):
+    values = yaml.safe_load(harness.cluster.values.read_text())
+    assert values["fullBackup"]["enabled"] is values["fullBackup"]["incremental"] is False
+    bad = tmp_path / "bad.yaml"
+    bad.write_text(yaml.safe_dump({**values, "fullBackup": FULL_BACKUP}))
+    failures = checks.failures(checks.preflight(
+        harness.cutover(), values_path=bad, artifacts=harness.artifacts))
+    assert len(failures) == 1 and "still enable full backup" in failures[0]
+
+
+def test_preflight_checks_what_a_backup_rollback_needs(harness):
+    c = harness.cluster
+    c.denied |= {("argocd-application-controller", "services", MONITOR),
+                 ("secret", "gemini-backup-writer", "tls.key")}
+    failures = checks.failures(checks.preflight(
+        harness.cutover(), values_path=c.values, artifacts=harness.artifacts))
+    assert len(failures) == 1 and failures[0].startswith("retained backup objects")
+    c.denied = {("secret", "gemini-backup-writer", "tls.key")}
+    failures = checks.failures(checks.preflight(
+        harness.cutover(), values_path=c.values, artifacts=harness.artifacts))
+    assert failures == ["retained backup objects: gemini-backup-writer is missing keys tls.key"]

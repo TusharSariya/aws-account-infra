@@ -316,8 +316,9 @@ class Cutover:
             "token": self.state["token"], "issued": self.state["fenced_at"],
         }
 
-    def wait_drained(self, selector):
-        legacy.wait_drained(self.kube, self.fence_identity(), selector)
+    def wait_drained(self, selector, *, capture=False):
+        """capture allows a legacy full backup drain, bounded as in an ordinary release."""
+        legacy.wait_drained(self.kube, self.fence_identity(), selector, allow_capture=capture)
 
     def open_route(self):
         service = self.kube("get", "service", GATEWAY)
@@ -393,11 +394,14 @@ class Cutover:
                 ),
                 f"Pod {pod['metadata']['name']} still mounts a legacy claim",
             )
-        monitor = self.get("deployment", ar.BACKUP_MONITOR)
-        require(
-            not monitor or monitor["spec"]["replicas"] == 0,
-            "Stop the backup monitor before the cutover",
-        )
+        record = self.state.get("backup")
+        if record:
+            checks.verify_backup(self, record, stopped=True)
+        else:
+            require(
+                not self.get("deployment", ar.BACKUP_MONITOR),
+                "A backup monitor appeared that the freeze did not record",
+            )
 
     def web_is_legacy(self):
         dep = self.kube("get", "deployment", "gemini-studio")
@@ -531,9 +535,12 @@ class Cutover:
                 "get", "applications.argoproj.io", "homelab-gemini-studio", ns="argocd"
             )
             previous = app["spec"]["source"]["targetRevision"]
+            full_backup, backup = checks.observe_backup(self)
+            # Backup turned off earlier leaves its four objects awaiting a prune.
+            drift = ar.BACKUP_RESOURCES if backup and not full_backup else ()
             require(
                 app["spec"] == ar.application("gemini", previous)["spec"]
-                and ar.healthy(app, previous),
+                and ar.healthy_studio(app, previous, permitted_drift=drift, pruning=True),
                 "Legacy Gemini Studio must be healthy at its recorded revision",
             )
             self.state.update(
@@ -556,19 +563,24 @@ class Cutover:
             }
             self.save(
                 "fencing", virgin_at_freeze=True, replicas=replicas, legacy_templates=templates,
+                full_backup=full_backup, backup=backup,
                 bindings=self.bindings(), fenced_at=self.clock(),
                 token=f"{TOKEN}{self.state['id']}:{uuid.uuid4()}",
             )
         if self.state["stage"] == "fencing":
             self.set_drain(self.state["token"])
+            capture = self.state["full_backup"]
             if self.kube("get", "service", GATEWAY)["spec"]["selector"] == OPEN:
-                self.wait_drained(OPEN)
+                self.wait_drained(OPEN, capture=capture)
             self.close_route()
-            self.wait_drained(CLOSED)
+            self.wait_drained(CLOSED, capture=capture)
             self.save("drained")
         self.ingress_closed()
         for name in LEGACY_WRITERS:
             self.stop(name)
+        if self.state["backup"]:
+            checks.verify_backup(self, self.state["backup"], stopped=False)
+            self.stop(ar.BACKUP_MONITOR)
         self.legacy_stopped()
         self.claims_unchanged()
         fence = digest({
@@ -701,6 +713,8 @@ class Cutover:
                 "path": "/spec/template/spec/nodeSelector/kubernetes.io~1hostname",
             }])
         self.park(portable.LEGACY_ONLY, True)
+        if self.state["backup"]:
+            self.park(ar.BACKUP_RESOURCES, True)
         self.park(portable.PORTABLE_ONLY, False)
         desired = ar.application("gemini", self.state["release_revision"], portable_studio=True)
         self.sync(token, desired)
@@ -757,6 +771,8 @@ class Cutover:
             live = self.kube("get", "deployment", name)
             checks.require_portable(live, want)
         self.claims_unchanged()
+        if self.state["backup"]:
+            checks.verify_backup(self, self.state["backup"], stopped=True)
 
     def start_web(self):
         record_stage = self.state["stage"]
@@ -1005,13 +1021,17 @@ class Cutover:
             self.claims_unchanged()
             self.require_handoff_reset()
             self.release_portable_placement()
-            if not self.legacy_synced():
+            if self.state.get("backup"):
+                checks.verify_backup(self, self.state["backup"], stopped=False)
+            # Once the writers are back, nothing is parked or synchronized again.
+            if not self.state.get("legacy_restored") and not self.legacy_synced():
                 require(token, "Missing release-ci token")
-                desired = ar.application("gemini", self.state["legacy_revision"])
-                require(desired["spec"] == self.state["legacy_app"]["spec"], "Legacy Application policy changed")
                 self.park(portable.PORTABLE_ONLY, True)
                 self.park(portable.LEGACY_ONLY, False)
-                self.sync(token, desired)
+                if self.state.get("backup"):
+                    # Legacy renders them again only while full backup is on.
+                    self.park(ar.BACKUP_RESOURCES, not self.state["full_backup"])
+                self.sync(token, self.legacy_application(hold_monitor=self.monitor_held()))
             for name in LEGACY_WRITERS:
                 checks.require_intent(
                     self.kube("get", "deployment", name), self.state["legacy_templates"][name]
@@ -1020,6 +1040,10 @@ class Cutover:
                 self.scale(name, self.state["replicas"][name])
             self.wait(self.legacy_ready, "Legacy Studio did not become ready", timeout=900)
             self.claims_unchanged()
+            if not self.state.get("legacy_restored"):
+                self.save(legacy_restored=True)
+            # Studio web is back before anything that reads its backups.
+            self.restore_monitor()
         if self.gateway_policy() != "gemini-studio":
             raise Handoff(
                 "Legacy Studio is ready behind closed ingress. Merge portableGateway: false "
@@ -1032,7 +1056,8 @@ class Cutover:
             self.set_drain(self.state["token"])
             self.close_route()
             self.save(fenced_at=self.clock())
-            self.wait_drained(CLOSED)
+            # The restored legacy Studio may capture before it acknowledges.
+            self.wait_drained(CLOSED, capture=self.state.get("full_backup", False))
             self.set_drain("")
             self.save("reopening-legacy")
         require(self.legacy_ready(), "Legacy Studio is not ready")
@@ -1040,18 +1065,72 @@ class Cutover:
         self.save("rolled-back")
         self.release_hold()
 
+    def legacy_application(self, *, hold_monitor=False):
+        """The recorded legacy Application, optionally leaving monitor replicas alone."""
+        revision = self.state["legacy_revision"]
+        require(
+            ar.application("gemini", revision)["spec"] == self.state["legacy_app"]["spec"],
+            "Legacy Application policy changed",
+        )
+        return ar.application("gemini", revision, hold_backup_monitor=hold_monitor)
+
+    def monitor_held(self):
+        """True while a sync must not start the monitor ahead of Studio web."""
+        return bool(
+            self.state.get("full_backup")
+            and self.kube("get", "deployment", ar.BACKUP_MONITOR)["spec"]["replicas"] == 0
+        )
+
+    def legacy_healthy(self):
+        """Backup turned off before the cutover leaves its four objects awaiting a prune."""
+        app = self.kube("get", "applications.argoproj.io", "homelab-gemini-studio", ns="argocd")
+        retained = self.state.get("backup") and not self.state["full_backup"]
+        return ar.healthy_studio(
+            app, self.state["legacy_revision"], pruning=True,
+            permitted_drift=ar.BACKUP_RESOURCES if retained else (),
+        )
+
     def legacy_synced(self):
         """Judge by the live objects: an interrupted rollback may have only applied."""
         app = self.kube("get", "applications.argoproj.io", "homelab-gemini-studio", ns="argocd")
+        # A stopped monitor requires the holding policy, however stale Argo's status is.
         return (
-            app["spec"] == self.state["legacy_app"]["spec"]
-            and ar.healthy(app, self.state["legacy_revision"])
+            app["spec"] == self.legacy_application(hold_monitor=self.monitor_held())["spec"]
+            and self.legacy_healthy()
             and all(
                 checks.template_intent(self.kube("get", "deployment", name))
                 == self.state["legacy_templates"][name]
                 for name in LEGACY_WRITERS
             )
         )
+
+    def monitor_ready(self):
+        dep = self.kube("get", "deployment", ar.BACKUP_MONITOR)
+        pods = self.pods(ar.BACKUP_MONITOR)
+        return (
+            dep.get("status", {}).get("readyReplicas") == dep["spec"]["replicas"] == len(pods)
+            and all(legacy.active_ready(pod) for pod in pods)
+        )
+
+    def restore_monitor(self):
+        """Start the recorded monitor, then return the Application to its recorded spec."""
+        record = self.state.get("backup")
+        if not record:
+            return
+        checks.verify_backup(self, record, stopped=False)
+        if record["replicas"]:
+            self.scale(ar.BACKUP_MONITOR, record["replicas"])
+            self.wait(self.monitor_ready, "The backup monitor did not become ready", timeout=900)
+        desired = self.legacy_application()
+        app = self.kube("get", "applications.argoproj.io", desired["metadata"]["name"], ns="argocd")
+        if app["spec"] != desired["spec"]:
+            require(
+                app["spec"] == self.legacy_application(hold_monitor=True)["spec"]
+                and not app.get("operation"),
+                "Unexpected live Application policy",
+            )
+            self.kube("apply", "-f", "-", ns="argocd", obj=desired)
+        self.wait(self.legacy_healthy, "Legacy Studio did not return to Synced", timeout=900)
 
     def require_handoff_reset(self):
         """The durable MEGA claim must be released and reset before legacy sync runs."""
