@@ -1539,20 +1539,20 @@ def studio_gateway():
 
     studio = ar.legacy_studio
     lease = {
-        "metadata": {"name": studio.GATEWAY, "uid": "lease", "resourceVersion": "3",
+        "metadata": {"name": studio.GATEWAY, "namespace": ar.NS, "uid": "lease", "resourceVersion": "3",
                      "annotations": {studio.DRAIN: ""}},
-        "spec": {"holderIdentity": "gateway-pod"},
+        "spec": {"holderIdentity": "gateway-pod", "leaseDurationSeconds": 30},
     }
     service = {
-        "metadata": {"uid": "service", "resourceVersion": "4"},
+        "metadata": {"name": studio.GATEWAY, "namespace": ar.NS, "uid": "service", "resourceVersion": "4"},
         "spec": {"selector": deepcopy(studio.OPEN)},
     }
     pod = {
-        "metadata": {"uid": "gateway-pod"},
-        "status": {"conditions": [{"type": "Ready", "status": "True"}]},
+        "metadata": {"name": "gemini-gateway-fixture", "uid": "gateway-pod"},
+        "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]},
     }
     patches = []
-    settings = {"publish": True, "background": 0}
+    settings = {"publish": True, "background": 0, "extra_pods": [], "endpoint_name": pod["metadata"]["name"]}
 
     def query(action, resource, *_args, **_kwargs):
         if action == "patch":
@@ -1572,7 +1572,7 @@ def studio_gateway():
             return deepcopy(obj)
         if resource == "lease":
             if settings["publish"]:
-                at = time.time()
+                at = datetime.now(timezone.utc).timestamp()
                 lease["spec"]["renewTime"] = datetime.fromtimestamp(at, timezone.utc).isoformat()
                 annotations = lease["metadata"]["annotations"]
                 token = annotations.get(studio.DRAIN, "")
@@ -1586,11 +1586,11 @@ def studio_gateway():
         if resource == "service":
             return deepcopy(service)
         if resource == "pods":
-            return {"items": [deepcopy(pod)]}
+            return {"items": deepcopy([pod, *settings["extra_pods"]])}
         assert resource == "endpointslices"
         expected = [] if service["spec"]["selector"] == studio.CLOSED else [{
             "conditions": {"ready": True},
-            "targetRef": {"kind": "Pod", "namespace": ar.NS, "uid": "gateway-pod"},
+            "targetRef": {"kind": "Pod", "namespace": ar.NS, "name": settings["endpoint_name"], "uid": "gateway-pod"},
         }]
         return {"items": [{"endpoints": expected}]}
 
@@ -1703,13 +1703,15 @@ def test_studio_recreate_refuses_orphaned_or_duplicate_sync_pods():
     }
     problem = None
 
-    def kube(_, resource, __, label):
-        name = label.split("=")[1]
+    def kube(_, resource, name_or_flag, label=None):
+        name = label.split("=")[1] if label else name_or_flag
+        if resource == "service":
+            return {"spec": {"selector": {"app": name}}}
         uid = name + "-pod"
         if resource == "endpointslices":
             return {"items": [{"endpoints": [{
                 "conditions": {"ready": True},
-                "targetRef": {"kind": "Pod", "namespace": ar.NS, "uid": uid},
+                "targetRef": {"kind": "Pod", "namespace": ar.NS, "name": uid, "uid": uid},
             }]}]}
         if resource == "replicasets":
             return {"items": [{"metadata": {
@@ -1718,16 +1720,77 @@ def test_studio_recreate_refuses_orphaned_or_duplicate_sync_pods():
             }}]}
         assert resource == "pods"
         replica = {
-            "metadata": {"uid": uid, "ownerReferences": [{
+            "metadata": {"name": uid, "uid": uid, "ownerReferences": [{
                 "controller": True, "kind": "ReplicaSet",
                 "uid": "orphan-replicaset" if name == "gemini-sync" and problem == "orphan" else name + "-replicaset",
             }]},
             "spec": {"nodeName": "service-host", "containers": [{"name": name, "image": "pinned-image"}]},
-            "status": {"conditions": [{"type": "Ready", "status": "True"}]},
+            "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]},
         }
-        return {"items": [replica] * (2 if name == "gemini-sync" and problem == "duplicate" else 1)}
+        items = [replica] * (2 if name == "gemini-sync" and problem == "duplicate" else 1)
+        if name == "gemini-sync":
+            items += [terminal_studio_pod("old-sync")]
+        return {"items": items}
 
     studio.verify_pods(kube, roles)
     for problem in ("duplicate", "orphan"):
         with pytest.raises(ValueError, match="ownership"):
             studio.verify_pods(kube, roles)
+
+
+def terminal_studio_pod(name):
+    return {
+        "metadata": {"name": name, "uid": name},
+        "spec": {"containers": [{"name": "studio"}]},
+        "status": {
+            "phase": "Succeeded",
+            "conditions": [{"type": "Ready", "status": "False"}],
+            "containerStatuses": [{"name": "studio", "state": {"terminated": {"exitCode": 0}}}],
+        },
+    }
+
+
+def test_studio_gateway_ignores_four_proven_terminal_pods(studio_gateway, tmp_path):
+    query, lease, _, _, patches, settings = studio_gateway
+    studio = ar.legacy_studio
+    settings["extra_pods"] = [terminal_studio_pod(f"old-gateway-{i}") for i in range(4)]
+    fence = studio.begin(query, tmp_path / "receipt", "123")
+    assert fence["identity"]["owner"] == lease["spec"]["holderIdentity"]
+    studio.finish(query, fence, after=time.time())
+    assert patches == ["lease", "service", "lease", "service"]
+
+
+@pytest.mark.parametrize("problem", ("running", "pending", "unknown", "conflicting-state", "missing-status", "unknown-container", "ready-unknown"))
+def test_studio_gateway_refuses_extra_active_or_ambiguous_pods(studio_gateway, problem):
+    query, _, _, _, patches, settings = studio_gateway
+    ambiguous = terminal_studio_pod("ambiguous")
+    status = ambiguous["status"]
+    if problem in {"running", "pending", "unknown"}:
+        status["phase"] = problem.title()
+    elif problem == "conflicting-state":
+        status["containerStatuses"][0]["state"] = {"running": {}}
+    elif problem == "missing-status":
+        del status["containerStatuses"]
+    elif problem == "unknown-container":
+        status["containerStatuses"][0]["state"]["terminated"]["reason"] = "ContainerStatusUnknown"
+    elif problem == "ready-unknown":
+        status["conditions"][0]["status"] = "Unknown"
+    settings["extra_pods"] = [ambiguous]
+    with pytest.raises(ValueError, match="ambiguous"):
+        ar.legacy_studio.observe(query)
+    assert not patches
+
+
+def test_studio_gateway_refuses_wrong_endpoint_name_or_stale_lease(studio_gateway, tmp_path):
+    from datetime import datetime, timezone
+
+    query, lease, _, _, patches, settings = studio_gateway
+    studio = ar.legacy_studio
+    settings["endpoint_name"] = "old-pod-with-wrong-name"
+    with pytest.raises(ValueError, match="unverified routing"):
+        studio.begin(query, tmp_path / "receipt", "123")
+    settings["publish"] = False
+    lease["spec"]["renewTime"] = datetime.fromtimestamp(time.time() - 31, timezone.utc).isoformat()
+    with pytest.raises(ValueError, match="renewal"):
+        studio.observe(query)
+    assert not patches

@@ -73,7 +73,7 @@ def verify_pods(kube, roles):
     require_recreate(roles)
     for name, role in roles.items():
         selector = ("-l", "app=" + name)
-        pods = kube("get", "pods", *selector)["items"]
+        pods = nonterminal_pods(kube("get", "pods", *selector)["items"])
         parents = {
             rs["metadata"]["uid"]
             for rs in kube("get", "replicasets", *selector)["items"]
@@ -85,7 +85,7 @@ def verify_pods(kube, roles):
                 any(controlled_by(pod, "ReplicaSet", uid) for uid in parents)
                 and pod["spec"].get("nodeName") == role["node"]
                 and not pod["metadata"].get("deletionTimestamp")
-                and ready(pod)
+                and active_ready(pod)
                 and all(
                     {c["name"]: c["image"] for c in pod["spec"]["containers"]}.get(name)
                     == image
@@ -97,7 +97,9 @@ def verify_pods(kube, roles):
         )
         if name != "gemini-compression":
             expect(
-                serving_endpoints(kube, name) == [pods[0]["metadata"]["uid"]],
+                kube("get", "service", name)["spec"]["selector"] == {"app": name}
+                and serving_endpoints(kube, name)
+                == [pod_identity(pods[0]["metadata"])],
                 "Studio backend Service has an ambiguous endpoint",
             )
 
@@ -107,6 +109,61 @@ def ready(obj):
         c["type"] == "Ready" and c["status"] == "True"
         for c in obj.get("status", {}).get("conditions", [])
     )
+
+
+def active_ready(pod):
+    return pod.get("status", {}).get("phase") == "Running" and ready(pod)
+
+
+def pod_identity(meta):
+    return meta["name"], meta["uid"]
+
+
+def proven_terminal(pod):
+    status = pod.get("status", {})
+    if status.get("phase") not in {"Succeeded", "Failed"} or any(
+        c.get("type") == "Ready" and c.get("status") != "False"
+        for c in status.get("conditions", [])
+    ):
+        return False
+    if not all(pod.get("metadata", {}).get(field) for field in ("name", "uid")):
+        return False
+    spec = pod.get("spec", {})
+    if not spec.get("containers"):
+        return False
+    for container_key in ("containers", "initContainers", "ephemeralContainers"):
+        expected = {c["name"] for c in spec.get(container_key, [])}
+        statuses = status.get(container_key.removesuffix("s") + "Statuses", [])
+        if {c.get("name") for c in statuses} != expected or len(statuses) != len(
+            expected
+        ):
+            return False
+        for container in statuses:
+            state = container.get("state", {})
+            terminated = state.get("terminated")
+            if (
+                set(state) != {"terminated"}
+                or not isinstance(terminated, dict)
+                or type(terminated.get("exitCode")) is not int
+                or terminated.get("reason") == "ContainerStatusUnknown"
+            ):
+                return False
+    return True
+
+
+def nonterminal_pods(pods):
+    return [pod for pod in pods if not proven_terminal(pod)]
+
+
+def renewed(lease, now):
+    try:
+        spec = lease["spec"]
+        renew = datetime.fromisoformat(spec["renewTime"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return None
+    if spec.get("leaseDurationSeconds") == 30 and 0 <= now - renew <= 30:
+        return renew
+    return None
 
 
 def serving_endpoints(kube, name):
@@ -122,49 +179,58 @@ def serving_endpoints(kube, name):
                 and ep.get("conditions", {}).get("terminating") is not True
                 and ref.get("kind") == "Pod"
                 and ref.get("namespace") == NS
-                and ref.get("uid"),
+                and ref.get("uid")
+                and ref.get("name"),
                 "Studio Service has unverifiable endpoint identity",
             )
-            values.append(ref["uid"])
+            values.append(pod_identity(ref))
     return values
 
 
 def observe(kube):
     lease = kube("get", "lease", GATEWAY)
     service = kube("get", "service", GATEWAY)
-    pods = kube("get", "pods", "-l", "app=" + GATEWAY)["items"]
+    pods = nonterminal_pods(kube("get", "pods", "-l", "app=" + GATEWAY)["items"])
     owner = lease["spec"].get("holderIdentity")
     expect(
         len(pods) == 1
         and owner == pods[0]["metadata"]["uid"]
+        and pods[0]["metadata"].get("name")
         and not pods[0]["metadata"].get("deletionTimestamp")
-        and ready(pods[0])
-        and not lease["metadata"].get("deletionTimestamp")
-        and not service["metadata"].get("deletionTimestamp"),
-        "Studio gateway Lease owner or Service identity is ambiguous",
+        and active_ready(pods[0])
+        and all(
+            obj["metadata"].get("name") == GATEWAY
+            and obj["metadata"].get("namespace") == NS
+            and obj["metadata"].get("uid")
+            and not obj["metadata"].get("deletionTimestamp")
+            for obj in (lease, service)
+        )
+        and renewed(lease, time.time()) is not None,
+        "Studio gateway Lease owner, renewal or Service identity is ambiguous",
     )
-    return lease, service, owner
+    return lease, service, pod_identity(pods[0]["metadata"])
 
 
 def identity(lease, service, owner):
     return {
         "lease": lease["metadata"]["uid"],
         "service": service["metadata"]["uid"],
-        "owner": owner,
+        "owner": owner[1],
+        "owner_name": owner[0],
     }
 
 
 def drained(lease, token, after, now):
     annotations = lease["metadata"]["annotations"]
     try:
-        renew = datetime.fromisoformat(lease["spec"]["renewTime"]).timestamp()
+        renew = renewed(lease, now)
         sample = json.loads(annotations[STATUS])
         at = sample["at"]
         return (
             annotations.get(ACK) == token
             and annotations.get(ACTIVE) == "0"
-            and after <= renew <= now
-            and now - renew <= 30
+            and renew is not None
+            and after <= renew
             and type(at) in (int, float)
             and math.isfinite(at)
             and after <= at <= renew

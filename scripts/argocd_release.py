@@ -557,6 +557,8 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
                 )
                 continue
             pods = kube("get", "pods", "-l", "app=" + name)["items"]
+            if unit == "gemini" and name in legacy_studio.NAMES:
+                pods = legacy_studio.nonterminal_pods(pods)
             if backup_resource and not after and live["spec"]["replicas"] == 0:
                 require(not pods, "Staged backup monitor must be stopped")
                 continue
