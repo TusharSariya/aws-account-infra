@@ -162,6 +162,14 @@ does not wake a worker for it. A local capacity regression exercises
 each of the four minimum resource boundaries and starts the clock only
 when Worker 02 meets all four.
 
+A registered Deployment must use the `Recreate` strategy. With one
+replica, a rolling update keeps the old Pod until its replacement is
+Ready, while the old Pod still holds the only aging grant and its quota.
+The replacement can then stay gated indefinitely. The same single grant
+means a second registered Pod or a gated native Job gets no starvation
+protection while an admitted Deployment Pod runs. Native Jobs that fit
+are still released to the standard queue.
+
 Keep the Deployment registration empty until an approved producer
 fits after platform commitments and reserve. For this unchanged shape,
 require a fresh Worker 02 measurement at or above all four minima.

@@ -134,6 +134,7 @@ def main():
     names = {
         "homelab-compute-admission",
         "homelab-deployment-aging",
+        "homelab-deployment-aging-jobs",
         "retained-host-deployment-aging",
         "homelab-native-aging-grant",
         "retained-host-native-aging",
@@ -230,6 +231,37 @@ def main():
             }
         ),
     )
+
+    def lane_job_refused():
+        job = obj(
+            "Job",
+            "lane-intruder",
+            "batch/v1",
+            ns,
+            {
+                "suspend": True,
+                "template": {
+                    "spec": {
+                        "restartPolicy": "Never",
+                        "containers": [
+                            {"name": "fixture", "image": "registry.k8s.io/pause:3.10"}
+                        ],
+                    }
+                },
+            },
+        )
+        job["metadata"]["labels"] = {ql: "homelab-aging-secondary"}
+        got = subprocess.run(
+            kube.command + ["create", "--dry-run=server", "-f", "-"],
+            input=json.dumps(job),
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=12,
+        )
+        return got.returncode and "homelab-deployment-aging-jobs" in got.stderr
+
+    wait(lane_job_refused, "a Job was allowed to claim an aging lane")
 
     def base_borrowing():
         reconcile_shared_quotas(actor, budgets, headroom)

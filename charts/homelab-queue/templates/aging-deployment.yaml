@@ -105,6 +105,34 @@ spec:
     parameterNotFoundAction: Deny
   validationActions: [Deny]
 ---
+# The lanes' homelab-models LocalQueues exist only for selected Deployment Pods.
+# Kueue's Job integration would otherwise let any Job claim an open lane.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: homelab-deployment-aging-jobs}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: homelab-models}
+    resourceRules:
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [jobs]
+  validations:
+    - expression: >-
+        !has(object.metadata.labels) || !('kueue.x-k8s.io/queue-name' in object.metadata.labels) ||
+        !(object.metadata.labels['kueue.x-k8s.io/queue-name'] in ['homelab-aging-primary', 'homelab-aging-secondary'])
+      message: Jobs cannot use the Deployment aging lanes.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: homelab-deployment-aging-jobs}
+spec:
+  policyName: homelab-deployment-aging-jobs
+  validationActions: [Deny]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: {name: retained-host-deployment-aging, namespace: homelab-models}
