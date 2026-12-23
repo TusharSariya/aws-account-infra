@@ -115,6 +115,23 @@ Approve representative archive retrieval separately. Keep production and
 historical claims fenced from rehearsal. Record sanitized evidence in
 [#443](https://github.com/TusharSariya/aws-account-infra/issues/443).
 
+### Protected FullBackup bootstrap
+
+Enable the feature only after legacy Studio has transferred to Argo CD.
+Install the reviewed destination patch permissions through the main-platform
+release before the separate FullBackup application release. Its protected
+no-op infrastructure plan checks the retained Helm inventory and required
+backup credentials first. It dry-runs creation of the four exact new
+resources, then stages the monitor at zero replicas. Argo CD adopts those
+objects and starts the monitor on the control plane. A failed attempt can
+resume from exact staged definitions. Investigate existing resources with
+different ownership or contents before retrying.
+
+For rollback, stop the monitor through the protected application maintenance
+path, verify its Pods are gone, then restore the disabled configuration.
+Argo CD keeps the four existing objects because pruning and deletion are
+disabled. Preserve the backup ledger, retained claims, and object versions.
+
 ### Scheduled protection
 
 Stage a verified private web and sync release containing full-generation
