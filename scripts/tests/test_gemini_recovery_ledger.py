@@ -249,9 +249,9 @@ if sys.argv[2] == "scripts/talos-ci.py":
         session.connect()
     else:
         raise AssertionError(stage)
-    assert "recovery_budget" not in os.environ
+    assert "budget_json" not in os.environ
 else:
-    assert "recovery_budget" not in os.environ
+    assert "budget_json" not in os.environ
     assert sys.argv[2:6] == ["--with", "PyYAML==6.0.3", "python", "scripts/gemini-recovery-ledger.py"]
     assert "TALOS_SECRETS_B64" not in os.environ
     ledger = runpy.run_path(sys.argv[5])
@@ -280,7 +280,7 @@ else:
     (tmp_path / "fixture-budget").write_text(budget)
     result = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True, env={
         "PATH": f"{tmp_path}{os.pathsep}{os.defpath}", "HOME": str(tmp_path),
-        "RUNNER_TEMP": str(tmp_path), "RECOVERY_BUDGET": budget, "recovery_budget": "inherited fixture",
+        "RUNNER_TEMP": str(tmp_path), "RECOVERY_BUDGET": budget, "budget_json": "inherited fixture",
         "TALOS_SECRETS_B64": base64.b64encode(talos_fixture.encode()).decode(),
         "GITHUB_ACTIONS": "true", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": "a" * 40,
         "GITHUB_REPOSITORY": "TusharSariya/aws-account-infra", "GITHUB_EVENT_NAME": "workflow_dispatch",

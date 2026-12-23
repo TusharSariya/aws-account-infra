@@ -61,9 +61,9 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          declare +x recovery_budget="$RECOVERY_BUDGET"
+          declare +x budget_json="$RECOVERY_BUDGET"
           unset RECOVERY_BUDGET
-          if [[ -z "$recovery_budget" || ! "$RUN_ID" =~ ^[a-f0-9]{32}$ ||
+          if [[ -z "$budget_json" || ! "$RUN_ID" =~ ^[a-f0-9]{32}$ ||
                 ( "$OPERATION" == apply && ! "$REVIEWED_DIGEST" =~ ^[a-f0-9]{64}$ ) ||
                 ( "$OPERATION" == plan && -n "$REVIEWED_DIGEST" ) ]]; then
             echo "Require a protected budget, fresh run ID and, for apply, a reviewed digest."
@@ -74,8 +74,8 @@ jobs:
           uv run scripts/talos-ci.py prepare --private "$private"
           unset TALOS_SECRETS_B64
           uv run scripts/talos-ci.py connect --private "$private"
-          printf '%s' "$recovery_budget" > "$private/budget.json"
-          unset recovery_budget
+          printf '%s' "$budget_json" > "$private/budget.json"
+          unset budget_json
           install -m 700 "$HOME/.cache/aws-account-infra/talos/kubectl-v1.36.3" "$private/kubectl"
           uv run --with PyYAML==6.0.3 python scripts/gemini-recovery-ledger.py "$OPERATION" \
             --run "$RUN_ID" --revision "$GITHUB_SHA" --reviewed-digest "$REVIEWED_DIGEST" \
