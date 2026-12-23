@@ -1,0 +1,116 @@
+name: Protected Gemini physical storage canary
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Probe the registry or review and apply an exact plan
+        type: choice
+        options: [registry, plan, apply]
+        default: plan
+      run_id:
+        description: Fresh 32-character lowercase hex ID for plan or apply
+        required: false
+        type: string
+      reviewed_digest:
+        description: Exact SHA-256 digest from the protected plan, required for apply
+        required: false
+        type: string
+
+      reviewed_endpoints:
+        description: Exact approvedAwsEndpoints JSON mapping from plan, required for apply
+        required: false
+        type: string
+
+permissions: {}
+jobs:
+  registry:
+    if: inputs.operation == 'registry' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.event.repository.fork == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: prod
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check access to the exact Studio manifest
+        env:
+          CANARY_PULL_TOKEN: ${{ github.token }}
+          CANARY_PULL_USER: ${{ github.actor }}
+          GHCR_READ_USER: ${{ secrets.GHCR_READ_USER }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+        run: python3 scripts/gemini-physical-storage-execution.py registry --actions-package-read
+
+  canary:
+    if: inputs.operation != 'registry' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.event.repository.fork == false
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    concurrency:
+      group: tofu-apply
+      cancel-in-progress: false
+    runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
+    timeout-minutes: 12
+    environment: prod
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          tailscale: 'true'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8
+        if: runner.environment == 'github-hosted'
+        with:
+          use-cache: false
+          oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
+          audience: ${{ vars.TS_OIDC_AUDIENCE }}
+          tags: tag:github-ci
+          version: 1.102.4
+          hostname: gh-gemini-storage-canary-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: runner.environment == 'github-hosted'
+        run: sudo tailscale set --accept-routes=true --accept-dns=false
+      - run: uv run scripts/talos-ci.py setup --acceptance --checks-only
+      - name: Review or execute the physical canary
+        env:
+          TALOS_SECRETS_B64: ${{ secrets.TALOS_SECRETS_B64 }}
+          STUDIO_CANARY_CREDENTIAL_BUNDLE: ${{ secrets.GEMINI_CANARY_WEB_CREDENTIAL_BUNDLE }}
+          CANARY_PULL_TOKEN: ${{ github.token }}
+          CANARY_PULL_USER: ${{ github.actor }}
+          OPERATION: ${{ inputs.operation }}
+          RUN_ID: ${{ inputs.run_id }}
+          GHCR_READ_USER: ${{ secrets.GHCR_READ_USER }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+          EXPECTED_DIGEST: ${{ inputs.reviewed_digest }}
+          REVIEWED_ENDPOINTS: ${{ inputs.reviewed_endpoints }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ "$OPERATION" == apply && ( ! "$EXPECTED_DIGEST" =~ ^[a-f0-9]{64}$ || -z "$REVIEWED_ENDPOINTS" ) ]]; then
+            echo "A reviewed canary plan digest and endpoint map are required."
+            exit 1
+          fi
+          bundle=$STUDIO_CANARY_CREDENTIAL_BUNDLE
+          pull=$CANARY_PULL_TOKEN
+          fallback_user=$GHCR_READ_USER
+          fallback_token=$GHCR_READ_TOKEN
+          unset STUDIO_CANARY_CREDENTIAL_BUNDLE CANARY_PULL_TOKEN GHCR_READ_USER GHCR_READ_TOKEN
+          private=$(mktemp -d "$RUNNER_TEMP/gemini-storage-canary.XXXXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          uv run scripts/talos-ci.py prepare --private "$private"
+          unset TALOS_SECRETS_B64
+          uv run scripts/talos-ci.py connect --private "$private"
+          STUDIO_CANARY_CREDENTIAL_BUNDLE="$bundle" CANARY_PULL_TOKEN="$pull" \
+            GHCR_READ_USER="$fallback_user" GHCR_READ_TOKEN="$fallback_token" \
+            python3 scripts/gemini-physical-storage-execution.py "$OPERATION" \
+            --actions-package-read --run "$RUN_ID" --expected-digest "$EXPECTED_DIGEST" \
+            --reviewed-endpoints "$REVIEWED_ENDPOINTS" \
+            --revision "$GITHUB_SHA" --kubeconfig "$private/kubeconfig" \
+            --kubectl "$HOME/.cache/aws-account-infra/talos/kubectl-v1.36.3"

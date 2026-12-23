@@ -23,6 +23,8 @@ CIRCULAR = {
     ('portal-requests', 'reconcile'),
     # Reconcile protected Studio credentials independently of worker admission.
     ('gemini-credentials', 'reconcile'),
+    ('gemini-physical-storage-canary', 'canary'),
+    ('gemini-physical-storage-canary', 'registry'),
     # Mutate the cluster, nodes or admission path that ARC runners depend on.
     ('homelab-ci-admission', 'admission'),
     ('homelab-worker-maintenance', '*'),
@@ -49,6 +51,8 @@ CIRCULAR = {
 }
 # Circular or bootstrap jobs that stay hosted and never use CI_OPERATOR.
 HOSTED_ONLY = {
+    # Private registry preflight requires neither cluster access nor the operator Mac.
+    ('gemini-physical-storage-canary', 'registry'),
     # Docker-hosted kind workers must be independent of homelab admission.
     ('kueue-contention', 'fixture'),
     # Daily cron must not depend on the operator Mac being awake; age is Linux amd64.
@@ -164,6 +168,27 @@ class ExecutorRouting(unittest.TestCase):
                 if isinstance(environment, dict):
                     environment = environment.get('name')
                 self.assertEqual(environment, 'prod')
+
+
+    def test_canary_job_registry_token_has_read_only_package_permission(self):
+        jobs = {
+            name: job for workflow, name, _, job in job_specs()
+            if workflow == 'gemini-physical-storage-canary'
+        }
+        self.assertEqual(
+            jobs['registry']['permissions'], {'contents': 'read', 'packages': 'read'}
+        )
+        self.assertEqual(
+            jobs['canary']['permissions'],
+            {'contents': 'read', 'packages': 'read', 'id-token': 'write'}
+        )
+        registry_steps = jobs['registry']['steps']
+        self.assertEqual(len(registry_steps), 2)
+        self.assertIn('registry --actions-package-read', registry_steps[1]['run'])
+        self.assertEqual(
+            set(registry_steps[1]['env']),
+            {'CANARY_PULL_TOKEN', 'CANARY_PULL_USER', 'GHCR_READ_USER', 'GHCR_READ_TOKEN'},
+        )
 
 
 if __name__ == '__main__':
