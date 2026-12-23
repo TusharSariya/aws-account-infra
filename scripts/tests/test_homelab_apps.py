@@ -195,6 +195,34 @@ class GuardTests(unittest.TestCase):
                 apps.execute('apply', p)
             run.assert_not_called()
 
+    def test_interrupted_apply_reports_allowlisted_phase_and_retains_marker(self):
+        for failure in ('tofu-apply', 'state-validation'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                private = Path(directory)
+                (private / 'apps.tfplan').write_bytes(b'verified-plan')
+                (private / 'apps-plan.sha256').write_text(hashlib.sha256(b'verified-plan').hexdigest())
+                data = json.dumps(self.plan(['no-op'])).encode()
+
+                def run(command):
+                    if ((failure == 'tofu-apply' and command[0] == 'tofu' and 'apply' in command)
+                            or (failure == 'state-validation' and 'state' in command)):
+                        raise TimeoutError('private diagnostic fixture')
+                    return data
+
+                with patch.dict(apps.os.environ, {'GITHUB_ACTIONS': 'true'}), \
+                     patch.object(apps, 'run', side_effect=run), \
+                     patch.object(apps, 'guard_images'), patch.object(apps, 'credentials'), \
+                     patch.object(apps, 'check_secrets'), patch('main_cluster_guard.require_primary_ready'), \
+                     patch('argocd_release.prepare', return_value=['sync']), patch('argocd_release.finish') as finish, \
+                     patch('postgres_preflight.verify'), patch('gemini_legacy_release.sys.stderr') as stderr:
+                    with self.assertRaises(TimeoutError):
+                        apps.execute('apply', private)
+                finish.assert_not_called()
+                self.assertTrue((private / 'release-in-progress').exists())
+                logs = ''.join(call.args[0] for call in stderr.write.call_args_list)
+                self.assertIn(f'Application release phase {failure} failed', logs)
+                self.assertNotIn('private diagnostic fixture', logs)
+
     def test_raw_and_encoded_credentials_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)

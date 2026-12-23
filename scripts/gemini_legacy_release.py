@@ -2,8 +2,10 @@
 
 import json
 import math
+import sys
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime
 
 NAMES = ("gemini-studio", "gemini-compression", "gemini-sync")
@@ -15,6 +17,32 @@ DRAIN = "homelab.tfdraw.dev/chat-drain"
 STATUS = "homelab.tfdraw.dev/chat-status"
 ACK = "homelab.tfdraw.dev/chat-startup-ack"
 ACTIVE = "homelab.tfdraw.dev/active"
+PHASES = frozenset({
+    "tofu-apply", "state-validation", "application-release", "prior-application",
+    "workload-snapshot", "power-hold", "workload-ownership", "gateway-observation",
+    "gateway-claim", "gateway-drain", "gateway-route-close",
+    "gateway-route-closed", "argo-apply", "argo-sync-request", "argo-sync-wait",
+    "post-sync-snapshot", "gateway-release",
+})
+
+
+@contextmanager
+def release_phase(phase, *, enabled=True):
+    if phase not in PHASES:
+        raise ValueError("Unknown application release phase")
+    if not enabled:
+        yield
+        return
+    print(f"Application release phase {phase} started", file=sys.stderr, flush=True)
+    try:
+        yield
+    except Exception:
+        print(f"Application release phase {phase} failed", file=sys.stderr, flush=True)
+        raise
+
+
+class LeaseVersionConflict(ValueError):
+    """The API explicitly rejected a Lease compare-and-swap."""
 
 
 def expect(condition, message):
@@ -299,26 +327,56 @@ def wait_drained(kube, fence, selector, *, after=None, timeout=180):
 
 
 def begin(kube, receipt, run_id):
-    lease, service, owner = observe(kube)
-    expect(
-        not lease["metadata"]["annotations"].get(DRAIN)
-        and service["spec"]["selector"] == OPEN
-        and serving_endpoints(kube, GATEWAY) == [owner],
-        "Studio gateway already has a fence or unverified routing",
-    )
+    with release_phase("gateway-observation"):
+        lease, service, owner = observe(kube)
+        annotations = lease["metadata"]["annotations"]
+        original_drain = (DRAIN in annotations, annotations.get(DRAIN))
+        expect(
+            original_drain in {(False, None), (True, "")}
+            and service["spec"]["selector"] == OPEN
+            and serving_endpoints(kube, GATEWAY) == [owner],
+            "Studio gateway already has a fence or unverified routing",
+        )
     token = f"parked:gemini-release:{run_id}:{uuid.uuid4()}"
     fence = {
         "identity": identity(lease, service, owner),
         "token": token,
         "issued": time.time(),
     }
-    with receipt.open("x") as stream:
-        json.dump(fence, stream)
-    path = "/metadata/annotations/" + DRAIN.replace("/", "~1")
-    guarded_patch(kube, "lease", lease, [{"op": "add", "path": path, "value": token}])
-    _, service = wait_drained(kube, fence, OPEN)
-    change_selector(kube, service, OPEN, CLOSED)
-    wait_drained(kube, fence, CLOSED)
+    with release_phase("gateway-claim"):
+        with receipt.open("x") as stream:
+            json.dump(fence, stream)
+        path = "/metadata/annotations/" + DRAIN.replace("/", "~1")
+        rejected_version = None
+        for attempt in range(3):
+            lease, service, owner = observe(kube)
+            annotations = lease["metadata"]["annotations"]
+            version = lease["metadata"]["resourceVersion"]
+            expect(
+                identity(lease, service, owner) == fence["identity"]
+                and (DRAIN in annotations, annotations.get(DRAIN)) == original_drain
+                and version != rejected_version
+                and service["spec"]["selector"] == OPEN
+                and serving_endpoints(kube, GATEWAY) == [owner],
+                "Studio gateway identity, drain or routing changed before claim",
+            )
+            try:
+                guarded_patch(kube, "lease", lease, [
+                    {"op": "test", "path": "/spec/holderIdentity", "value": owner[1]},
+                    {"op": "add", "path": path, "value": token},
+                ])
+            except LeaseVersionConflict:
+                if attempt == 2:
+                    raise
+                rejected_version = version
+            else:
+                break
+    with release_phase("gateway-drain"):
+        _, service = wait_drained(kube, fence, OPEN)
+    with release_phase("gateway-route-close"):
+        change_selector(kube, service, OPEN, CLOSED)
+    with release_phase("gateway-route-closed"):
+        wait_drained(kube, fence, CLOSED)
     return fence
 
 

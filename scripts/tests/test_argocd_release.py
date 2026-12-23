@@ -1610,6 +1610,59 @@ def test_studio_release_owns_the_fence_and_restores_only_its_route(tmp_path, stu
     assert lease["metadata"]["annotations"][studio.DRAIN] == ""
 
 
+@pytest.mark.parametrize("change", ["heartbeat", "owner", "drain", "selector", "same-version", "timeout"])
+def test_studio_lease_claim_retries_only_rejected_cas(tmp_path, studio_gateway, capsys, change):
+    query, lease, service, pod, patches, _settings = studio_gateway
+    studio = ar.legacy_studio
+    attempted = 0
+
+    def patch_with_race(action, resource, *args):
+        nonlocal attempted
+        if (action, resource) == ("patch", "lease"):
+            attempted += 1
+            if attempted == 1:
+                if change == "timeout":
+                    raise TimeoutError("private diagnostic fixture")
+                if change != "same-version":
+                    lease["metadata"]["resourceVersion"] += "0"
+                if change == "owner":
+                    lease["spec"]["holderIdentity"] = pod["metadata"]["uid"] = "replacement"
+                elif change == "drain":
+                    lease["metadata"]["annotations"][studio.DRAIN] = "foreign-fence"
+                elif change == "selector":
+                    service["spec"]["selector"] = studio.CLOSED
+                raise studio.LeaseVersionConflict("fixture CAS rejection")
+        return query(action, resource, *args)
+
+    if change == "heartbeat":
+        studio.begin(patch_with_race, tmp_path / "receipt", "123")
+        assert attempted == 2
+        assert patches == ["lease", "service"]
+    else:
+        with pytest.raises(TimeoutError if change == "timeout" else ValueError):
+            studio.begin(patch_with_race, tmp_path / "receipt", "123")
+        assert attempted == 1
+        assert not patches
+        assert (tmp_path / "receipt").exists()
+        assert capsys.readouterr().err.splitlines()[-1] == "Application release phase gateway-claim failed"
+
+
+@pytest.mark.parametrize(("error", "classified"), [
+    (b"Error from server (BadRequest): testing value /metadata/resourceVersion failed: test failed", True),
+    (b"Error from server (Conflict): the object has been modified; please apply your changes to the latest version and try again", True),
+    (b"Error from server (BadRequest): testing value /metadata/uid failed: test failed", False),
+    (b"Error from server (Forbidden): private diagnostic fixture", False),
+    (b"transport timeout: private diagnostic fixture", False),
+])
+def test_studio_lease_cas_classifies_only_definite_api_rejection(monkeypatch, error, classified):
+    monkeypatch.setattr(ar.subprocess, "run", lambda *args, **kwargs:
+                        ar.subprocess.CompletedProcess(args, 1, stdout=b"", stderr=error))
+    with pytest.raises(ValueError) as caught:
+        ar.kube("patch", "lease", ar.legacy_studio.GATEWAY)
+    assert isinstance(caught.value, ar.legacy_studio.LeaseVersionConflict) is classified
+    assert "private diagnostic fixture" not in str(caught.value)
+
+
 def test_studio_release_never_reopens_replaced_or_foreign_gateway(studio_gateway, tmp_path):
     query, lease, service, pod, patches, _settings = studio_gateway
     studio = ar.legacy_studio
