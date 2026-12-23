@@ -1306,11 +1306,12 @@ def test_backup_bootstrap_checks_all_missing_resources_before_creating(monkeypat
     def kube(action, *args, obj=None):
         if action == "create":
             calls.append((args, obj))
+            return {"metadata": {"uid": obj["kind"] + "-uid"}}
         return None
 
     monkeypatch.setattr(ar, "kube", kube)
     before = {"backup_bootstrap": [list(key) for key in ar.BACKUP_RESOURCES]}
-    ar.bootstrap_full_backup("gemini", before)
+    assert ar.bootstrap_full_backup("gemini", before) == {key: key[0] + "-uid" for key in ar.BACKUP_RESOURCES}
     assert [obj["kind"] for _, obj in calls] == [
         kind for kind, _ in ar.BACKUP_RESOURCES
     ] * 2
@@ -1392,7 +1393,7 @@ def test_full_backup_snapshot_requires_dedicated_credentials(monkeypatch):
         ar.snapshot("gemini", False, after=True)
 
 
-def test_full_backup_finish_calls_bootstrap_once_after_validating_application(
+def test_full_backup_finish_refuses_bootstrap_without_a_fence(
     monkeypatch,
 ):
     desired = ar.application("gemini", SHA)
@@ -1422,8 +1423,9 @@ def test_full_backup_finish_calls_bootstrap_once_after_validating_application(
     monkeypatch.setattr(
         ar, "bootstrap_full_backup", lambda *_: calls.append("bootstrap")
     )
-    ar.finish([("gemini", desired, False, before)], "test")
-    assert calls == ["application", "auth", "bootstrap", "sync"]
+    with pytest.raises(ValueError, match="closed Studio release fence"):
+        ar.finish([("gemini", desired, False, before)], "test")
+    assert calls == []
 
 
 def test_portable_bootstrap_inventory_and_parked_rollback_claim(tmp_path):
@@ -1628,7 +1630,7 @@ def studio_gateway():
                 token = annotations.get(studio.DRAIN, "")
                 annotations.update({
                     studio.ACK: token, studio.ACTIVE: "0", studio.STATUS: json.dumps({
-                        "at": at, "drained": token, "runs": 0, "pending": 0,
+                        "at": at, "drained": token if not settings["background"] else "", "runs": 0, "pending": 0,
                         "background": settings["background"],
                     }),
                 })
@@ -1650,11 +1652,11 @@ def studio_gateway():
 def test_studio_release_owns_the_fence_and_restores_only_its_route(tmp_path, studio_gateway):
     query, lease, service, _pod, patches, _settings = studio_gateway
     studio = ar.legacy_studio
-    fence = studio.begin(query, tmp_path / "receipt", "123")
+    fence = studio.begin(query, tmp_path / "receipt", "123", SHA)
     assert patches == ["lease", "service"]
     assert service["spec"]["selector"] == studio.CLOSED
     assert lease["metadata"]["annotations"][studio.DRAIN].startswith("parked:gemini-release:123:")
-    studio.finish(query, fence, after=time.time())
+    studio.finish(query, fence)
     assert patches == ["lease", "service", "lease", "service"]
     assert service["spec"]["selector"] == studio.OPEN
     assert lease["metadata"]["annotations"][studio.DRAIN] == ""
@@ -1685,12 +1687,12 @@ def test_studio_lease_claim_retries_only_rejected_cas(tmp_path, studio_gateway, 
         return query(action, resource, *args)
 
     if change == "heartbeat":
-        studio.begin(patch_with_race, tmp_path / "receipt", "123")
+        studio.begin(patch_with_race, tmp_path / "receipt", "123", SHA)
         assert attempted == 2
         assert patches == ["lease", "service"]
     else:
         with pytest.raises(TimeoutError if change == "timeout" else ValueError):
-            studio.begin(patch_with_race, tmp_path / "receipt", "123")
+            studio.begin(patch_with_race, tmp_path / "receipt", "123", SHA)
         assert attempted == 1
         assert not patches
         assert (tmp_path / "receipt").exists()
@@ -1719,13 +1721,13 @@ def test_studio_release_never_reopens_replaced_or_foreign_gateway(studio_gateway
     review = tmp_path / "receipt"
     lease["metadata"]["annotations"][studio.DRAIN] = "parked:another-operation"
     with pytest.raises(ValueError, match="already"):
-        studio.begin(query, review, "123")
+        studio.begin(query, review, "123", SHA)
     assert not patches and not review.exists()
     lease["metadata"]["annotations"][studio.DRAIN] = ""
-    fence = studio.begin(query, review, "123")
+    fence = studio.begin(query, review, "123", SHA)
     pod["metadata"]["uid"] = lease["spec"]["holderIdentity"] = "replacement"
     with pytest.raises(ValueError, match="fence changed"):
-        studio.finish(query, fence, after=time.time())
+        studio.finish(query, fence)
     assert patches == ["lease", "service"]
     assert service["spec"]["selector"] == studio.CLOSED
     assert lease["metadata"]["annotations"][studio.DRAIN] == fence["token"]
@@ -1766,7 +1768,9 @@ def test_failed_studio_recreate_sync_keeps_the_fence(monkeypatch, tmp_path):
     base = {"storage": {"gemini-catalog": ["claim", "pv", "volume"]}, "studio_roles": {}}
     before = base | {"studio_recreate": {
         "app_uid": "app-uid", "previous": previous, "hold": {},
-        "run_id": "123", "receipt": tmp_path / "receipt",
+        "run_id": "123", "receipt": tmp_path / "receipt", "retired_backup": {},
+        "source_backup": False, "target_backup": True, "prior_backup": {},
+        "prior_drift": (), "prior_pruning": False,
     }}
     calls = []
 
@@ -1787,8 +1791,8 @@ def test_failed_studio_recreate_sync_keeps_the_fence(monkeypatch, tmp_path):
     monkeypatch.setattr(ar, "healthy", lambda *_a: True)
     monkeypatch.setattr(ar, "check_release_hold", lambda *_a: calls.append("hold"))
     monkeypatch.setattr(ar.legacy_studio, "verify_pods", lambda *_a: calls.append("pods"))
-    monkeypatch.setattr(ar.legacy_studio, "begin", lambda *_a: calls.append("fence") or {"fixture": True})
-    monkeypatch.setattr(ar.legacy_studio, "wait_drained", lambda *_a: calls.append("drained"))
+    monkeypatch.setattr(ar.legacy_studio, "begin", lambda *_a, **_k: calls.append("fence") or {"fixture": True})
+    monkeypatch.setattr(ar.legacy_studio, "wait_drained", lambda *_a, **_k: calls.append("drained"))
     monkeypatch.setattr(ar.legacy_studio, "finish", lambda *_a: pytest.fail("Ambiguous sync must never clear the fence"))
     with pytest.raises(ValueError, match="Synthetic Argo sync error"):
         ar.finish([("gemini", desired, False, before)], "fixture-token")
@@ -1802,6 +1806,7 @@ def test_studio_recreate_requires_exact_role_counts_and_sync_ownership():
             "replicas": 2 if name == "gemini-compression" else 1,
             "strategy": "Recreate", "uid": name + "-deployment",
             "node": "service-host", "images": {name: "pinned-image"},
+            "template": studio.template_fingerprint({"metadata": {"labels": {"app": name}}, "spec": {}}),
         }
         for name in studio.NAMES
     }
@@ -1821,7 +1826,10 @@ def test_studio_recreate_requires_exact_role_counts_and_sync_ownership():
             return {"items": [{"metadata": {
                 "uid": name + "-replicaset",
                 "ownerReferences": [{"controller": True, "kind": "Deployment", "uid": roles[name]["uid"]}],
-            }}]}
+            }, "spec": {"template": {"metadata": {"labels": {
+                "app": ("old-template" if problem == "wrong template" else name),
+                "pod-template-hash": "defaulted",
+            }}, "spec": {}}}}]}
         assert resource == "pods"
         replica = {
             "metadata": {"name": uid, "uid": uid, "ownerReferences": [{
@@ -1842,7 +1850,7 @@ def test_studio_recreate_requires_exact_role_counts_and_sync_ownership():
         return {"items": items}
 
     studio.verify_pods(kube, roles)
-    for problem in ("duplicate", "orphan", "missing compression"):
+    for problem in ("duplicate", "orphan", "missing compression", "wrong template"):
         with pytest.raises(ValueError, match="ownership"):
             studio.verify_pods(kube, roles)
 
@@ -1863,9 +1871,9 @@ def test_studio_gateway_ignores_four_proven_terminal_pods(studio_gateway, tmp_pa
     query, lease, _, _, patches, settings = studio_gateway
     studio = ar.legacy_studio
     settings["extra_pods"] = [terminal_studio_pod(f"old-gateway-{i}") for i in range(4)]
-    fence = studio.begin(query, tmp_path / "receipt", "123")
+    fence = studio.begin(query, tmp_path / "receipt", "123", SHA)
     assert fence["identity"]["owner"] == lease["spec"]["holderIdentity"]
-    studio.finish(query, fence, after=time.time())
+    studio.finish(query, fence)
     assert patches == ["lease", "service", "lease", "service"]
 
 
@@ -1897,9 +1905,301 @@ def test_studio_gateway_refuses_wrong_endpoint_name_or_stale_lease(studio_gatewa
     studio = ar.legacy_studio
     settings["endpoint_name"] = "old-pod-with-wrong-name"
     with pytest.raises(ValueError, match="unverified routing"):
-        studio.begin(query, tmp_path / "receipt", "123")
+        studio.begin(query, tmp_path / "receipt", "123", SHA)
     settings["publish"] = False
     lease["spec"]["renewTime"] = datetime.fromtimestamp(time.time() - 31, timezone.utc).isoformat()
     with pytest.raises(ValueError, match="renewal"):
         studio.observe(query)
     assert not patches
+
+
+def test_same_image_full_backup_template_change_and_configuration_hash(tmp_path, monkeypatch):
+    import copy
+
+    baseline = ar.render("gemini")["Deployment", "gemini-studio"]
+    baseline["metadata"].update(uid="web", generation=1)
+    baseline["status"] = {"observedGeneration": 1}
+    values = yaml.safe_load(ar.gemini_values().read_text())
+    values["fullBackup"] = dict(
+        enabled=True, recipient="age1" + "a" * 58, maxBytes="1073741824",
+        sourceRevision="a" * 40, infrastructureRevision="b" * 40, configRevision="c" * 40,
+    )
+    config = tmp_path / "values.yaml"
+    config.write_text(yaml.safe_dump(values))
+    monkeypatch.setattr(ar, "gemini_values", lambda: config)
+    target = ar.render("gemini")["Deployment", "gemini-studio"]
+    snapshot = ar.legacy_studio.role_snapshot(baseline, target, after=False)
+    assert snapshot["images"] == snapshot["target"]
+    assert snapshot["template"] != snapshot["targetTemplate"]
+    assert (snapshot["backupMode"], snapshot["targetBackupMode"]) == ("disabled", "full")
+    with pytest.raises(ValueError, match="did not converge"):
+        ar.legacy_studio.role_snapshot(baseline, target, after=True)
+    live = copy.deepcopy(target)
+    live["metadata"].update(uid="web", generation=2)
+    live["status"] = {"observedGeneration": 1}
+    with pytest.raises(ValueError, match="observed"):
+        ar.legacy_studio.role_snapshot(live, target, after=True)
+    live["status"]["observedGeneration"] = 2
+    ar.legacy_studio.role_snapshot(live, target, after=True)
+    values["fullBackup"]["configRevision"] = "d" * 40
+    config.write_text(yaml.safe_dump(values))
+    reordered = ar.render("gemini")["Deployment", "gemini-studio"]
+    assert ar.legacy_studio.role_snapshot(live, reordered, after=False)["targetTemplate"] != snapshot["targetTemplate"]
+
+
+@pytest.mark.parametrize("background, completes, message", [
+    (1, True, None), (1, False, "did not acknowledge"), (0, False, "no fresh first-capture"),
+])
+def test_studio_capture_extension_is_bounded_and_requires_current_progress(
+    monkeypatch, studio_gateway, tmp_path, background, completes, message,
+):
+    studio = ar.legacy_studio
+    query, _, service, _, patches, settings = studio_gateway
+    fence = studio.begin(query, tmp_path / "receipt", "123", SHA)
+    clock = [0]
+    settings["background"] = background
+
+    def elapse(seconds):
+        clock[0] += seconds
+        if completes and clock[0] >= 6:
+            settings["background"] = 0
+
+    monkeypatch.setattr(studio.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(studio.time, "sleep", elapse)
+    monkeypatch.setattr(studio, "FIRST_CAPTURE_SECONDS", 8)
+
+    def probe(action, resource, *args):
+        value = query(action, resource, *args)
+        if resource == "lease" and not background:
+            value["metadata"]["annotations"][studio.ACK] = "old-revision-token"
+        return value
+
+    if message:
+        with pytest.raises(ValueError, match=message):
+            studio.wait_drained(probe, fence, studio.CLOSED, timeout=4, allow_capture=True)
+        assert service["spec"]["selector"] == studio.CLOSED
+        assert patches == ["lease", "service"]
+    else:
+        studio.wait_drained(probe, fence, studio.CLOSED, timeout=4, allow_capture=True)
+        assert 4 < clock[0] < 8
+
+
+def test_studio_ready_failure_keeps_external_route_closed(monkeypatch, studio_gateway, tmp_path):
+    studio = ar.legacy_studio
+    query, lease, service, _, patches, _ = studio_gateway
+    fence = studio.begin(query, tmp_path / "receipt", "123", SHA)
+    assert fence["revision"] == SHA and f":{SHA}:" in fence["token"]
+    clock = [0]
+    monkeypatch.setattr(studio.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(studio.time, "sleep", lambda sec: clock.__setitem__(0, clock[0] + sec))
+    monkeypatch.setattr(studio, "STANDARD_DRAIN_SECONDS", 4)
+
+    def acknowledge():
+        assert service["spec"]["selector"] == studio.CLOSED
+        assert lease["metadata"]["annotations"][studio.DRAIN] == fence["token"]
+
+    def not_ready():
+        assert service["spec"]["selector"] == studio.CLOSED
+        assert lease["metadata"]["annotations"][studio.DRAIN] == ""
+        return False
+
+    with pytest.raises(ValueError, match="/ready did not recover"):
+        studio.finish(query, fence, ack_check=acknowledge, ready_check=not_ready)
+    assert patches == ["lease", "service", "lease"]
+    assert service["spec"]["selector"] == studio.CLOSED
+
+
+def test_rollback_argo_status_allows_only_reviewed_stopped_backup_resources():
+    from copy import deepcopy
+
+    monitor = {"namespace": ar.NS, "kind": "Deployment", "name": ar.BACKUP_MONITOR,
+               "status": "OutOfSync"}
+    app = {"status": {
+        "sync": {"status": "OutOfSync", "revision": SHA},
+        "operationState": {"phase": "Succeeded", "syncResult": {"revision": SHA}},
+        "health": {"status": "Healthy"},
+        "resources": [monitor],
+    }}
+    allowed = set(ar.BACKUP_RESOURCES)
+    assert ar.healthy_studio(app, SHA, permitted_drift={("Deployment", ar.BACKUP_MONITOR)})
+    assert not ar.healthy_studio(app, SHA, permitted_drift=allowed, pruning=True)
+    monitor["requiresPruning"] = True
+    assert ar.healthy_studio(app, SHA, permitted_drift=allowed, pruning=True)
+    foreign = deepcopy(app)
+    foreign["status"]["resources"][0]["name"] = "foreign"
+    assert not ar.healthy_studio(foreign, SHA, permitted_drift=allowed, pruning=True)
+    assert not ar.healthy_studio(app, "b" * 40, permitted_drift=allowed, pruning=True)
+
+
+def test_full_backup_bootstrap_starts_only_after_recreate_fence_and_exact_release_ack(monkeypatch, tmp_path):
+    prior = "b" * 40
+    old = ar.application("gemini", prior)
+    desired = ar.application("gemini", SHA)
+    old["metadata"]["uid"] = desired["metadata"]["uid"] = "app-uid"
+    studio = ar.legacy_studio
+    calls = []
+    source_roles = {
+        name: {"uid": name, "replicas": 2 if name == "gemini-compression" else 1,
+               "node": "retained", "template": "old", "targetTemplate": "new"}
+        for name in studio.NAMES
+    }
+    base = {
+        "storage": {},
+        "studio_roles": source_roles,
+        "backup_bootstrap": [list(key) for key in ar.BACKUP_RESOURCES],
+        "backup_staged": [],
+        "backup_identities": {},
+    }
+    created = {key: key[0] + "-uid" for key in ar.BACKUP_RESOURCES}
+    new_roles = {name: value | {"template": "new"} for name, value in source_roles.items()}
+    after = {"studio_roles": new_roles, "storage": {}, "backup_identities": created}
+    before = base | {"studio_recreate": {
+        "app_uid": "app-uid", "previous": prior, "hold": {}, "run_id": "123",
+        "receipt": tmp_path / "receipt", "retired_backup": {}, "prior_backup": {},
+        "prior_drift": (), "prior_pruning": False,
+        "source_backup": False, "target_backup": True,
+    }}
+
+    def kube(action, *_args, **_kw):
+        if action == "apply":
+            calls.append("application")
+        return desired if "sync" in calls else old
+
+    def api(_token, _name, payload=None):
+        if payload:
+            assert payload["revision"] == SHA and payload["prune"] is False
+            calls.append("sync")
+        return desired
+
+    def fence(_kube, _receipt, _run, revision, *, allow_capture):
+        assert revision == SHA and not allow_capture
+        calls.append("fence-closed")
+        return {"revision": revision, "token": "fixture-new-revision"}
+
+    def end(_kube, proof, *, after, allow_capture, ack_check, ready_check):
+        assert proof["revision"] == SHA and allow_capture and after > time.time()
+        ack_check()
+        assert ready_check()
+        calls.append("gateway-reopened")
+
+    def web_probe(pod, path, *, drain=None):
+        assert pod == "gemini-studio-new"
+        assert drain == ("fixture-new-revision" if path == "/activity" else None)
+        calls.append(path)
+        return True
+
+    monkeypatch.setattr(ar, "kube", kube)
+    monkeypatch.setattr(ar, "api", api)
+    monkeypatch.setattr(ar, "snapshot", lambda *_a, **kw: after if kw.get("after") else base)
+    monkeypatch.setattr(ar, "healthy", lambda app, sha: app["spec"]["source"]["targetRevision"] == sha)
+    monkeypatch.setattr(ar, "check_release_hold", lambda *_: None)
+    monkeypatch.setattr(ar, "bootstrap_full_backup", lambda *_: calls.append("staged-stopped") or created)
+    monkeypatch.setattr(ar, "studio_web_probe", web_probe)
+    monkeypatch.setattr(
+        studio, "verify_pods",
+        lambda _kube, roles: {name: [(name + "-" + role["template"], role["template"] + "-uid")]
+                              for name, role in roles.items()},
+    )
+    monkeypatch.setattr(studio, "begin", fence)
+    monkeypatch.setattr(studio, "wait_drained", lambda *_a, **_kw: calls.append("drained"))
+    monkeypatch.setattr(studio, "finish", end)
+    ar.finish([("gemini", desired, False, before)], "fixture")
+    assert calls == [
+        "fence-closed", "application", "drained", "staged-stopped", "sync",
+        "/live", "/activity", "/ready", "gateway-reopened",
+    ]
+
+
+def test_prepare_selects_fullbackup_template_release_with_unchanged_images(monkeypatch, tmp_path):
+    previous = "b" * 40
+    current = ar.application("gemini", previous)
+    current["metadata"]["uid"] = "reviewed-app"
+    (tmp_path / "power-hold.json").write_text("{}")
+    for key, value in {
+        "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": ar.REPO,
+        "GITHUB_SHA": SHA, "GITHUB_RUN_ID": "123",
+    }.items():
+        monkeypatch.setenv(key, value)
+    controller = [
+        {"metadata": {"labels": {"app.kubernetes.io/name": "argocd-" + name}},
+         "spec": {"nodeName": "talos-cp-01"},
+         "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+        for name in ("application-controller", "server", "redis", "repo-server")
+    ]
+
+    def kube(action, target, *_args, **_kw):
+        if action == "apply":
+            assert target == "--dry-run=server"
+            return None
+        return {"pods": {"items": controller}, "applications.argoproj.io": current}[target]
+
+    roles = {
+        name: {
+            "node": "retained", "strategy": "Recreate",
+            "replicas": 2 if name == "gemini-compression" else 1,
+            "images": {"role": "pin"}, "target": {"role": "pin"},
+            "template": "disabled", "targetTemplate": "enabled",
+            "backupMode": "disabled", "targetBackupMode": "incremental",
+        } for name in ar.legacy_studio.NAMES
+    }
+    proof = {"studio_roles": roles, "backup_bootstrap": [["Deployment", ar.BACKUP_MONITOR]]}
+    monkeypatch.setattr(ar, "transferred", lambda: ["gemini"])
+    monkeypatch.setattr(ar, "run", lambda *_: SHA.encode())
+    monkeypatch.setattr(ar, "changed", lambda *_: True)
+    monkeypatch.setattr(ar, "check_release_hold", lambda *_: None)
+    monkeypatch.setattr(ar, "kube", kube)
+    monkeypatch.setattr(ar, "healthy", lambda app, revision: revision == previous)
+    monkeypatch.setattr(ar, "snapshot", lambda *_: proof.copy())
+    monkeypatch.setattr(ar, "api", lambda *_: {"loggedIn": True, "username": "release-ci"})
+    monkeypatch.setattr(ar, "retain", lambda *_: None)
+    credentials = {"ARGOCD_AUTH_TOKEN": "fixture", "HOMELAB_RELEASE_TOKEN": "fixture"}
+    prepared = ar.prepare(tmp_path, [{"resource": ar.UNITS["gemini"], "actions": ["no-op"]}], credentials)
+    fence = prepared[0][3]["studio_recreate"]
+    assert not fence["source_backup"] and fence["target_backup"]
+    assert fence["previous"] == previous
+    with pytest.raises(ValueError, match="no-op infrastructure"):
+        ar.prepare(tmp_path, [{"resource": ar.UNITS["gemini"], "actions": ["update"]}], credentials)
+
+
+@pytest.mark.parametrize("path, token, port", [("/live", None, ":3000"),
+                                              ("/ready", None, ":3000"),
+                                              ("/activity", "exact-token", ":3001")])
+def test_studio_web_probe_pins_pod_loopback_port(monkeypatch, path, token, port):
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    class Tunnel:
+        stdout = BytesIO(b"Forwarding from 127.0.0.1:4242 -> remote port\n")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def terminate(self):
+            pass
+
+    class Connection:
+        def __init__(self, host, port, *, timeout):
+            assert (host, port, timeout) == ("127.0.0.1", 4242, 5)
+
+        def request(self, verb, target, *, headers):
+            assert (verb, target, headers) == ("GET", path, {"X-Drain": token} if token else {})
+
+        def getresponse(self):
+            return SimpleNamespace(
+                status=200, read=lambda _: b'{"drained":"exact-token","runs":0,"pending":0,"background":0}'
+            )
+
+        def close(self):
+            pass
+
+    def open_tunnel(args, **_options):
+        assert args[-3:] == ["--address=127.0.0.1", "pod/gemini-studio-exact", port]
+        return Tunnel()
+
+    monkeypatch.setattr(ar.subprocess, "Popen", open_tunnel)
+    monkeypatch.setattr(ar.select, "select", lambda *_: ([True], [], []))
+    monkeypatch.setattr(ar.http.client, "HTTPConnection", Connection)
+    assert ar.studio_web_probe("gemini-studio-exact", path, drain=token)
