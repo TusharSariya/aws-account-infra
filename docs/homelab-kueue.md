@@ -27,6 +27,16 @@ The management release provisions both application LocalQueues in `homelab-servi
 
 Restore StrictFIFO by setting `strategy: StrictFIFO` and `backfillSafeguardsReady: false` through the same protected management release. To roll back an application producer, drain it and scale its queued Deployment to zero first. Then remove the queue and class labels through the trusted app release while it stays stopped. Verify its previous Workloads and reservations have released before reopening the old producer path. Retain the management release and its classes during application rollback so existing runner and Argo templates can still create Pods.
 
+## Bounded Gemini background Jobs
+
+The Kueue management release registers the native Job integration. The Job webhook acts on queue-labeled Jobs in `homelab-services`. Existing unlabeled operational Jobs and existing plain Pod producers keep their current admission paths.
+
+`geminiJobs.enabled` in `pool-values.yaml` defaults to false. The policy blocks new managed Jobs until the protected configuration enables it. Review the durable worker and dispatcher releases together before enabling submissions. The dispatcher identity is `homelab-platform/gemini-dispatcher`.
+
+Each submission uses a stable `gemini-compression-` or `gemini-sync-` Job name, the matching worker service account and the `homelab-background` queue with workload class `homelab-compute` at value zero. Set the Kueue labels on the Job metadata. The Job starts suspended. Only Kueue may unsuspend it and inject the selected worker. A waiting Job has no Pod to acquire application leases. Each submission reserves one execution attempt, lasts no more than 900 seconds after it starts, and sets a cleanup TTL of 300 to 3600 seconds. The durable dispatcher owns retries and deduplication.
+
+To pause submissions or roll back the producer, disable the dispatcher and set `geminiJobs.enabled: false` through the protected management release. Kueue can finish or release existing reservations while the gate is closed. Keep the Job integration enabled until outstanding work has drained.
+
 ## Automatic platform recovery
 
 The existing control plane runs on the Ubuntu laptop under `main-control-plane.service`. Both Proxmox workers have `on_boot=true`; retired source VM 100 remains stopped with autostart disabled. Worker 01 has 112 GiB of RAM. Its 31.25-CPU / 84-GiB compute pool plus 6.5-CPU / 24-GiB platform reserve fits the observed allocatable memory, which is checked before admission deployment. The laptop coordinator restores its saved platform journal before releasing admission. ARC listeners and other submission controllers stay on the laptop. The configurable idle threshold is currently five minutes; automatic shutdown is still in acceptance. See `docs/runbooks/automatic-server-power.md`.

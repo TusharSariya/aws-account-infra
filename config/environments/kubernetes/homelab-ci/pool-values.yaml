@@ -17,3 +17,6 @@ queues:
   - {namespace: homelab-jobs, name: argo}
   - {namespace: homelab-services, name: homelab-interactive}
   - {namespace: homelab-services, name: homelab-background}
+# Keep Gemini native Job submissions closed until the producer rollout is reviewed.
+geminiJobs:
+  enabled: false
