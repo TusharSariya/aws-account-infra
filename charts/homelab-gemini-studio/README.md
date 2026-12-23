@@ -65,3 +65,54 @@ verify that their Pods have exited. Preserve the old claims under Retain and
 keep both outside the prune path. Before rolling back, stop portable
 dispatch and all writers, reconcile newer durable writes, verify the legacy
 restore point, and reopen ingress only after validating single ownership.
+
+### Protected release preview
+
+Use `studio-release/studio-release.json` from a reviewed manual dispatch of
+the private Studio workflow on `homelab/kubernetes`. Verify its source revision,
+provenance subjects and anonymous manifest denial
+for each pinned image before handing the metadata to the operator. Keep the
+metadata outside the public checkout. Public CI uses synthetic fixtures. The
+preview checks metadata against the exact four image pins and the private
+gitlink in the checked-out commit.
+
+```sh
+python3 scripts/argocd_release.py gemini \
+  --portable-values "$PRIVATE_STUDIO_VALUES" \
+  --portable-artifacts "$PRIVATE_STUDIO_ARTIFACTS"
+```
+
+Version 1 of the artifact JSON records `sourceRepository`, `sourceRef`,
+`sourceRevision`, the successful `runId` and `runAttempt`, the workflow
+path, image repository, `anonymousPullDenied` and a `roles` map. Each role records the OCI index,
+linux/amd64 manifest, config and provenance digests as `indexDigest`,
+`manifestDigest`, `configDigest` and `provenanceDigest`. The preview checks
+the supplied metadata. Authenticate and verify the build evidence in the
+private workflow before use.
+
+For a handoff rehearsal, also pass `--portable-review` with private JSON
+evidence and `--portable-plan` with the exact reviewed binary OpenTofu plan.
+The record binds `head`, `reviewedAt` (epoch seconds) and `planSha256`.
+Its `frozen` object contains `legacy_deployments`, `pods`, `endpoints`,
+`claims` and `volumes` from a fresh read after closing ingress. Map deployments
+and claims by name and volumes by PV name. Include both Retain bindings from
+the pre-freeze record as `originalBindings` keyed by claim name, with values
+containing claim UID, PV name and PV UID. Do not include Secret data. The
+preview validates a fresh no-op plan, zero legacy writers and matching
+rollback volume identities. It neither grants release authorization nor
+runs production operations.
+
+The staged Argo Application uses the existing name, explicit synchronization
+and no prune or delete. On the three portable Deployments, it ignores only
+replicas, the selected hostname and the two coordinator generation
+annotations. Legacy policy remains unchanged. The destination overlay grants
+only named patch permissions to the Argo controller and stays outside the
+active install. Argo cannot create missing resources under this policy.
+Bootstrap the reviewed named objects at zero replicas in a separate protected
+promotion after proving single ownership and freeze.
+
+Production requires the existing protected owner event, current exact
+checkout and reviewed plan, protected immutable release tag, power holds and
+the release-ci identity. A successful preview is never an authorization to
+apply. The existing production path rejects portable mode until a reviewed
+cutover defines the bootstrap and post-sync checks for all integrations.
