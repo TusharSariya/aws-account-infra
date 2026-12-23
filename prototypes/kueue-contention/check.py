@@ -1065,8 +1065,9 @@ class Fixture:
         denial = self.submit(impossible, dispatcher=True, check=False)
         require(
             denial.returncode
-            and "maximum eligible retained worker profile" in denial.stderr,
-            "Deployment feasibility admitted an impossible scratch request",
+            and "homelab-compute-feasibility-job" in denial.stderr
+            and "Requested ephemeral-storage" in denial.stderr,
+            "The Job feasibility policy did not report the impossible scratch request",
         )
         self.submit(self.job("gemini-compression", "pressure"), dispatcher=True)
         self.workload("gemini-compression-pressure", admitted=False)
