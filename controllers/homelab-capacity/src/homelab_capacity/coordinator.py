@@ -871,7 +871,11 @@ class Coordinator:
                     and not self.states[host].shutdown_requested
                 )
                 budgets[host] = sample.get("quotas", {}) if fresh or sleeping else {}
-            reconcile_quotas(self.kube, budgets)
+            headroom = self.config["capacity"]["pool"].get("interactiveHeadroom", {})
+            reconcile_quotas(
+                self.kube, budgets,
+                headroom.get("byWorker", {}) if headroom.get("flavorsEnabled") else {},
+            )
         # Nexus must be healthy before the service host counts as a CI dependency.
         nexus = next(
             (

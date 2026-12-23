@@ -1,13 +1,20 @@
 """Kueue admission protocol for retained, bounded worker capacity."""
 
 from datetime import datetime, timezone
+from decimal import Decimal
 
+from .capacity import quantity
 from .config import INVENTORY
+from .effective import RESOURCES
 from .roles import SERVICE_HOST, WAKE_ORDER
 
 CHECK = "homelab-host-ready"
 CONTROLLER = "homelab.tfdraw.dev/retained-host-power"
-FLAVORS = {"homelab-worker": "primary", "homelab-secondary": "secondary"}
+STANDARD_FLAVORS = {"homelab-worker": "primary", "homelab-secondary": "secondary"}
+PROTECTED_FLAVORS = {
+    f"{flavor}-protected": host for flavor, host in STANDARD_FLAVORS.items()
+}
+FLAVORS = STANDARD_FLAVORS | PROTECTED_FLAVORS
 
 
 def finished(workload):
@@ -99,16 +106,82 @@ def admission_patch(workload, ready_hosts):
     ]
 
 
-def reconcile_quotas(kube, budgets):
+def partition_quotas(queue, budgets, headroom):
+    """Partition one physical capacity budget across the flavors on each worker."""
+    nominal = {
+        flavor["name"]: {
+            resource["name"]: quantity(resource["nominalQuota"])
+            for resource in flavor["resources"]
+        }
+        for group in queue["spec"]["resourceGroups"]
+        for flavor in group["flavors"]
+    }
+    status = queue.get("status", {})
+    observed = any(
+        condition["type"] == "Active"
+        and condition.get("observedGeneration") == queue["metadata"].get("generation")
+        for condition in status.get("conditions", [])
+    )
+    reserved = {
+        flavor["name"]: {
+            resource["name"]: quantity(resource.get("total", 0))
+            for resource in flavor["resources"]
+        }
+        for flavor in status.get("flavorsReservation", [])
+    }
+    values = {}
+    for standard, host in STANDARD_FLAVORS.items():
+        if standard not in nominal:
+            continue
+        protected = f"{standard}-protected"
+        budget = budgets.get(host, {})
+        if protected not in nominal:
+            values[standard] = budget
+            continue
+        for flavor in (standard, protected):
+            values[flavor] = {}
+        if not budget:
+            continue
+        total = {resource: quantity(budget.get(resource, 0)) for resource in RESOURCES}
+        usage = {
+            flavor: {
+                resource: reserved.get(flavor, {}).get(resource, Decimal(0))
+                for resource in RESOURCES
+            }
+            for flavor in (standard, protected)
+        }
+        if any(usage[standard][r] + usage[protected][r] > total[r] for r in RESOURCES):
+            continue
+        target_protected = {
+            r: min(total[r], quantity(headroom.get(host, {}).get(r, 0)))
+            for r in RESOURCES
+        }
+        target_standard = {r: total[r] - target_protected[r] for r in RESOURCES}
+        for flavor, other, target in (
+            (standard, protected, target_standard),
+            (protected, standard, target_protected),
+        ):
+            for r in RESOURCES:
+                # Retain room for both previously granted quota and existing reservations.
+                # Only transfer room after Kueue has observed the smaller earlier quota.
+                occupied = max(nominal[other][r], usage[other][r])
+                safe = max(Decimal(0), min(target[r], total[r] - occupied))
+                values[flavor][r] = format(
+                    safe if observed else min(safe, nominal[flavor][r]), "f"
+                )
+    return values
+
+
+def reconcile_quotas(kube, budgets, headroom=None):
     """Only runtime nominalQuota fields belong to this controller."""
     queue = kube.get("clusterqueues.kueue.x-k8s.io", "homelab-compute")
+    values = partition_quotas(queue, budgets, headroom or {})
     operations = []
     for gi, group in enumerate(queue["spec"]["resourceGroups"]):
         for fi, flavor in enumerate(group["flavors"]):
-            host = FLAVORS[flavor["name"]]
             for ri, resource in enumerate(flavor["resources"]):
-                value = budgets.get(host, {}).get(resource["name"], "0")
-                if str(resource["nominalQuota"]) != value:
+                value = values[flavor["name"]].get(resource["name"], "0")
+                if quantity(resource["nominalQuota"]) != quantity(value):
                     operations.append(
                         {
                             "op": "replace",
@@ -155,9 +228,6 @@ def admission_budget(workloads, budgets, ready):
     Kueue normally accounts for these resources. Rechecking closes the window
     between a service commitment increase and old reservations being admitted.
     """
-    from .capacity import quantity
-    from .effective import RESOURCES
-
     available = {
         h: {r: quantity(budgets.get(h, {}).get(r, "0")) for r in RESOURCES}
         for h in ready
@@ -222,8 +292,8 @@ def admission_budget(workloads, budgets, ready):
 
 def unreserved_demand(objects, potential, *, unavailable=frozenset()):
     """Prefer the service host, then eligible overflow, without requiring a reservation."""
-    from .capacity import quantity, requests
-    from .effective import RESOURCES, eligible
+    from .capacity import requests
+    from .effective import eligible
 
     nodes = {
         host: next(
