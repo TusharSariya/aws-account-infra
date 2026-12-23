@@ -24,6 +24,7 @@ CIRCULAR = {
     # Reconcile protected Studio credentials independently of worker admission.
     ('gemini-credentials', 'reconcile'),
     ('gemini-physical-storage-canary', 'canary'),
+    ('gemini-physical-database-canary', 'proof'),
     ('gemini-physical-storage-canary', 'registry'),
     # Mutate the cluster, nodes or admission path that ARC runners depend on.
     ('homelab-ci-admission', 'admission'),
