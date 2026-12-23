@@ -14,35 +14,60 @@ SPEC.loader.exec_module(delivery)
 
 
 class CredentialDeliveryTests(unittest.TestCase):
-    def bundle(self, target):
-        identity = delivery.ROLES[target][-1]
+    def bundle(self, target, subject=None):
+        selected = delivery.ROLES[target]
+        if subject is None:
+            subject = {"archive": "gemini-sync", "generation": "gemini-active-web-generation-a"}.get(
+                target, selected.role.rsplit("/", 1)[-1].removeprefix("homelab-") + "-fixture")
         with tempfile.TemporaryDirectory() as directory:
             key, cert = Path(directory) / "key", Path(directory) / "cert"
             subprocess.run([
                 "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-                "-nodes", "-days", "5", "-subj", f"/CN={identity}-fixture",
+                "-nodes", "-days", "5", "-subj", f"/CN={subject}",
                 "-keyout", str(key), "-out", str(cert),
             ], capture_output=True, check=True)
             endpoint = f"arn:aws:rolesanywhere:{delivery.REGION}:{delivery.ACCOUNT}:"
             return {
-                "bucket": delivery.BUCKET,
+                "bucket": selected.bucket,
                 "trust_anchor": endpoint + "trust-anchor/11111111-1111-1111-1111-111111111111",
                 "profile": endpoint + "profile/22222222-2222-2222-2222-222222222222",
-                "role": f"arn:aws:iam::{delivery.ACCOUNT}:role/homelab/homelab-{identity}",
+                "role": f"arn:aws:iam::{delivery.ACCOUNT}:role/{selected.role}",
                 "certificate": cert.read_text(),
                 "private_key": key.read_text(),
             }
 
     def test_each_target_has_exact_chart_secret_and_profile(self):
-        for target, (name, mount, profile, _) in delivery.ROLES.items():
+        expected = {
+            "web": ("gemini-active-objects", "/objects", "default", "tls.crt", "tls.key"),
+            "generation": ("gemini-generation-active-objects", "/objects", "default", "tls.crt", "tls.key"),
+            "writer": ("gemini-backup-writer", "/backup-identity", "profile studio-backup", "tls.crt", "tls.key"),
+            "monitor": ("gemini-recovery-monitor", "/recovery-identity", "profile studio-backup", "tls.crt", "tls.key"),
+            "archive": ("gemini-portable-archive", "/archive", "default", "cert.pem", "key.pem"),
+        }
+        self.assertEqual(set(delivery.ROLES), set(expected))
+        for target, (name, mount, profile, certificate, key) in expected.items():
             with self.subTest(target=target):
                 manifest = delivery.secret_manifest(target, self.bundle(target))
                 self.assertEqual(manifest["metadata"], {"name": name, "namespace": "homelab-services"})
-                self.assertEqual(set(manifest["data"]), {"bucket", "config", "tls.crt", "tls.key"})
+                self.assertEqual(set(manifest["data"]), {"bucket", "config", certificate, key})
                 config = base64.b64decode(manifest["data"]["config"]).decode()
                 self.assertIn(f"[{profile}]\n", config)
-                self.assertIn(f"--certificate {mount}/tls.crt --private-key {mount}/tls.key", config)
+                self.assertIn(f"--certificate {mount}/{certificate} --private-key {mount}/{key}", config)
                 self.assertIn("--session-duration 900", config)
+
+    def test_rejects_wrong_common_name(self):
+        for target, subject in (
+            ("web", "gemini-active-web-generation-a"),
+            ("generation", "gemini-active-web-current"),
+            ("generation", "gemini-active-recovery-current"),
+            ("web", "gemini-active-migration-current"),
+            ("archive", "gemini-sync-next"),
+        ):
+            with self.subTest(target=target, subject=subject), self.assertRaisesRegex(ValueError, "subject"):
+                delivery.secret_manifest(target, self.bundle(target, subject))
+
+    def test_migration_and_restore_identities_are_not_delivered(self):
+        self.assertFalse({"migration", "recovery", "restore"} & set(delivery.ROLES))
 
     def test_rejects_restore_cross_role_wrong_bucket_and_mismatched_key(self):
         writer = self.bundle("writer")
@@ -55,7 +80,6 @@ class CredentialDeliveryTests(unittest.TestCase):
         ):
             with self.subTest(fields=list(changes)), self.assertRaises(ValueError):
                 delivery.secret_manifest("writer", {**writer, **changes})
-        self.assertEqual(set(delivery.ROLES), {"web", "writer", "monitor"})
 
     def test_plan_and_apply_use_stdin_without_manifest_output_or_force(self):
         manifest = {"data": {"fixture": "do-not-log"}}
