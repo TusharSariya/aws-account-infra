@@ -25,3 +25,18 @@ groups:
         for: 5m
         labels: {severity: warning}
         annotations: {summary: 'Monitoring volume has less than 20 percent free'}
+      - alert: GeminiFullBackupUnhealthy
+        expr: gemini_full_backup_healthy{job="gemini-backup-monitor"} == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: 'Gemini full backup is stale, failed, or could not be verified'}
+      - alert: GeminiBackupMonitorUnavailable
+        expr: |
+          (up{job="gemini-backup-monitor"} == 0)
+          or
+          (time() - gemini_full_backup_checked_timestamp_seconds{job="gemini-backup-monitor"} > 2700)
+          or
+          (up{job="gemini-backup-monitor"} == 1 unless on(instance) gemini_full_backup_checked_timestamp_seconds{job="gemini-backup-monitor"})
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: 'Gemini backup monitoring is unreachable or no longer polling'}
