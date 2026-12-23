@@ -87,6 +87,7 @@ jobs:
         run: |
           uv run --with PyYAML==6.0.3 python scripts/runner_catalog.py
           uv run --with PyYAML==6.0.3 python -m unittest discover -s scripts/tests -p test_ci_executor_routing.py
+          uv run --with PyYAML==6.0.3 --with pytest python -m pytest -q scripts/tests/test_gemini_legacy_image_smoke.py
           uv run --with PyYAML==6.0.3 python -m unittest discover -s scripts/tests -p test_operator_containers.py
           echo config-runner-catalog >> "$RUNNER_TEMP/config-ran"
       - name: Validate Proxmox definitions without a backend or credentials

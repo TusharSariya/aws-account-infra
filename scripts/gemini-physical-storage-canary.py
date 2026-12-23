@@ -162,6 +162,10 @@ def verify_smoke_spec(actual, expected):
 
 def verify_smoke(actual, expected, created_uid, worker, node):
     verify_node(worker, node)
+    verify_completed_smoke(actual, expected, created_uid, worker)
+
+
+def verify_completed_smoke(actual, expected, created_uid, worker):
     verify_smoke_spec(actual, expected)
     digest = expected["spec"]["containers"][0]["image"].rsplit("@", 1)[1]
     status = actual["status"]
