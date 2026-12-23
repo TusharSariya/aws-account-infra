@@ -1,0 +1,8 @@
+# Reviewed switch for the portable Gemini Studio cutover. Disabled means that
+# production refuses every mutating operation and the rendered plan is unchanged.
+# See docs/runbooks/gemini-studio.md.
+enabled: false
+# Fresh lowercase identifier for one attempt, for example studio-2027-01.
+id: ""
+# Selects the gemini-studio-portable gateway policy at the next management apply.
+portableGateway: false

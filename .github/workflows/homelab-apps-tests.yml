@@ -104,7 +104,7 @@ jobs:
         if: contains(fromJSON(inputs.checks), 'apps-charts')
         run: |
           uv run --with PyYAML==6.0.3 python -m unittest discover -s scripts/tests -p test_homelab_apps.py
-          uv run --with PyYAML==6.0.3 --with pytest python -m pytest -q scripts/tests/test_gemini_studio.py scripts/tests/test_argocd_release.py scripts/tests/test_gemini_fullbackup_fill.py
+          uv run --with PyYAML==6.0.3 --with pytest python -m pytest -q scripts/tests/test_gemini_studio.py scripts/tests/test_argocd_release.py scripts/tests/test_gemini_fullbackup_fill.py scripts/tests/test_gemini_cutover.py
           python3 -m unittest discover -s scripts/tests -p test_gemini_inventory.py
           python3 -m unittest discover -s scripts/tests -p test_deploy_units.py
           tofu -chdir=live/kubernetes/homelab init -backend=false -input=false -lockfile=readonly

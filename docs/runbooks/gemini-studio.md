@@ -574,3 +574,83 @@ affected workflow run. The Lease's `parked:gemini-release:` prefix includes
 the run ID. Check the recorded Argo operation, gateway Lease owner, fenced
 selector, tracked Deployments and protected bindings before resuming or
 rolling back. Reopen the gateway only after a verified release or rollback.
+
+## Portable cutover
+
+`Protected Gemini Studio portable cutover` (`gemini-portable-cutover.yml`, run from
+`main`) moves Studio from SQLite and files on worker 02 to PostgreSQL and S3, and
+back. It is off. Every mutating operation needs `enabled: true` and a fresh `id` in
+`config/environments/kubernetes/homelab/gemini-cutover.yaml`. Progress is recorded
+in ConfigMap `homelab-platform/gemini-portable-cutover`. Rerunning an operation
+resumes it. A red run is never success: `WAITING` names the next human step, and
+`STOPPED` keeps every hold and fence. `operation=status` prints the stage.
+
+Protected secrets in `prod`: `GEMINI_STUDIO_RELEASE_RECEIPT` (the build's
+`studio-release.json`), `GEMINI_CUTOVER_PUBLICATION`, and, only for a late
+rollback, `GEMINI_CUTOVER_ROLLBACK_EXPORT`.
+
+### Before the window
+
+1. Merge `portableRelease.sourceRevision` and the four image digests into
+   `gemini-values.yaml` with `portable` still false. The source revision must be
+   the infra gitlink, and therefore also the legacy `sourceRevision`.
+2. Provision the Secrets and ConfigMaps the preflight names, the queue
+   ServiceAccounts and `geminiJobs.enabled: true`.
+3. Merge the switch (`enabled: true`, `id`, `portableGateway: false`) and dispatch
+   the management apply. This only adds the coordinator's `studioPlacement` RBAC.
+4. `operation=stage` creates the portable Argo RoleBinding and the inert Job
+   template ConfigMap. Deploy the dispatcher with that ConfigMap's UID, the
+   template checksums and every `maxOutstanding` value at 0.
+5. `operation=preflight` until every line says PASS. It changes no workload; its
+   database check creates one short-lived read-only Pod and NetworkPolicy. A new
+   database is expected to be empty here: the final publication cannot exist yet.
+
+### In the window
+
+Merge the reviewed portable values (`portable: true`; `migration`, `compact`,
+`expose`, `syncEnabled` and `megaCmd` false). While the switch is on, ordinary
+application releases skip Studio. Do not run a management apply until asked.
+Times are estimates that no live run has measured. The publication approval
+expires one hour after review, so have the staged objects ready first.
+
+| Step | Who | Expected | Studio users see | AI Chat |
+| --- | --- | --- | --- | --- |
+| `freeze`: hold, wake both workers, preflight, fence, drain, stop writers | workflow | 5-15 min | Unavailable from the fence on: first a "starting" 503, then an ingress error | Unaffected; both workers are held awake |
+| Publish the final catalog with the printed `writerFenceDigest`, set `mega_ownership.handoff_initialized = true`, store the publication record | operator | 15-60 min | Unavailable | Unaffected |
+| `activate`: verify receipt, sync stopped portable manifests | workflow | 2-15 min | Unavailable | Wake and sleep decisions pause until the next step |
+| Merge `portableGateway: true`, dispatch the management apply | operator | 5-15 min | Unavailable | Decisions resume |
+| `activate`: start web, owner access and integrity checks behind closed ingress | workflow | 5-25 min | Unavailable | Unaffected |
+| Raise the dispatcher caps with a management apply | operator | 5-15 min | Unavailable | Unaffected |
+| `activate`: check admission and failed Jobs, reopen, release the hold | workflow | 2-5 min | Available | Unaffected |
+
+The publication record is JSON with exactly: `version` (1), `sourceDigest`,
+`stageDigest`, `writerFenceDigest`, `recoveryProofDigest`, `rollbackProofDigest`,
+`catalogChanges`, `chats`, `images`, `jobs`. The database receipt does not store
+the writer fence, so that binding rests on the operator's record plus the
+observation that the database was empty at the freeze.
+
+### Abort points
+
+| Stage | State | To abort |
+| --- | --- | --- |
+| `holding` | Nothing fenced | `rollback`; the same id can be reused |
+| `fencing`, `drained` | Legacy stopping behind a fence | `rollback` restarts legacy; no token needed |
+| `frozen`, `publication-verified` | No writer anywhere | `rollback`; reset `handoff_initialized` when asked |
+| `syncing`, `synced` | Portable objects stopped | `rollback`, then `portableGateway: false` and a management apply when asked, then `rollback` again |
+| `web-starting`, `web-ready`, `verified`, `background-ready` | Portable running, ingress closed | Same. Background results derived from the frozen files are discarded |
+| `reopening`, `complete` | Users may have written | `rollback` refuses. `quiesce`, export the later writes, then `rollback` with the manifest |
+
+A second attempt after a publication needs a new `id` and an empty database.
+Rollback needs the database reachable: it proves what was written and that the
+MEGA claim is released. `quiesce` closes ingress, suspends the dispatcher, lets
+running Jobs finish and stops every portable role; `activate` reverses it while
+nothing has been rolled back. Set `geminiDispatcher.enabled` false after a
+rollback. After it completes, merge `portable: false` and switch `enabled: false`.
+The retained PVCs and PVs are never modified.
+
+The export manifest is JSON with exactly: `version` (1), `cutoverId`,
+`sinceCatalogGeneration` (the publication's `catalogChanges`),
+`throughCatalogGeneration`, `jobs`, `jobEvents`, `generationRequests` (current
+database counts after `quiesce`), `exportSha256`, `reviewedAt` (Unix seconds, at
+most one day old), `reviewer`, and `legacyWillNotContainLaterWrites: true`. No
+exporter exists yet, so a rollback after reopening is not currently possible.
