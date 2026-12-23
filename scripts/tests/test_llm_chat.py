@@ -12,13 +12,14 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import llm_chat_credentials as creds  # noqa: E402
+from main_cluster_guard import SERVICE_HOST, service_node  # noqa: E402
 
 
 def encode(obj):
     return base64.b64encode(json.dumps(obj).encode()).decode()
 
 
-def render_chart(portable):
+def render_chart(portable, grouped=False):
     rendered = subprocess.check_output(
         [
             'helm',
@@ -30,6 +31,7 @@ def render_chart(portable):
             '-f',
             str(ROOT / 'config/environments/kubernetes/homelab/llm-chat-values.yaml'),
             '--set', 'portable=' + str(portable).lower(),
+            '--set', 'groupedAdmission=' + str(grouped).lower(),
         ],
         text=True,
     )
@@ -84,7 +86,7 @@ def test_rendered_chart_enforces_placement_isolation_and_tailscale_ingress(porta
     litellm = by_kind_name[('Deployment', 'litellm')]
     webui = by_kind_name[('Deployment', 'open-webui')]
     selector = {'homelab.tfdraw.dev/stateless-compute': 'true',
-                'homelab.tfdraw.dev/llm-chat-owner': 'true'} if portable else {'homelab.tfdraw.dev/worker-role': 'primary'}
+                'homelab.tfdraw.dev/llm-chat-owner': 'true'} if portable else {'homelab.tfdraw.dev/worker-role': SERVICE_HOST, 'kubernetes.io/hostname': service_node()[0]}
     for deployment in (litellm, webui):
         spec = deployment['spec']['template']['spec']
         assert spec['nodeSelector'] == selector
@@ -139,3 +141,57 @@ def test_gateway_registered_for_primary_worker():
     assert chat_gw['host'] == 'primary'
     assert chat_gw['upstream'] == 'open-webui.homelab-services.svc.cluster.local'
     assert chat_gw['port'] == 8080
+
+
+def test_grouped_chat_render_has_one_gated_pod_and_separate_credentials():
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in render_chart(True, grouped=True)}
+    web = docs["Deployment", "open-webui"]
+    legacy = docs["Deployment", "litellm"]
+    assert web["spec"]["replicas"] == legacy["spec"]["replicas"] == 0
+    assert web["spec"]["strategy"]["type"] == "Recreate"
+    template = web["spec"]["template"]
+    labels = {
+        "kueue.x-k8s.io/queue-name": "homelab-interactive",
+        "kueue.x-k8s.io/priority-class": "homelab-interactive",
+    }
+    assert web["metadata"]["labels"] == labels
+    assert template["metadata"]["labels"] == {
+        "app": "open-webui", "kueue.x-k8s.io/managed": "true", **labels
+    }
+    assert template["metadata"]["annotations"]["kueue.x-k8s.io/pod-suspending-parent"] == "deployment"
+    spec = template["spec"]
+    assert spec["nodeSelector"]["homelab.tfdraw.dev/llm-chat-owner"] == "true"
+    assert spec["serviceAccountName"] == "open-webui"
+    assert spec["priorityClassName"] == "homelab-nonpreempting"
+    assert spec["schedulingGates"] == [{"name": "kueue.x-k8s.io/admission"}]
+    assert spec["automountServiceAccountToken"] is False
+    assert [c["name"] for c in spec["containers"]] == ["open-webui", "litellm"]
+    webui, proxy = spec["containers"]
+    assert [c["resources"]["requests"] for c in spec["containers"]] == [
+        {"cpu": "100m", "memory": "1152Mi", "ephemeral-storage": "512Mi"},
+        {"cpu": "100m", "memory": "256Mi", "ephemeral-storage": "256Mi"},
+    ]
+    assert all(c["readinessProbe"] for c in spec["containers"])
+    for init in spec["initContainers"]:
+        requests = init["resources"]["requests"]
+        assert set(requests) == {"cpu", "memory", "ephemeral-storage"}
+        assert all(int(value.removesuffix("Mi").removesuffix("m")) > 0 for value in requests.values())
+    assert "http://127.0.0.1:4000/v1" in [e.get("value") for e in webui["env"]]
+    assert "OPENAI_API_KEY" not in [
+        e.get("valueFrom", {}).get("secretKeyRef", {}).get("key") for e in webui["env"]
+    ]
+    webui_mounts, proxy_mounts = (
+        {v["name"] for v in c["volumeMounts"]} for c in spec["containers"]
+    )
+    assert webui_mounts.isdisjoint(proxy_mounts)
+    assert proxy["securityContext"]["runAsUser"] == 65532
+    assert "shareProcessNamespace" not in spec
+    for name in ("open-webui", "litellm"):
+        service = docs["Service", name]["spec"]
+        assert service["selector"] == {"app": "open-webui"}
+        assert not service.get("publishNotReadyAddresses")
+
+
+def test_grouped_chat_refuses_worker_local_storage():
+    with pytest.raises(subprocess.CalledProcessError):
+        render_chart(False, grouped=True)

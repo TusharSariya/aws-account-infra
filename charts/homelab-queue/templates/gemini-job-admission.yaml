@@ -1,0 +1,144 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: homelab-gemini-job-admission}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ include "homelab-queue.namespaces" . }}
+    resourceRules:
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [jobs]
+  variables:
+    - name: dispatcher
+      expression: "request.userInfo.username == 'system:serviceaccount:homelab-platform:gemini-dispatcher'"
+    - name: kueue
+      expression: "request.userInfo.username == 'system:serviceaccount:kueue-system:kueue-controller-manager'"
+    - name: role
+      expression: "has(object.spec.template.spec.serviceAccountName) ? object.spec.template.spec.serviceAccountName : ''"
+    - name: roles
+      expression: "['gemini-compression', 'gemini-sync']"
+    - name: labels
+      expression: "has(object.metadata.labels) ? object.metadata.labels : {}"
+    - name: templateLabels
+      expression: "has(object.spec.template.metadata) && has(object.spec.template.metadata.labels) ? object.spec.template.metadata.labels : {}"
+    - name: queueKeys
+      expression: "['kueue.x-k8s.io/queue-name', 'kueue.x-k8s.io/priority-class']"
+    - name: managed
+      expression: >-
+        variables.dispatcher ||
+        variables.labels.exists(k, k.startsWith('kueue.x-k8s.io/')) ||
+        variables.templateLabels.exists(k, k.startsWith('kueue.x-k8s.io/')) ||
+        variables.role in variables.roles
+    - name: wasManaged
+      expression: >-
+        request.operation == 'UPDATE' &&
+        (has(oldObject.metadata.labels) && oldObject.metadata.labels.exists(k, k.startsWith('kueue.x-k8s.io/')) ||
+         has(oldObject.spec.template.spec.serviceAccountName) && oldObject.spec.template.spec.serviceAccountName in variables.roles)
+  validations:
+    - expression: >-
+        !(variables.managed || variables.wasManaged) ||
+        (request.namespace == 'homelab-services' && variables.role in variables.roles &&
+         has(object.metadata.name) && object.metadata.name.startsWith(variables.role + '-') &&
+         (!has(object.metadata.generateName) || object.metadata.generateName == '') &&
+         'app' in variables.labels && variables.labels['app'] == variables.role &&
+         'app' in variables.templateLabels && variables.templateLabels['app'] == variables.role &&
+         variables.queueKeys.all(k, k in variables.labels) &&
+         variables.labels['kueue.x-k8s.io/queue-name'] == 'homelab-background' &&
+         variables.labels['kueue.x-k8s.io/priority-class'] == 'homelab-compute')
+      message: Native compute Jobs must use the Gemini background queue, standard priority, a stable name and a matching worker identity.
+    - expression: >-
+        !(variables.managed || variables.wasManaged) || request.operation != 'CREATE' ||
+        ({{ .Values.geminiJobs.enabled }} && variables.dispatcher &&
+         has(object.spec.suspend) && object.spec.suspend &&
+         variables.labels.all(k, !k.startsWith('kueue.x-k8s.io/') || k in variables.queueKeys) &&
+         variables.templateLabels.all(k, !k.startsWith('kueue.x-k8s.io/')) &&
+         (!has(object.metadata.annotations) || object.metadata.annotations.all(k, !k.startsWith('kueue.x-k8s.io/'))) &&
+         (!has(object.spec.template.metadata) || !has(object.spec.template.metadata.annotations) ||
+          object.spec.template.metadata.annotations.all(k, !k.startsWith('kueue.x-k8s.io/'))))
+      message: Job admission must be enabled. Only the Gemini dispatcher may submit suspended Jobs without prebuilt reservations or Pod queue labels.
+    - expression: >-
+        !(variables.managed || variables.wasManaged) || request.operation != 'UPDATE' ||
+        (variables.wasManaged && variables.managed &&
+         has(oldObject.metadata.labels) && variables.queueKeys.all(k, k in oldObject.metadata.labels &&
+           k in variables.labels && variables.labels[k] == oldObject.metadata.labels[k]) &&
+         (variables.kueue ||
+          (object.spec == oldObject.spec && object.metadata.labels == oldObject.metadata.labels &&
+           (has(object.metadata.annotations) == has(oldObject.metadata.annotations)) &&
+           (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations))))
+      message: Only Kueue may unsuspend or modify an existing Gemini Job spec, and it must retain the original queue and class.
+    - expression: >-
+        !(variables.managed || variables.wasManaged) ||
+        (object.spec.parallelism == 1 && object.spec.completions == 1 && object.spec.backoffLimit == 0 &&
+         has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds > 0 && object.spec.activeDeadlineSeconds <= 900 &&
+         has(object.spec.ttlSecondsAfterFinished) && object.spec.ttlSecondsAfterFinished >= 300 &&
+         object.spec.ttlSecondsAfterFinished <= 3600 &&
+         (!has(object.spec.managedBy) || object.spec.managedBy == 'kubernetes.io/job-controller') &&
+         (!has(object.spec.manualSelector) || !object.spec.manualSelector) &&
+         object.spec.template.spec.restartPolicy == 'Never')
+      message: Gemini Jobs must run one bounded attempt under the built-in Job controller with a deadline and cleanup TTL.
+    - expression: >-
+        !(variables.managed || variables.wasManaged) ||
+        (has(object.spec.template.spec.priorityClassName) &&
+         object.spec.template.spec.priorityClassName == 'homelab-nonpreempting' &&
+         (!has(object.spec.template.spec.nodeName) || object.spec.template.spec.nodeName == '') &&
+         (!has(object.spec.template.spec.schedulerName) || object.spec.template.spec.schedulerName == 'default-scheduler') &&
+         (!has(object.spec.template.spec.automountServiceAccountToken) || !object.spec.template.spec.automountServiceAccountToken) &&
+         (!has(object.spec.template.spec.resources)) &&
+         (dyn(object.spec.template.spec.containers) +
+          (has(object.spec.template.spec.initContainers) ? dyn(object.spec.template.spec.initContainers) : [])).all(c,
+           has(c.resources) && has(c.resources.requests) &&
+           ['cpu', 'memory', 'ephemeral-storage'].all(r,
+             r in c.resources.requests && quantity(c.resources.requests[r]).isGreaterThan(quantity('0')))))
+      message: Gemini Job Pods require non-preempting priority and positive per-container requests. They must use the Kubernetes scheduler without an automatically mounted service account token.
+    - expression: >-
+        !(variables.managed || variables.wasManaged) || request.operation != 'CREATE' ||
+        (has(object.spec.template.spec.nodeSelector) &&
+         object.spec.template.spec.nodeSelector == {'homelab.tfdraw.dev/stateless-compute': 'true'} &&
+         !has(object.spec.template.spec.affinity) &&
+         (!has(object.spec.template.spec.schedulingGates) || size(object.spec.template.spec.schedulingGates) == 0))
+      message: Gemini Job templates target the shared stateless worker pool. Kueue chooses the worker.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: homelab-gemini-job-admission}
+spec:
+  policyName: homelab-gemini-job-admission
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: homelab-gemini-job-pod-admission}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: homelab-services}
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods]
+  validations:
+    - expression: >-
+        !has(object.spec.serviceAccountName) ||
+        !(object.spec.serviceAccountName in ['gemini-compression', 'gemini-sync']) ||
+        (has(object.metadata.labels) && 'kueue.x-k8s.io/queue-name' in object.metadata.labels) ||
+        (request.userInfo.username in ['system:serviceaccount:kube-system:job-controller', 'system:kube-controller-manager'] &&
+         has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o,
+           o.apiVersion == 'batch/v1' && o.kind == 'Job' && has(o.controller) && o.controller &&
+           o.name.startsWith(object.spec.serviceAccountName + '-')) &&
+         (!has(object.spec.nodeName) || object.spec.nodeName == ''))
+      message: Unlabeled Gemini worker Pods must come from their admitted native Job and use the Kubernetes scheduler.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: homelab-gemini-job-pod-admission}
+spec:
+  policyName: homelab-gemini-job-pod-admission
+  validationActions: [Deny]

@@ -30,6 +30,9 @@ from pathlib import Path
 # first response byte, so this is a dead-peer guard rather than a request budget;
 # TCP keepalive catches a vanished peer sooner.
 BRIDGE_IDLE_SECONDS = 1800
+STARTUP_PREFIX = "startup:"
+PARKED_PREFIX = "parked:"
+STARTUP_ACK = "homelab.tfdraw.dev/chat-startup-ack"
 DEFAULT_WAKE_MESSAGE = "Starting the application server. Retry in 10 seconds. Your request has not been replayed."
 
 DEFAULT_MAX_CONNECTIONS = 256
@@ -233,7 +236,12 @@ class Activity:
                 "metadata": {
                     "annotations": {
                         **(
-                            {"homelab.tfdraw.dev/chat-status": self.chat_status}
+                            {
+                                "homelab.tfdraw.dev/chat-status": self.chat_status,
+                                STARTUP_ACK: self.chat_drain
+                                if self.chat_drain.startswith((STARTUP_PREFIX, PARKED_PREFIX)) and active == 0
+                                else "",
+                            }
                             if self.chat_backend
                             else {}
                         ),
@@ -1287,6 +1295,16 @@ class Server:
                 ):
                     await self._send_reply(client_writer, method, 403, "Forbidden")
                     return False
+            if self.chat_policy and self.activity.chat_drain.startswith((STARTUP_PREFIX, PARKED_PREFIX)):
+                await self._send_reply(
+                    client_writer,
+                    method,
+                    503,
+                    DEFAULT_WAKE_MESSAGE + "\n",
+                    extra_headers=[("Retry-After", "10")],
+                    keep_alive=False,
+                )
+                return False
             navigation = (
                 self.chat_policy
                 and method == "GET"
@@ -1738,6 +1756,9 @@ def main():
         raise ValueError("Unknown activity policy")
     server.chat_policy = bool(policy)
     if server.chat_policy:
+        # A restarted gateway closes proxy admission until it reads its Lease.
+        if policy == "open-webui":
+            activity.chat_drain = STARTUP_PREFIX
         activity.chat_backend = server.backend
         if policy in {"gemini-studio", "gemini-studio-portable"}:
             server.portable_studio = activity.portable_studio = (

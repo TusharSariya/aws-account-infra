@@ -4,7 +4,7 @@ import uuid
 from contextlib import nullcontext
 
 from . import placement, studio
-from .chat import APPLICATIONS
+from .chat import APPLICATIONS, GATEWAY, NAMESPACE, parked
 from .config import INVENTORY
 from .policy import AWAKE_ONLY, NODES, PLATFORM
 from .roles import SERVICE_HOST
@@ -394,9 +394,22 @@ class Platform:
         entries = {e["object"]["metadata"]["name"]: e for e in record["objects"]}
         # The other worker may now own the pair. Never replay its old replicas.
         if any(e.get("portable") for e in entries.values()):
-            if not placement.deployments(objects):
+            chat_deployments = placement.deployments(objects)
+            if not chat_deployments:
                 raise RuntimeError("Chat rollback requires a reconciled power journal")
-            if placement.owner(objects) != host:
+            # Queued Chat starts from gateway demand after power restoration.
+            # Restore observes readiness before the host-ready check can admit it.
+            release_parked = any(
+                lease["metadata"]["namespace"] == NAMESPACE
+                and lease["metadata"]["name"] == GATEWAY
+                and parked(lease)
+                for lease in objects.get("leases", [])
+            )
+            if (
+                release_parked
+                or placement.grouped(chat_deployments)
+                or placement.owner(objects) != host
+            ):
                 entries = {k: e for k, e in entries.items() if not e.get("portable")}
         # Studio reconciles its own replicas after live owner verification.
         entries = {k: entry for k, entry in entries.items() if not entry.get("studio")}

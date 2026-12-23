@@ -526,6 +526,7 @@ class Coordinator:
             unavailable=unavailable,
             awake={host},
             profiles=self.config.get("capacity", {}).get("pool", {}).get("feasibilityProfiles"),
+            sleep_records={host: self.journal.read(host + "-platform.json", {})},
         )
 
     def effect(self, host, action, objects):
@@ -801,6 +802,10 @@ class Coordinator:
                     chat.enabled(gateway)
                     and lease["metadata"].get("annotations", {}).get(chat.DRAIN)
                     and self.states[target].phase not in {"draining", "stopping"}
+                    and not chat.parked(lease)
+                    and not (
+                        gateway["name"] == chat.GATEWAY and placement.startup_fenced(self)
+                    )
                 ):
                     chat.set_drain(self.kube, lease, "")
                 activity = float(
@@ -890,6 +895,10 @@ class Coordinator:
             awake=awake,
             recovering=recovering,
             profiles=self.config.get("capacity", {}).get("pool", {}).get("feasibilityProfiles"),
+            sleep_records={
+                h: self.journal.read(h + "-platform.json", {})
+                for h in sleeping | recovering
+            },
         )
         for obs in observations.values():
             key = chat.NAMESPACE + "/" + studio.GATEWAY

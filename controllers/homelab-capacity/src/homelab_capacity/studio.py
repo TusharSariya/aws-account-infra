@@ -8,7 +8,7 @@ from .capacity import quantity, requests
 from .config import INVENTORY
 from .effective import RESOURCES
 from .errors import RetryObservation
-from .kueue import FLAVORS, finished, owned
+from .kueue import FLAVORS, finished, owned, owns_sleep_cordon
 from .roles import SERVICE_HOST, WAKE_ORDER
 
 GATEWAY = "gemini-gateway"
@@ -182,17 +182,8 @@ def candidates(control, objects, items, workers, observations):
         ):
             continue
         if node.get("spec", {}).get("unschedulable"):
-            annotations = node["metadata"].get("annotations", {})
             saved = control.journal.read(host + "-platform.json", {})
-            if not (
-                obs.power == "off"
-                and saved.get("phase") == "quiesced"
-                and saved.get("id")
-                and saved.get("node", {}).get("metadata", {}).get("uid")
-                == node["metadata"]["uid"]
-                and annotations.get("homelab.tfdraw.dev/power-operation") == saved["id"]
-                and annotations.get("homelab.tfdraw.dev/power-intent") == "sleep"
-            ):
+            if obs.power != "off" or not owns_sleep_cordon(node, saved):
                 continue
         sample = control.journal.read(host + "-capacity.json", {})
         limits = (
