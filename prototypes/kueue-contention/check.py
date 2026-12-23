@@ -23,6 +23,7 @@ RELEASE = "system:serviceaccount:argocd:argocd-application-controller"
 COMPUTE = "homelab.tfdraw.dev/stateless-compute"
 HOSTNAME = "kubernetes.io/hostname"
 PROTECTED = "homelab.tfdraw.dev/interactive-headroom"
+DISPATCHER = "system:serviceaccount:homelab-platform:gemini-dispatcher"
 SERVERS = {
     "primary": "talos-worker-01",
     "secondary": "talos-worker-02",
@@ -48,7 +49,7 @@ BLOCKED = {
     "physical-wake": "The power simulation does not boot VMs, Talos or hardware",
     "production-provider-idempotency": "The repeat check covers the fixture's in-memory provider only",
     "production-aging": "The separate aging fixture does not exercise the production producer handoff",
-    "producer-toleration-boundary": "The protected toleration is added by this fixture; enforce its producer authorization before enablement",
+    "production-producer-tolerations": "The fixture applies the exact toleration to the candidate producer templates locally",
 }
 
 
@@ -336,6 +337,10 @@ class Fixture:
         jobs = studio[("ConfigMap", "gemini-background-jobs")]["data"]
         for key in ("compression", "sync"):
             self.roles["gemini-" + key] = yaml.safe_load(jobs[key + ".yaml"])
+        self.headroom_authorization = {
+            ("ValidatingAdmissionPolicy", f"homelab-interactive-headroom-{kind}")
+            for kind in ("pods", "deployments", "replicasets", "jobs")
+        } <= queue.keys()
         self.apply(*queue.values())
         for role in ("gemini-studio", "gemini-sync-owner"):
             self.apply(
@@ -644,11 +649,7 @@ class Fixture:
     def submit(self, obj, *, dispatcher=False, check=True):
         meta = obj["metadata"]
         self.mark(f"{meta['namespace']}/{meta['name']}", "submitted")
-        flags = (
-            ["--as=system:serviceaccount:homelab-platform:gemini-dispatcher"]
-            if dispatcher
-            else []
-        )
+        flags = [f"--as={DISPATCHER}"] if dispatcher else []
         return self.run(*flags, "create", "-f", "-", data=obj, check=check)
 
     def pods(self, namespace, selector=None):
@@ -876,24 +877,49 @@ class Fixture:
         target["metadata"]["labels"]["kueue.x-k8s.io/priority-class"] = (
             "homelab-interactive"
         )
+        self.expect_denial(target, "standard priority", dispatcher=True)
+
+    def expect_denial(self, obj, reason, *, dispatcher=False):
+        flags = [f"--as={DISPATCHER}"] if dispatcher else []
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             denied = self.run(
-                "--as=system:serviceaccount:homelab-platform:gemini-dispatcher",
+                *flags,
                 "create",
                 "--dry-run=server",
                 "-f",
                 "-",
-                data=target,
+                data=obj,
                 check=False,
             )
-            if denied.returncode and "standard priority" in denied.stderr:
+            if denied.returncode and reason in denied.stderr:
                 return
             time.sleep(0.3)
         raise RuntimeError(
-            "Background priority spoof was not denied by the Job policy: "
-            + denied.stderr.strip()
+            f"Expected denial for {obj['metadata']['name']}: {reason}. {denied.stderr.strip()}"
         )
+
+    def check_protected_boundary(self):
+        if not self.headroom_authorization:
+            return {
+                "status": "blocked",
+                "reason": "Candidate lacks the protected headroom admission policies",
+            }
+        exact = {
+            "key": PROTECTED,
+            "operator": "Equal",
+            "value": "true",
+            "effect": "NoSchedule",
+        }
+        for toleration in (exact, {"operator": "Exists"}):
+            runner = self.runner("fixture-arc-protected-spoof")
+            runner["spec"]["tolerations"] = [toleration]
+            reason = "Protected headroom requires an authorized interactive producer and exact toleration"
+            self.expect_denial(runner, reason)
+            job = self.job("gemini-sync", "protected-spoof")
+            job["spec"]["template"]["spec"]["tolerations"] = [toleration]
+            self.expect_denial(job, reason, dispatcher=True)
+        return {"status": "pass", "denials": 4}
 
     def run_saturation(self, split, both):
         host = "secondary"
@@ -1102,9 +1128,15 @@ def main():
         name: {"status": "blocked", "reason": "Scenario was not reached"}
         for name in selected
     }
+    boundary = {"status": "blocked", "reason": "Preparation did not complete"}
     try:
         fixture.prepare()
         fixture.check_denial()
+        try:
+            boundary = fixture.check_protected_boundary()
+        except RuntimeError as error:
+            boundary = {"status": "fail", "reason": str(error)}
+            raise
         for name in selected:
             print(f"Running {name}", file=sys.stderr, flush=True)
             try:
@@ -1118,6 +1150,7 @@ def main():
                 {
                     "candidate_revision": revision,
                     "scenarios": results,
+                    "protected_authorization": boundary,
                     "blocked": BLOCKED,
                 },
                 sort_keys=True,

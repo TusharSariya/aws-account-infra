@@ -52,7 +52,11 @@ The interactive shapes, including grouped Chat init requests, come from the
 rendered candidates. Ordinary Pods use bounded scratch. Batch
 fixtures write and verify 2 MiB before completing. The synthetic web and
 generation path checks foreground HTTP and repeats a request ID to verify one
-fake execution. Server-side negative controls deny background priority spoofing.
+fake execution. Server-side negative controls deny background priority spoofing. When the
+protected-headroom authorization policy is present, the suite also checks
+that ordinary ARC Pods and Gemini Jobs cannot use either an exact or a wildcard
+toleration. A local run can report this boundary as blocked. The hosted
+check requires all four denials.
 The final cleanup checks that Kueue returns to zero reservations.
 
 ## Remaining cutover evidence
@@ -78,4 +82,6 @@ The peak reservations on 02 were 3.45 CPU cores, 7.875 GiB memory,
 Both the cold-demand and scratch-recovery cases requested one simulated wake,
 on worker 02. The separate #511 replay also passed its UID fence, worker-local
 drain, overflow, protected admission and quota restoration assertions.
+A focused run with the candidate authorization policy also passed the four
+standard-workload denials and admitted all protected interactive Pods on 02.
 These measurements reflect the fixture resource envelope.
