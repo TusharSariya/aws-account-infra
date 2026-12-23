@@ -1,4 +1,5 @@
 import base64
+import copy
 from datetime import UTC, datetime
 import hashlib
 import json
@@ -21,6 +22,7 @@ FIXTURES = runpy.run_path(
 RUN = FIXTURES["RUN"]
 NS = EXECUTION["CANARY"]["inputs"](RUN, FIXTURES["IMAGE"])
 REV = "c" * 40
+WEB_SECRET = EXECUTION["CANARY"]["credential_name"](RUN)
 ENDPOINTS = FIXTURES["ENDPOINTS"]
 
 
@@ -70,30 +72,43 @@ def test_canary_uses_fresh_dedicated_leaf_with_existing_scoped_signer(tmp_path):
 
 
 class KubeFixture:
-    def __init__(self, existing=False, fail_secret=None):
+    def __init__(self, existing=False, fail_job=False, services=None, policies=None, pods=None):
         self.existing = existing
-        self.fail_secret = fail_secret
+        self.fail_job = fail_job
         self.writes = []
         self.deleted = []
+        self.services = services or []
+        self.policies = policies or []
+        self.pods = pods or []
 
-    def get(self, kind, name, ignore=False):
-        if kind == "namespace":
-            return {"metadata": {"name": name}} if self.existing else None
-        assert kind == "node"
-        return FIXTURES["ready_snapshot"](name)
+    def get(self, kind, name, namespace=None, ignore=False):
+        if kind == "node":
+            return FIXTURES["ready_snapshot"](name)
+        assert namespace == NS and ignore and kind != "Secret"
+        return {"metadata": {"name": name}} if self.existing else None
+
+    def list(self, kind, namespace, selector=None):
+        if kind == "ciliumclusterwidenetworkpolicies.cilium.io":
+            assert namespace is None
+            return []
+        if kind == "ciliumnetworkpolicies.cilium.io":
+            assert namespace == NS
+            return [{"spec": {"endpointSelector": {"matchLabels": {"app": "gateway"}}}}]
+        assert namespace == NS
+        if kind == "pods":
+            assert selector == f'{EXECUTION["RUN_LABEL"]}={RUN}'
+        return {"services": self.services, "networkpolicies": self.policies, "pods": self.pods}[kind]
 
     def create(self, document, dry_run=False):
         self.writes.append((document["kind"], document["metadata"]["name"], dry_run))
         name = document["metadata"]["name"]
-        if name == self.fail_secret and document["kind"] == "Secret":
+        if self.fail_job and document["kind"] == "Job":
             raise RuntimeError("synthetic create failure")
-        return {
-            "metadata": {
-                **document["metadata"],
-                "uid": name + "-uid",
-                "resourceVersion": "1",
-            }
-        }
+        result = copy.deepcopy(document)
+        result["metadata"].update(uid=name + "-uid", resourceVersion="1")
+        if result["kind"] == "NetworkPolicy" and not dry_run:
+            self.policies.append(result)
+        return result
 
     def delete_credential(self, *fields):
         self.deleted.append(fields)
@@ -105,7 +120,8 @@ class KubeFixture:
 def web_fixture():
     return {
         "kind": "Secret",
-        "metadata": {"name": "gemini-active-objects", "namespace": NS},
+        "metadata": {"name": WEB_SECRET, "namespace": NS},
+        "immutable": True,
         "data": {
             "config": base64.b64encode(b"fixture configuration").decode(),
             "tls.key": base64.b64encode(b"fixture private data").decode(),
@@ -143,56 +159,38 @@ def test_review_is_read_only_and_binds_inputs_without_secret_material():
         review(KubeFixture(existing=True))
     bad = KubeFixture()
     with pytest.raises(ValueError, match="Exact reviewed"):
-        EXECUTION["execute"](bad, plan, digest, "0" * 64, web_fixture(), {})
+        EXECUTION["execute"](bad, plan, digest, "0" * 64, web_fixture())
     assert bad.writes == []
 
 
 def test_apply_creates_only_reviewed_fixture_and_cleans_exactly_its_credential_uids():
     kube = KubeFixture()
     plan, digest = review(kube)
-    pull = EXECUTION["pull_secret"](NS, "github-actions[bot]", "fixture-token")
-    assert (
-        EXECUTION["execute"](kube, plan, digest, digest, web_fixture(), pull)[
-            "verifiedWorkerCount"
-        ]
-        == 2
-    )
-    assert kube.deleted == [
-        (NS, "gemini-ghcr", "gemini-ghcr-uid", "1"),
-        (NS, "gemini-active-objects", "gemini-active-objects-uid", "1"),
-    ]
+    assert EXECUTION["execute"](kube, plan, digest, digest, web_fixture())[
+        "verifiedWorkerCount"
+    ] == 2
+    assert kube.deleted == [(NS, WEB_SECRET, WEB_SECRET + "-uid", "1")]
     real = [kind for kind, _, dry_run in kube.writes if not dry_run]
-    assert real == [
-        "Namespace",
-        "NetworkPolicy",
-        "NetworkPolicy",
-        "ServiceAccount",
-        "ConfigMap",
-        "Secret",
-        "Secret",
-        "Job",
-        "Job",
-    ]
-    failure = KubeFixture(fail_secret="gemini-ghcr")
+    assert real == ["NetworkPolicy", "NetworkPolicy", "ServiceAccount", "ConfigMap", "Secret", "Job", "Job"]
+    assert {name for kind, name, _ in kube.writes if kind == "Secret"} == {WEB_SECRET}
+    failure = KubeFixture(fail_job=True)
     with pytest.raises(RuntimeError):
-        EXECUTION["execute"](failure, plan, digest, digest, web_fixture(), pull)
-    assert failure.deleted == [
-        (NS, "gemini-active-objects", "gemini-active-objects-uid", "1")
-    ]
-    assert not any(kind == "Job" for kind, _, _ in failure.writes)
+        EXECUTION["execute"](failure, plan, digest, digest, web_fixture())
+    assert failure.deleted == [(NS, WEB_SECRET, WEB_SECRET + "-uid", "1")]
+    assert not any(kind == "Job" and not dry for kind, _, dry in failure.writes)
 
 
 def test_real_transport_sends_uid_and_revision_preconditions():
     kube = EXECUTION["Kube"]("/fixture/kubectl", "/fixture/kubeconfig")
     calls = []
     kube.call = lambda *args, **options: calls.append((args, options))
-    kube.delete_credential(NS, "gemini-ghcr", "fixture-uid", "2")
+    kube.delete_credential(NS, WEB_SECRET, "fixture-uid", "2")
     assert calls == [
         (
             (
                 "delete",
                 "--raw",
-                f"/api/v1/namespaces/{NS}/secrets/gemini-ghcr",
+                f"/api/v1/namespaces/{NS}/secrets/{WEB_SECRET}",
                 "-f",
                 "-",
             ),
@@ -206,7 +204,7 @@ def test_real_transport_sends_uid_and_revision_preconditions():
         )
     ]
     with pytest.raises(ValueError, match="Unsafe"):
-        kube.delete_credential("homelab-services", "gemini-ghcr", "fixture-uid", "2")
+        kube.delete_credential(NS, "gemini-ghcr", "fixture-uid", "2")
     with pytest.raises(ValueError, match="Unsafe"):
         kube.delete_credential(NS, "other-secret", "fixture-uid", "2")
 
@@ -259,9 +257,9 @@ def test_kubectl_transmits_cleanup_preconditions_to_disposable_loopback(tmp_path
         worker.start()
         try:
             kube = EXECUTION["Kube"](shutil.which("kubectl"), str(kubeconfig))
-            kube.delete_credential(NS, "gemini-ghcr", "fixture-uid", "2")
+            kube.delete_credential(NS, WEB_SECRET, "fixture-uid", "2")
             assert server.received == (
-                f"/api/v1/namespaces/{NS}/secrets/gemini-ghcr",
+                f"/api/v1/namespaces/{NS}/secrets/{WEB_SECRET}",
                 {
                     "apiVersion": "v1",
                     "kind": "DeleteOptions",
@@ -298,12 +296,12 @@ def test_dns_rotation_changes_plan_and_prevents_cluster_write():
     assert reviewed == review(kube, ["8.8.8.8", "1.1.1.1"])[1]
     plan, digest = review(kube, ["1.1.1.2", "8.8.8.8"])
     with pytest.raises(ValueError, match="Exact reviewed"):
-        EXECUTION["execute"](kube, plan, digest, reviewed, web_fixture(), {})
+        EXECUTION["execute"](kube, plan, digest, reviewed, web_fixture())
     assert kube.writes == []
 
 
 @pytest.mark.parametrize("fallback_needed", (False, True))
-def test_registry_only_distributes_scoped_reusable_password(monkeypatch, fallback_needed):
+def test_registry_proves_exact_image_and_never_returns_a_credential(monkeypatch, fallback_needed):
     media = EXECUTION["MANIFEST_TYPES"][0]
     manifest = json.dumps(
         {"schemaVersion": 2, "mediaType": media, "config": {}, "layers": []}
@@ -312,68 +310,46 @@ def test_registry_only_distributes_scoped_reusable_password(monkeypatch, fallbac
     monkeypatch.setitem(EXECUTION["CANARY"], "PINNED_IMAGE", "example@" + image_digest)
     primary = ("job-user", "job-password")
     fallback = ("approved-user", "approved-password")
-    username = (fallback if fallback_needed else primary)[0]
     calls = []
+    states = {}
 
     def exchange(path, headers):
-        calls.append((path, headers))
+        calls.append(path)
         if path.startswith("/v2/"):
             assert path.endswith("/manifests/" + image_digest)
             assert media in headers["Accept"]
-            assert headers["Authorization"] in ("Bearer scoped", "Bearer kubelet-pull")
+            assert headers["Authorization"] == "Bearer scoped"
             return manifest
         assert path == EXECUTION["TOKEN_PATH"]
         _, auth = headers["Authorization"].split()
         login = base64.b64decode(auth).decode()
         if fallback_needed and login == "job-user:job-password":
             raise EXECUTION["RegistryDenied"]("synthetic denial")
-        if login == username + ":scoped":
-            return b'{"token":"kubelet-pull"}'
         assert login == (":".join(fallback if fallback_needed else primary))
-        return b'{"token":"scoped","expires_in":300}'
+        return b'{"token":"scoped"}'
 
-    user, password, method = EXECUTION["registry_preflight"](primary, fallback, get=exchange)
-    assert method == "repository-scoped"
-    secret = EXECUTION["pull_secret"](NS, user, password)
-    config = json.loads(base64.b64decode(secret["data"][".dockerconfigjson"]))
-    assert base64.b64decode(config["auths"]["ghcr.io"]["auth"]).decode() == username + ":scoped"
-    assert len(calls) == (5 if fallback_needed else 4)
+    identity = EXECUTION["registry_preflight"](primary, fallback, get=exchange, diagnostics=states)
+    assert identity == ("protectedRead" if fallback_needed else "actionsJob")
+    assert states["actionsJob"] == ("exchange-denied" if fallback_needed else "manifest-verified")
+    assert states[identity] == "manifest-verified"
+    assert len(calls) == (3 if fallback_needed else 2)
 
 
-@pytest.mark.parametrize(
-    "lifetime, reusable, wrong_digest, error",
-    [
-        (60, True, False, "bounded temporary"),
-        (None, True, False, "bounded temporary"),
-        (300, False, False, "bounded temporary"),
-        (300, True, True, "pinned image manifest"),
-    ],
-)
-def test_registry_fails_closed_for_unusable_scope(
-    monkeypatch, lifetime, reusable, wrong_digest, error
-):
-    manifest = json.dumps(
-        {"schemaVersion": 2, "mediaType": EXECUTION["MANIFEST_TYPES"][0],
-         "config": {}, "layers": []}
-    ).encode()
-    image_digest = "sha256:" + hashlib.sha256(manifest).hexdigest()
-    monkeypatch.setitem(EXECUTION["CANARY"], "PINNED_IMAGE", "example@" + image_digest)
-    calls = []
+def test_registry_wrong_digest_fails_without_using_fallback():
+    states = {}
 
     def exchange(path, headers):
-        calls.append(path)
         if path.startswith("/v2/"):
-            return b"bad" if wrong_digest else manifest
-        if len(calls) > 1 and not reusable:
-            raise EXECUTION["RegistryDenied"]("synthetic denial")
-        return json.dumps({"token": "scoped", "expires_in": lifetime}).encode()
+            return b"fixture wrong manifest"
+        assert headers["Authorization"] == "Basic " + base64.b64encode(b"job-user:job-password").decode()
+        return b'{"token":"scoped"}'
 
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(ValueError, match="pinned image manifest"):
         EXECUTION["registry_preflight"](
             ("job-user", "job-password"), ("approved-user", "approved-password"),
-            get=exchange,
+            get=exchange, diagnostics=states,
         )
-    assert len(calls) <= 3
+    assert states == {"actionsJob": "manifest-digest-mismatch"}
 
 
 def test_cli_registry_failure_prevents_all_cluster_writes(monkeypatch, capsys):
@@ -402,44 +378,14 @@ def test_cli_registry_failure_prevents_all_cluster_writes(monkeypatch, capsys):
     assert main() == 1
     assert not kube.writes
     output = capsys.readouterr().out
-    assert "Protected registry preflight" in output
+    assert json.loads(output)["registryPullVerified"] is False
     assert "private synthetic failure" not in output
     assert "synthetic-protected-value" not in output
 
 
-@pytest.mark.parametrize("fallback_approved", (False, True))
-def test_direct_password_permitted_only_for_confirmed_read_only_actions_token(
-    monkeypatch, fallback_approved
-):
-    username, token = ("job-user", "ephemeral-actions-token")
-    fallback = ("approved-user", "persistent-approved-token")
-    calls = []
-
-    def exchange(_, user, password):
-        calls.append((user, password))
-        if fallback_approved and password == token or password == "scoped":
-            raise EXECUTION["RegistryDenied"]("denied")
-        return "scoped", 300
-
-    preflight = EXECUTION["registry_preflight"]
-    monkeypatch.setitem(preflight.__globals__, "registry_token", exchange)
-    monkeypatch.setitem(preflight.__globals__, "verify_manifest", lambda *_: None)
-    if fallback_approved:
-        with pytest.raises(EXECUTION["RegistryPreflightError"], match="bounded temporary"):
-            preflight((username, token), fallback, actions_package_read=True)
-        assert calls[:2] == [(username, token), fallback]
-    else:
-        with pytest.raises(EXECUTION["RegistryPreflightError"], match="bounded temporary"):
-            preflight((username, token), fallback)
-        assert preflight((username, token), fallback, actions_package_read=True) == (
-            username, token, "actions-job",
-        )
-        assert fallback not in calls
-
-
 def test_registry_only_does_not_touch_cluster_or_aws_credentials(monkeypatch, capsys):
     main = EXECUTION["main"]
-    monkeypatch.setattr("sys.argv", ["canary", "registry", "--actions-package-read"])
+    monkeypatch.setattr("sys.argv", ["canary", "registry"])
     monkeypatch.setenv("STUDIO_CANARY_CREDENTIAL_BUNDLE", "not-available")
     monkeypatch.setenv("CANARY_PULL_TOKEN", "ephemeral-actions-token")
     monkeypatch.setenv("CANARY_PULL_USER", "actions-user")
@@ -450,17 +396,16 @@ def test_registry_only_does_not_touch_cluster_or_aws_credentials(monkeypatch, ca
     for name in ("Kube", "canary_secret", "resolve_endpoints", "tls_health"):
         monkeypatch.setitem(main.__globals__, name, no_cluster)
 
-    def registry(primary, fallback, *, actions_package_read):
+    def registry(primary, fallback, *, diagnostics):
         assert primary == ("actions-user", "ephemeral-actions-token")
-        assert actions_package_read
-        return *primary, "actions-job"
+        diagnostics["actionsJob"] = "manifest-verified"
 
     monkeypatch.setitem(main.__globals__, "registry_preflight", registry)
     assert main() == 0
     assert json.loads(capsys.readouterr().out) == {
         "image": FIXTURES["IMAGE"],
         "registryPullVerified": True,
-        "method": "actions-job",
+        "registryStatuses": {"actionsJob": "manifest-verified", "protectedRead": "not-tried"},
     }
 
 
@@ -520,3 +465,85 @@ def test_tls_checks_each_reviewed_address_with_original_hostname():
         endpoints, connect=connect, make_context=lambda: SimpleNamespace(wrap_socket=tls),
     )
     assert sorted(calls) == sorted((host, ip) for host in endpoints for ip in endpoints[host])
+
+
+@pytest.mark.parametrize(
+    "fixture, message",
+    [
+        ({"services": [{"spec": {"selector": {EXECUTION["RUN_LABEL"]: RUN}}}]}, "Service selector"),
+        ({"services": [{"spec": {"selector": {"controller-uid": "maybe-generated"}}}]}, "Service selector"),
+        ({"policies": [{"metadata": {"name": "default"}, "spec": {"podSelector": {}}}]}, "NetworkPolicy selector"),
+        ({"policies": [{"metadata": {"name": "old"}, "spec": {"podSelector": {
+            "matchExpressions": [{"key": "app", "operator": "DoesNotExist"}]
+        }}}]}, "NetworkPolicy selector"),
+        ({"pods": [{}]}, "existing Pod"),
+    ],
+)
+def test_review_refuses_selector_collisions_before_any_write(fixture, message):
+    kube = KubeFixture(**fixture)
+    with pytest.raises(ValueError, match=message):
+        review(kube)
+    assert not kube.writes
+
+
+def test_review_accepts_nonmatching_application_selectors():
+    kube = KubeFixture(
+        services=[{"spec": {}}, {"spec": {"selector": {"app": "gemini-studio"}}}],
+        policies=[{"metadata": {"name": "studio"}, "spec": {
+            "podSelector": {"matchExpressions": [
+                {"key": "app", "operator": "In", "values": ["gemini-studio"]}
+            ]},
+        }}],
+    )
+    plan, _ = review(kube)
+    assert all(
+        resource["metadata"]["namespace"] == NS for resource in plan["setup"] + plan["jobs"]
+    )
+
+
+def test_new_selector_before_job_refuses_admission_and_removes_only_web_secret():
+    class CollidingKube(KubeFixture):
+        def create(self, document, dry_run=False):
+            result = super().create(document, dry_run)
+            if document["kind"] == "Secret" and not dry_run:
+                self.services.append({"spec": {"selector": {EXECUTION["RUN_LABEL"]: RUN}}})
+            return result
+
+    kube = CollidingKube()
+    plan, digest = review(kube)
+    with pytest.raises(ValueError, match="Service selector"):
+        EXECUTION["execute"](kube, plan, digest, digest, web_fixture())
+    assert not any(kind == "Job" for kind, _, _ in kube.writes)
+    assert kube.deleted == [(NS, WEB_SECRET, WEB_SECRET + "-uid", "1")]
+
+
+def test_registry_diagnostics_distinguish_denials_and_missing_identity():
+    notes = {}
+    preflight = EXECUTION["registry_preflight"]
+    denial = EXECUTION["RegistryDenied"]("sensitive remote text")
+
+    def request(path, _):
+        if path.startswith("/token"):
+            return b'{"token": "fixture"}'
+        raise denial
+
+    with pytest.raises(EXECUTION["RegistryDenied"]):
+        preflight(("job-user", "job-password"), ("", ""), get=request, diagnostics=notes)
+    assert notes == {"actionsJob": "manifest-denied", "protectedRead": "identity-missing"}
+
+
+def test_admission_injected_secret_reference_refuses_job_create():
+    class InjectingKube(KubeFixture):
+        def create(self, document, dry_run=False):
+            result = super().create(document, dry_run)
+            if document["kind"] == "Job":
+                assert dry_run
+                result["spec"]["template"]["spec"]["volumes"][1]["secret"]["secretName"] = "production"
+            return result
+
+    kube = InjectingKube()
+    plan, digest = review(kube)
+    with pytest.raises(ValueError, match="volume source"):
+        EXECUTION["execute"](kube, plan, digest, digest, web_fixture())
+    assert not any(kind == "Job" and not dry for kind, _, dry in kube.writes)
+    assert kube.deleted == [(NS, WEB_SECRET, WEB_SECRET + "-uid", "1")]

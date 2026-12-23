@@ -42,7 +42,7 @@ jobs:
           CANARY_PULL_USER: ${{ github.actor }}
           GHCR_READ_USER: ${{ secrets.GHCR_READ_USER }}
           GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
-        run: python3 scripts/gemini-physical-storage-execution.py registry --actions-package-read
+        run: python3 scripts/gemini-physical-storage-execution.py registry
 
   canary:
     if: inputs.operation != 'registry' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.event.repository.fork == false
@@ -110,7 +110,7 @@ jobs:
           STUDIO_CANARY_CREDENTIAL_BUNDLE="$bundle" CANARY_PULL_TOKEN="$pull" \
             GHCR_READ_USER="$fallback_user" GHCR_READ_TOKEN="$fallback_token" \
             python3 scripts/gemini-physical-storage-execution.py "$OPERATION" \
-            --actions-package-read --run "$RUN_ID" --expected-digest "$EXPECTED_DIGEST" \
+            --run "$RUN_ID" --expected-digest "$EXPECTED_DIGEST" \
             --reviewed-endpoints "$REVIEWED_ENDPOINTS" \
             --revision "$GITHUB_SHA" --kubeconfig "$private/kubeconfig" \
             --kubectl "$HOME/.cache/aws-account-infra/talos/kubectl-v1.36.3"

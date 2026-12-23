@@ -16,13 +16,14 @@ import socket
 import ssl
 import subprocess
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parent
 CANARY = runpy.run_path(str(ROOT / "gemini-physical-storage-canary.py"))
 DELIVERY = runpy.run_path(str(ROOT / "gemini-credential-delivery.py"))
-RUN_LABEL = "homelab.tfdraw.dev/canary-run"
-CREDENTIAL_NAMES = {"gemini-active-objects", "gemini-ghcr"}
+RUN_LABEL = CANARY["RUN_LABEL"]
+UNKNOWN = object()
 REGISTRY = "ghcr.io"
 REPOSITORY = "tusharsariya/gemini-studio"
 MANIFEST_TYPES = (
@@ -34,12 +35,30 @@ TOKEN_PATH = "/token?" + urlencode(
 )
 
 
+class RegistryStatus(StrEnum):
+    NOT_TRIED = "not-tried"
+    IDENTITY_MISSING = "identity-missing"
+    IDENTITY_INVALID = "identity-invalid"
+    REQUEST_FAILED = "request-failed"
+    RESPONSE_TOO_LARGE = "response-too-large"
+    AUTH_DENIED = "auth-denied"
+    EXCHANGE_DENIED = "exchange-denied"
+    MANIFEST_DENIED = "manifest-denied"
+    MALFORMED_TOKEN_RESPONSE = "malformed-token-response"
+    MANIFEST_DIGEST_MISMATCH = "manifest-digest-mismatch"
+    MANIFEST_FORMAT_INVALID = "manifest-format-invalid"
+    MANIFEST_VERIFIED = "manifest-verified"
+
+
 class RegistryPreflightError(ValueError):
-    pass
+    def __init__(self, message, status=RegistryStatus.REQUEST_FAILED):
+        super().__init__(message)
+        self.status = status
 
 
 class RegistryDenied(RegistryPreflightError):
-    pass
+    def __init__(self, message):
+        super().__init__(message, RegistryStatus.AUTH_DENIED)
 
 
 def registry_get(path, headers):
@@ -53,8 +72,12 @@ def registry_get(path, headers):
                 raise RegistryPreflightError("Registry preflight request failed")
             body = response.read(1024 * 1024 + 1)
             if len(body) > 1024 * 1024:
-                raise RegistryPreflightError("Registry preflight response too large")
+                raise RegistryPreflightError(
+                    "Registry preflight response too large", RegistryStatus.RESPONSE_TOO_LARGE
+                )
             return body
+    except (OSError, http.client.HTTPException):
+        raise RegistryPreflightError("Registry transport failed") from None
     finally:
         connection.close()
 
@@ -64,17 +87,34 @@ def basic_auth(username, token):
         not re.fullmatch(r"[A-Za-z0-9_\-\[\]]{1,64}", username)
         or not re.fullmatch(r"[!-~]{1,8192}", token)
     ):
-        raise RegistryPreflightError("Invalid protected registry credential")
+        raise RegistryPreflightError(
+            "Invalid protected registry credential", RegistryStatus.IDENTITY_INVALID
+        )
     return base64.b64encode(f"{username}:{token}".encode()).decode()
+
+
+def registry_json(body, status):
+    try:
+        document = json.loads(body)
+    except ValueError:
+        document = None
+    if not isinstance(document, dict):
+        raise RegistryPreflightError("Invalid registry response format", status)
+    return document
 
 
 def registry_token(get, username, token):
     auth = basic_auth(username, token)
-    response = json.loads(get(TOKEN_PATH, {"Authorization": "Basic " + auth}))
+    response = registry_json(
+        get(TOKEN_PATH, {"Authorization": "Basic " + auth}),
+        RegistryStatus.MALFORMED_TOKEN_RESPONSE,
+    )
     candidate = response.get("token") or response.get("access_token")
     if not isinstance(candidate, str) or not re.fullmatch(r"[!-~]{1,8192}", candidate):
-        raise RegistryPreflightError("Registry did not issue a usable pull token")
-    return candidate, response.get("expires_in")
+        raise RegistryPreflightError(
+            "Registry did not issue a usable pull token", RegistryStatus.MALFORMED_TOKEN_RESPONSE
+        )
+    return candidate
 
 
 def verify_manifest(get, token):
@@ -84,52 +124,48 @@ def verify_manifest(get, token):
         {"Authorization": "Bearer " + token, "Accept": ", ".join(MANIFEST_TYPES)},
     )
     if "sha256:" + hashlib.sha256(body).hexdigest() != digest:
-        raise RegistryPreflightError("Registry response did not match pinned image manifest")
-    document = json.loads(body)
+        raise RegistryPreflightError(
+            "Registry response did not match pinned image manifest",
+            RegistryStatus.MANIFEST_DIGEST_MISMATCH,
+        )
+    document = registry_json(body, RegistryStatus.MANIFEST_FORMAT_INVALID)
     if (
         document.get("schemaVersion") != 2
         or document.get("mediaType") not in MANIFEST_TYPES
         or not isinstance(document.get("config"), dict)
         or not isinstance(document.get("layers"), list)
     ):
-        raise RegistryPreflightError("Registry did not return a platform image manifest")
+        raise RegistryPreflightError(
+            "Registry did not return a platform image manifest",
+            RegistryStatus.MANIFEST_FORMAT_INVALID,
+        )
 
 
-def registry_preflight(primary, fallback, *, actions_package_read=False, get=registry_get):
-    # Only a denial on the direct job credential permits the protected fallback.
-    for identity, is_actions in ((primary, True), (fallback, False)):
+def registry_preflight(primary, fallback, *, get=registry_get, diagnostics=None):
+    states = {} if diagnostics is None else diagnostics
+    for source, identity in (("actionsJob", primary), ("protectedRead", fallback)):
         if not all(identity):
+            states[source] = RegistryStatus.IDENTITY_MISSING
             continue
         username, credential = identity
         try:
-            scoped, lifetime = registry_token(get, username, credential)
+            scoped = registry_token(get, username, credential)
+        except RegistryDenied:
+            states[source] = RegistryStatus.EXCHANGE_DENIED
+            continue
+        except RegistryPreflightError as exc:
+            states[source] = exc.status
+            raise
+        try:
             verify_manifest(get, scoped)
         except RegistryDenied:
+            states[source] = RegistryStatus.MANIFEST_DENIED
             continue
-        bounded = (
-            scoped not in {primary[1], fallback[1]}
-            and type(lifetime) is int
-            and 240 <= lifetime <= 3600
-        )
-        if bounded:
-            # Kubelet supplies the Docker config password to the registry. Test
-            # the same exchange with the repository-scoped token first.
-            try:
-                pull_access, _ = registry_token(get, username, scoped)
-            except RegistryPreflightError:
-                pass
-            else:
-                try:
-                    verify_manifest(get, pull_access)
-                    return username, scoped, "repository-scoped"
-                except RegistryDenied:
-                    pass
-        # The direct Actions job token has already passed the exact manifest
-        # challenge. Only the protected packages:read job can opt into this
-        # alternative. Its token expires with the job, including on cancellation.
-        if is_actions and actions_package_read and credential != fallback[1]:
-            return username, credential, "actions-job"
-        raise RegistryPreflightError("Registry did not issue a bounded temporary pull credential")
+        except RegistryPreflightError as exc:
+            states[source] = exc.status
+            raise
+        states[source] = RegistryStatus.MANIFEST_VERIFIED
+        return source
     raise RegistryDenied("Neither approved identity could access the pinned manifest")
 
 def resolve_endpoints(resolve=socket.getaddrinfo):
@@ -183,22 +219,9 @@ def canary_secret(run, namespace, bundle, now):
         and now + timedelta(hours=24) <= not_after <= now + timedelta(hours=72)
     ):
         raise ValueError("Canary leaf must be fresh and short-lived")
-    web["metadata"] = {"name": web["metadata"]["name"], "namespace": namespace}
+    web["metadata"] = {"name": CANARY["credential_name"](run), "namespace": namespace}
     web["immutable"] = True
     return web, hashlib.sha256(openssl(["x509", "-outform", "DER"], cert)).hexdigest()
-
-
-def pull_secret(namespace, username, token):
-    auth = basic_auth(username, token)
-    data = base64.b64encode(canonical({"auths": {"ghcr.io": {"auth": auth}}})).decode()
-    return {
-        "apiVersion": "v1",
-        "kind": "Secret",
-        "type": "kubernetes.io/dockerconfigjson",
-        "metadata": {"name": "gemini-ghcr", "namespace": namespace},
-        "immutable": True,
-        "data": {".dockerconfigjson": data},
-    }
 
 
 def labeled(document, run):
@@ -206,17 +229,89 @@ def labeled(document, run):
     return document
 
 
+def selector_can_match(selector, labels):
+    for key, value in selector.get("matchLabels", {}).items():
+        if key not in labels or labels[key] not in (value, UNKNOWN):
+            return False
+    for entry in selector.get("matchExpressions", []):
+        key, op = entry["key"], entry["operator"]
+        values = entry.get("values", [])
+        if op == "Exists" and key not in labels:
+            return False
+        if op == "DoesNotExist" and key in labels:
+            return False
+        if op == "In" and (key not in labels or (labels[key] not in values and labels[key] is not UNKNOWN)):
+            return False
+        if op == "NotIn" and labels.get(key) in values:
+            return False
+        if op not in ("Exists", "DoesNotExist", "In", "NotIn"):
+            raise ValueError("Unrecognized selector operator")
+    return True
+
+
+def check_isolation(kube, namespace, jobs, run_policies=None):
+    # The Job controller adds both current and legacy Job labels.
+    pod_labels = []
+    for job in jobs:
+        name = job["metadata"]["name"]
+        pod_labels.append({
+            **job["spec"]["template"]["metadata"]["labels"],
+            "job-name": name,
+            "batch.kubernetes.io/job-name": name,
+            "controller-uid": UNKNOWN,
+            "batch.kubernetes.io/controller-uid": UNKNOWN,
+        })
+    for service in kube.list("services", namespace):
+        match = service["spec"].get("selector")
+        if match and any(selector_can_match({"matchLabels": match}, labels) for labels in pod_labels):
+            raise ValueError("Canary Pod labels may collide with a Service selector")
+    remaining_policies = dict(run_policies or {})
+    for policy in kube.list("networkpolicies", namespace):
+        name = policy["metadata"]["name"]
+        if name in remaining_policies:
+            created = remaining_policies.pop(name)
+            if policy["spec"] != created["spec"] or any(
+                policy["metadata"][field] != created["metadata"][field]
+                for field in ("uid", "resourceVersion")
+            ):
+                raise ValueError("Canary isolation policy changed after creation")
+        elif any(selector_can_match(policy["spec"]["podSelector"], labels) for labels in pod_labels):
+            raise ValueError("Canary Pod labels may collide with a NetworkPolicy selector")
+    if remaining_policies:
+        raise ValueError("Canary isolation policy missing after creation")
+    # Cilium applies its own policies in addition to Kubernetes NetworkPolicy.
+    # A cluster-wide rule or an unrecognized namespaced selector requires an
+    # explicit isolation review before this fixture can be admitted.
+    if kube.list("ciliumclusterwidenetworkpolicies.cilium.io", None):
+        raise ValueError("Canary isolation cannot verify cluster-wide Cilium policies")
+    for policy in kube.list("ciliumnetworkpolicies.cilium.io", namespace):
+        rules = ([policy["spec"]] if policy.get("spec") else []) + policy.get("specs", [])
+        for rule in rules:
+            match = rule.get("endpointSelector", {}).get("matchLabels")
+            if (
+                not match
+                or set(match) != {"app"}
+                or set(rule["endpointSelector"]) != {"matchLabels"}
+                or any(selector_can_match({"matchLabels": match}, labels) for labels in pod_labels)
+            ):
+                raise ValueError("Canary isolation cannot exclude a Cilium policy selector")
+
+
 def review(kube, run, endpoints, web, fingerprint, revision):
     image = CANARY["PINNED_IMAGE"]
     namespace = CANARY["inputs"](run, image)
     if not re.fullmatch(r"[a-f0-9]{40}", revision):
         raise ValueError("A reviewed immutable infrastructure revision is required")
-    if kube.get("namespace", namespace, ignore=True):
-        raise ValueError("Refusing to reuse an existing canary namespace")
     endpoints = {host: sorted(set(addresses)) for host, addresses in endpoints.items()}
     nodes = {worker: kube.get("node", worker) for worker in CANARY["WORKERS"]}
     setup = CANARY["render"](run, image, endpoints, "setup")["items"]
     jobs = CANARY["render"](run, image, endpoints, "jobs", nodes)["items"]
+    for resource in [*setup, *jobs]:
+        if kube.get(resource["kind"], resource["metadata"]["name"], namespace, ignore=True):
+            raise ValueError("Refusing to reuse an existing canary resource")
+    if kube.list("pods", namespace, selector=f"{RUN_LABEL}={run}"):
+        raise ValueError("Refusing to select an existing Pod")
+    check_isolation(kube, namespace, jobs)
     # Never place a private key, pull credential or Secret data in evidence.
     plan = {
         "revision": revision,
@@ -228,7 +323,8 @@ def review(kube, run, endpoints, web, fingerprint, revision):
         "rolesAnywhereConfigSha256": hashlib.sha256(
             base64.b64decode(web["data"]["config"])
         ).hexdigest(),
-        "credentials": sorted(CREDENTIAL_NAMES),
+        "canaryCredential": CANARY["credential_name"](run),
+        "imagePullSecretReference": CANARY["PULL_SECRET"],
         "setup": [labeled(entry, run) for entry in setup],
         "jobs": [labeled(entry, run) for entry in jobs],
     }
@@ -273,6 +369,12 @@ class Kube:
         output = self.call("get", kind, name, *options, "-o", "json")
         return json.loads(output) if output.strip() else None
 
+    def list(self, kind, namespace, selector=None):
+        options = ["--namespace", namespace] if namespace else []
+        if selector:
+            options.extend(("--selector", selector))
+        return json.loads(self.call("get", kind, *options, "-o", "json"))["items"]
+
     def create(self, document, dry_run=False):
         flags = ["--dry-run=server"] if dry_run else []
         return json.loads(
@@ -281,10 +383,10 @@ class Kube:
 
     def delete_credential(self, namespace, name, uid, version):
         if (
-            name not in CREDENTIAL_NAMES
+            namespace != CANARY["NAMESPACE"]
+            or not re.fullmatch(r"gemini-storage-canary-[a-f0-9]{16}-web", name)
             or not uid
             or not version
-            or not re.fullmatch(r"gemini-storage-canary-[a-f0-9]{16}", namespace)
         ):
             raise ValueError("Unsafe credential cleanup target")
         path = f"/api/v1/namespaces/{namespace}/secrets/{name}"
@@ -302,7 +404,7 @@ class Kube:
         )
 
     def evidence(self, plan, worker):
-        namespace, name = plan["namespace"], CANARY["job_name"](worker)
+        namespace, name = plan["namespace"], CANARY["job_name"](plan["run"], worker)
         self.call(
             "wait",
             "--for=condition=complete",
@@ -343,7 +445,7 @@ class Kube:
             "node": self.get("node", worker),
             "job": job,
             "pod": pod,
-            "probe": self.get("configmap", CANARY["APP"], namespace),
+            "probe": self.get("configmap", CANARY["fixture_name"](plan["run"]), namespace),
             "result": json.loads(log),
         }
 
@@ -355,44 +457,63 @@ def require_reviewed_digest(digest, expected):
         raise ValueError("Exact reviewed canary plan digest required")
 
 
-def execute(kube, plan, digest, expected, web, pull):
+def execute(kube, plan, digest, expected, web):
     require_reviewed_digest(digest, expected)
     namespace, run = plan["namespace"], plan["run"]
-    # No adoption of existing state. Race with another actor fails on create.
-    staged = []
+    name = CANARY["credential_name"](run)
+    if web["metadata"] != {"name": name, "namespace": namespace} or web.get("immutable") is not True:
+        raise ValueError("Canary web credential did not match the immutable run scope")
+    if kube.list("pods", namespace, selector=f"{RUN_LABEL}={run}"):
+        raise ValueError("Refusing to select an existing Pod")
+    check_isolation(kube, namespace, plan["jobs"])
+    kube.create(labeled(web, run), dry_run=True)
+    current_policies = {}
+    receipt = None
     try:
         for resource in plan["setup"]:
             kube.create(resource, dry_run=True)
-            kube.create(resource)
-        for secret in (web, pull):
-            metadata = kube.create(labeled(secret, run))["metadata"]
-            if (
-                metadata.get("namespace") != namespace
-                or metadata["name"] not in CREDENTIAL_NAMES
-                or metadata.get("labels", {}).get(RUN_LABEL) != run
-                or not metadata.get("uid")
-                or not metadata.get("resourceVersion")
-            ):
-                raise ValueError("Secret create receipt did not identify this run")
-            staged.append(
-                (metadata["name"], metadata["uid"], metadata["resourceVersion"])
-            )
+            created = kube.create(resource)
+            if resource["kind"] == "NetworkPolicy":
+                if created["spec"] != resource["spec"]:
+                    raise ValueError("Canary isolation policy differs from reviewed spec")
+                current_policies[resource["metadata"]["name"]] = created
+        metadata = kube.create(web)["metadata"]
+        if (
+            metadata.get("namespace") != namespace
+            or metadata["name"] != name
+            or metadata.get("labels", {}).get(RUN_LABEL) != run
+            or not metadata.get("uid")
+            or not metadata.get("resourceVersion")
+        ):
+            raise ValueError("Secret create receipt did not identify this run")
+        receipt = (metadata["uid"], metadata["resourceVersion"])
         for fixture in plan["jobs"]:
-            kube.create(fixture, dry_run=True)
+            check_isolation(kube, namespace, plan["jobs"], current_policies)
+            preview = kube.create(fixture, dry_run=True)
+            template = preview["spec"]["template"]
+            permitted_labels = {
+                RUN_LABEL,
+                "job-name", "batch.kubernetes.io/job-name",
+                "controller-uid", "batch.kubernetes.io/controller-uid",
+            }
+            labels = template["metadata"]["labels"]
+            if labels.get(RUN_LABEL) != run or not set(labels) <= permitted_labels:
+                raise ValueError("Job admission introduced unintended canary selectors")
+            CANARY["verify_pod_configuration"](
+                template["spec"], fixture["spec"]["template"]["spec"]
+            )
             kube.create(fixture)
         result = {worker: kube.evidence(plan, worker) for worker in CANARY["WORKERS"]}
+        check_isolation(kube, namespace, plan["jobs"], current_policies)
         return CANARY["verify"](run, plan["image"], result, plan["endpoints"])
     finally:
-        cleanup_failed = False
-        for name, uid, version in reversed(staged):
+        if receipt:
             try:
-                kube.delete_credential(namespace, name, uid, version)
-            except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
-                cleanup_failed = True
-        if cleanup_failed:
-            raise RuntimeError(
-                "Canary credential cleanup needs protected reconciliation"
-            )
+                kube.delete_credential(namespace, name, *receipt)
+            except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as exc:
+                raise RuntimeError(
+                    "Canary credential cleanup needs protected reconciliation"
+                ) from exc
 
 
 def main():
@@ -404,8 +525,8 @@ def main():
     parser.add_argument("--reviewed-endpoints", default="")
     parser.add_argument("--kubeconfig")
     parser.add_argument("--kubectl")
-    parser.add_argument("--actions-package-read", action="store_true")
     args = parser.parse_args()
+    diagnostics = dict.fromkeys(("actionsJob", "protectedRead"), RegistryStatus.NOT_TRIED)
     try:
         image = CANARY["PINNED_IMAGE"]
         primary = (
@@ -417,10 +538,12 @@ def main():
             os.environ.pop("GHCR_READ_TOKEN", ""),
         )
         if args.operation == "registry":
-            _, _, method = registry_preflight(
-                primary, fallback, actions_package_read=args.actions_package_read
-            )
-            print(json.dumps({"image": image, "registryPullVerified": True, "method": method}))
+            registry_preflight(primary, fallback, diagnostics=diagnostics)
+            print(json.dumps({
+                "image": image,
+                "registryPullVerified": True,
+                "registryStatuses": diagnostics,
+            }))
             return 0
         if not all((args.run, args.revision, args.kubectl, args.kubeconfig)):
             raise ValueError("Canary plan and apply require protected fixture inputs")
@@ -437,16 +560,13 @@ def main():
         if args.operation == "apply":
             require_reviewed_digest(digest, args.expected_digest)
             tls_health(plan["endpoints"])
-        username, password, _ = registry_preflight(
-            primary, fallback, actions_package_read=args.actions_package_read
-        )
+        registry_preflight(primary, fallback, diagnostics=diagnostics)
         if args.operation == "plan":
             print(json.dumps(plan_summary(plan, digest)))
         else:
-            pull = pull_secret(namespace, username, password)
-            print(json.dumps(execute(kube, plan, digest, args.expected_digest, web, pull)))
+            print(json.dumps(execute(kube, plan, digest, args.expected_digest, web)))
     except RegistryPreflightError:
-        print("Protected registry preflight could not verify a temporary pull credential.")
+        print(json.dumps({"registryPullVerified": False, "registryStatuses": diagnostics}))
         return 1
     except (
         ValueError,
