@@ -146,6 +146,23 @@ class Contracts(unittest.TestCase):
                         self.assertEqual(resource['nominalQuota'], '0')
                         self.assertEqual(resource['borrowingLimit'], '0')
 
+    def test_deployment_aging_is_opt_in_and_keeps_jobs_out_of_its_lanes(self):
+        dormant = self.render('charts/homelab-queue')
+        self.assertFalse(any('deployment-aging' in obj['metadata']['name'] for obj in dormant))
+        rendered = subprocess.check_output([
+            'helm', 'template', 'test', str(ROOT / 'charts/homelab-queue'),
+            '--set', 'batchAging.sharedCohort=true', '--set', 'batchAging.nativeGemini=true',
+            '--set', 'geminiJobs.enabled=true', '--set', 'interactiveHeadroom.flavorsEnabled=true',
+            '--set', 'batchAging.deployments[0].name=ai-runtime',
+            '--set', 'batchAging.deployments[0].serviceAccount=default',
+        ])
+        policies = {
+            obj['metadata']['name']: obj['spec'] for obj in yaml.safe_load_all(rendered)
+            if obj and obj['kind'] == 'ValidatingAdmissionPolicy'
+        }
+        jobs = policies['homelab-deployment-aging-jobs']['matchConstraints']['resourceRules']
+        self.assertEqual(jobs[0]['resources'], ['jobs'])
+
     def test_pool_values_select_strict_fifo_and_register_the_operational_gateways(self):
         pool = yaml.safe_load((ROOT/'config/environments/kubernetes/homelab-ci/pool-values.yaml').read_text())
         self.assertEqual(pool['strategy'], 'StrictFIFO')
