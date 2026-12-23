@@ -26,13 +26,8 @@ TF = ROOT / "live/kubernetes/homelab"
 NS = "homelab-services"
 REPO = "TusharSariya/aws-account-infra"
 UNITS = {"gemini": "helm_release.gemini[0]", "llm-chat": "helm_release.llm_chat"}
-BACKUP_MONITOR = "gemini-backup-monitor"
-BACKUP_RESOURCES = (
-    ("ConfigMap", "gemini-full-backup"),
-    ("NetworkPolicy", BACKUP_MONITOR),
-    ("Service", BACKUP_MONITOR),
-    ("Deployment", BACKUP_MONITOR),
-)
+BACKUP_MONITOR = studio.BACKUP_MONITOR
+BACKUP_RESOURCES = studio.BACKUP_RESOURCES
 BACKUP_MARKER = "homelab.tfdraw.dev/full-backup-bootstrap"
 
 TRACKING = "argocd.argoproj.io/tracking-id"
@@ -55,7 +50,7 @@ def transferred(root=TF):
     return units
 
 
-def application(unit, sha, *, grouped=False, portable_studio=False):
+def application(unit, sha, *, grouped=False, portable_studio=False, hold_backup_monitor=False):
     require(
         not portable_studio or unit == "gemini",
         "Portable Studio is a Gemini release mode",
@@ -71,6 +66,20 @@ def application(unit, sha, *, grouped=False, portable_studio=False):
                 entry["jsonPointers"].append(
                     "/spec/template/spec/nodeSelector/kubernetes.io~1hostname"
                 )
+    if hold_backup_monitor:
+        require(
+            unit == "gemini" and not portable_studio,
+            "Only a legacy Studio rollback may hold its backup monitor",
+        )
+        obj["spec"]["ignoreDifferences"].append(
+            {
+                "group": "apps",
+                "kind": "Deployment",
+                "namespace": NS,
+                "name": BACKUP_MONITOR,
+                "jsonPointers": ["/spec/replicas"],
+            }
+        )
     require(
         obj["metadata"].get("namespace") == "argocd"
         and not obj["metadata"].get("finalizers")
@@ -226,7 +235,15 @@ def preview_studio(values_path, artifacts_path, *, review_path=None, plan_path=N
         gateway = review["gateway"]
         endpoints = review["frozen"]["endpoints"]
         studio.verify_gateway_fence(gateway, endpoints)
-        frozen = studio.verify_frozen(**review["frozen"])
+        full_backup = ("Deployment", BACKUP_MONITOR) in legacy_only
+        require(
+            review["rollbackApplication"]
+            == application(
+                "gemini", review["legacyRevision"], hold_backup_monitor=full_backup
+            ),
+            "Rollback must use the captured legacy revision and frozen replica policy",
+        )
+        frozen = studio.verify_frozen(**review["frozen"], full_backup=full_backup)
         parked = {
             (item["kind"], item["metadata"]["name"]): item for item in review["legacyParking"]
         }

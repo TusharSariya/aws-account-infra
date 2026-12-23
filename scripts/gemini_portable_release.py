@@ -25,6 +25,16 @@ JOB_CONFIG = "gemini-background-jobs"
 GATEWAY_FENCE = {"homelab.tfdraw.dev/gemini-cutover": "closed"}
 PARK_ANNOTATION = "argocd.argoproj.io/compare-options"
 PARK_VALUE = "IgnoreExtraneous"
+PARK_HOLD_MARKER = "homelab.tfdraw.dev/studio-parking-hold"
+NO_PRUNE_ANNOTATION = "argocd.argoproj.io/sync-options"
+NO_PRUNE_VALUE = "Prune=false,Delete=false"
+BACKUP_MONITOR = "gemini-backup-monitor"
+BACKUP_RESOURCES = (
+    ("ConfigMap", "gemini-full-backup"),
+    ("NetworkPolicy", BACKUP_MONITOR),
+    ("Service", BACKUP_MONITOR),
+    ("Deployment", BACKUP_MONITOR),
+)
 LEGACY_ONLY = {
     ("Deployment", "gemini-compression"),
     ("Deployment", "gemini-sync"),
@@ -241,8 +251,9 @@ def verify_plan(head, reviewed, saved_plan, plan, now=None):
 
 def transition_inventory(legacy, portable):
     """Keep named rollback objects and bootstrap only the reviewed portable additions."""
+    legacy_only = legacy.keys() - portable.keys()
     expect(
-        legacy.keys() - portable.keys() == LEGACY_ONLY
+        legacy_only in (LEGACY_ONLY, LEGACY_ONLY | set(BACKUP_RESOURCES))
         and portable.keys() - legacy.keys() == PORTABLE_ONLY,
         "Studio transition inventory changed",
     )
@@ -253,7 +264,7 @@ def transition_inventory(legacy, portable):
         ),
         "Portable bootstrap may not start a writer",
     )
-    return sorted(LEGACY_ONLY), sorted(PORTABLE_ONLY)
+    return sorted(legacy_only), sorted(PORTABLE_ONLY)
 
 
 def verify_gateway_fence(gateway, endpoints):
@@ -278,7 +289,7 @@ def parking_patch(obj, *, parked, gateway, endpoints):
     version = obj["apiVersion"]
     group = version.split("/")[0] if "/" in version else ""
     expect(
-        (kind, name) in LEGACY_ONLY | PORTABLE_ONLY
+        (kind, name) in LEGACY_ONLY | PORTABLE_ONLY | set(BACKUP_RESOURCES)
         and metadata.get("namespace") == NS
         and not metadata.get("deletionTimestamp")
         and not metadata.get("ownerReferences")
@@ -295,10 +306,30 @@ def parking_patch(obj, *, parked, gateway, endpoints):
             "Refusing to park an unprotected rollback claim",
         )
     current = annotations.get(PARK_ANNOTATION)
-    expect(current in (None, PARK_VALUE), "Unreviewed existing Studio compare options")
-    if parked == (current == PARK_VALUE):
+    hold = annotations.get(NO_PRUNE_ANNOTATION)
+    marker = annotations.get(PARK_HOLD_MARKER)
+    expect(
+        current in (None, PARK_VALUE)
+        and hold in (None, NO_PRUNE_VALUE)
+        and (marker is None or (marker == "true" and hold == NO_PRUNE_VALUE))
+        and (kind != "PersistentVolumeClaim" or marker is None),
+        "Unreviewed existing Studio compare or retention options",
+    )
+    changes = {}
+    if parked:
+        if current is None:
+            changes[PARK_ANNOTATION] = PARK_VALUE
+        if hold is None:
+            changes[NO_PRUNE_ANNOTATION] = NO_PRUNE_VALUE
+            changes[PARK_HOLD_MARKER] = "true"
+    else:
+        if current is not None:
+            changes[PARK_ANNOTATION] = None
+        if marker is not None:
+            changes[NO_PRUNE_ANNOTATION] = None
+            changes[PARK_HOLD_MARKER] = None
+    if not changes:
         return []
-    path = "/metadata/annotations/" + PARK_ANNOTATION.replace("/", "~1")
     return [
         {"op": "test", "path": "/metadata/uid", "value": metadata["uid"]},
         {
@@ -306,16 +337,24 @@ def parking_patch(obj, *, parked, gateway, endpoints):
             "path": "/metadata/resourceVersion",
             "value": metadata["resourceVersion"],
         },
-        {"op": "add", "path": path, "value": PARK_VALUE}
-        if parked
-        else {"op": "remove", "path": path},
+        *(
+            {
+                "op": "add" if value is not None else "remove",
+                "path": "/metadata/annotations/" + key.replace("/", "~1"),
+                **({"value": value} if value is not None else {}),
+            }
+            for key, value in changes.items()
+        ),
     ]
 
 
-def verify_frozen(legacy_deployments, pods, endpoints, claims, volumes):
+def verify_frozen(
+    legacy_deployments, pods, endpoints, claims, volumes, *, full_backup=False
+):
     """Return stable rollback claim/PV identities to compare after sync."""
+    expected = LEGACY | ({BACKUP_MONITOR} if full_backup else set())
     expect(
-        set(legacy_deployments) == LEGACY
+        set(legacy_deployments) == expected
         and all(d["spec"]["replicas"] == 0 for d in legacy_deployments.values())
         and not pods
         and not endpoints,

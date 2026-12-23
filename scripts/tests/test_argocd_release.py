@@ -1187,6 +1187,15 @@ def test_portable_studio_rejects_partial_freeze_and_checks_rollback_bindings():
         }
     before = studio.verify_frozen(legacy, [], [], claims, volumes)
     assert set(before) == studio.CLAIMS
+    with_monitor = legacy | {studio.BACKUP_MONITOR: {"spec": {"replicas": 0}}}
+    assert studio.verify_frozen(with_monitor, [], [], claims, volumes, full_backup=True) == before
+    with pytest.raises(ValueError, match="writers"):
+        studio.verify_frozen(with_monitor, [], [], claims, volumes)
+    with pytest.raises(ValueError, match="writers"):
+        studio.verify_frozen(legacy, [], [], claims, volumes, full_backup=True)
+    with_monitor[studio.BACKUP_MONITOR]["spec"]["replicas"] = 1
+    with pytest.raises(ValueError, match="writers"):
+        studio.verify_frozen(with_monitor, [], [], claims, volumes, full_backup=True)
     assert (
         studio.verify_frozen(legacy, [], [], deepcopy(claims), deepcopy(volumes))
         == before
@@ -1443,3 +1452,80 @@ def test_portable_freeze_requires_explicit_gateway_fence():
     gateway["spec"]["selector"] = {"app": "gemini-gateway"}
     with pytest.raises(ValueError, match="fenced"):
         ar.studio.verify_gateway_fence(gateway, [])
+
+
+def test_full_backup_portable_transition_holds_monitor_and_four_named_resources(tmp_path, monkeypatch):
+    from test_gemini_studio import portable_values
+
+    legacy_path = tmp_path / "legacy.yaml"
+    legacy_values = yaml.safe_load(ar.gemini_values().read_text())
+    legacy_values["fullBackup"] = {
+        "enabled": True,
+        "incremental": True,
+        "recipient": "age1" + "a" * 58,
+        "maxBytes": "1073741824",
+        "sourceRevision": "a" * 40,
+        "infrastructureRevision": "b" * 40,
+        "configRevision": "c" * 64,
+    }
+    legacy_path.write_text(yaml.safe_dump(legacy_values))
+    monkeypatch.setattr(ar, "gemini_values", lambda: legacy_path)
+    legacy = ar.render("gemini")
+    candidate_path = tmp_path / "candidate.yaml"
+    candidate_path.write_text(yaml.safe_dump(portable_values()))
+    candidate = ar.render_source(ar.application("gemini", SHA)["spec"]["source"], candidate_path)
+    old, new = ar.studio.transition_inventory(legacy, candidate)
+    assert set(old) == ar.studio.LEGACY_ONLY | set(ar.BACKUP_RESOURCES)
+    assert set(new) == ar.studio.PORTABLE_ONLY
+    del legacy["Service", ar.BACKUP_MONITOR]
+    with pytest.raises(ValueError, match="inventory"):
+        ar.studio.transition_inventory(legacy, candidate)
+    normal = ar.application("gemini", SHA)
+    rollback = ar.application("gemini", SHA, hold_backup_monitor=True)
+    assert rollback["spec"]["ignoreDifferences"] == normal["spec"]["ignoreDifferences"] + [{
+        "group": "apps", "kind": "Deployment", "namespace": ar.NS,
+        "name": ar.BACKUP_MONITOR, "jsonPointers": ["/spec/replicas"],
+    }]
+    assert rollback["spec"]["syncPolicy"] == normal["spec"]["syncPolicy"]
+    with pytest.raises(ValueError, match="legacy Studio rollback"):
+        ar.application("gemini", SHA, portable_studio=True, hold_backup_monitor=True)
+
+
+def test_full_backup_parking_adds_only_its_own_no_prune_hold():
+    studio = ar.studio
+    gateway = {
+        "metadata": {"name": "gemini-gateway", "namespace": ar.NS, "uid": "gateway"},
+        "spec": {"selector": studio.GATEWAY_FENCE},
+    }
+    tracking = f"homelab-gemini-studio:apps/Deployment:{ar.NS}/{ar.BACKUP_MONITOR}"
+    monitor = {
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": {
+            "name": ar.BACKUP_MONITOR, "namespace": ar.NS, "uid": "monitor",
+            "resourceVersion": "1", "annotations": {ar.TRACKING: tracking},
+        },
+        "spec": {"replicas": 1},
+    }
+
+    def park(parked):
+        return studio.parking_patch(monitor, parked=parked, gateway=gateway, endpoints=[])
+
+    with pytest.raises(ValueError, match="stopped"):
+        park(True)
+    monitor["spec"]["replicas"] = 0
+    patch = park(True)
+    assert [operation["value"] for operation in patch[2:]] == [
+        studio.PARK_VALUE, studio.NO_PRUNE_VALUE, "true",
+    ]
+    annotations = monitor["metadata"]["annotations"]
+    annotations[studio.NO_PRUNE_ANNOTATION] = studio.NO_PRUNE_VALUE
+    annotations[studio.PARK_ANNOTATION] = studio.PARK_VALUE
+    assert park(True) == []
+    assert len(park(False)) == 3
+    annotations[studio.PARK_HOLD_MARKER] = "true"
+    assert [operation["op"] for operation in park(False)] == [
+        "test", "test", "remove", "remove", "remove",
+    ]
+    annotations[studio.NO_PRUNE_ANNOTATION] = "Prune=true"
+    with pytest.raises(ValueError, match="retention"):
+        park(True)

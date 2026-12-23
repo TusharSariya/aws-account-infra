@@ -131,8 +131,12 @@ that it selects no Pods. Its `frozen` object contains `legacy_deployments`, `pod
 `claims` and `volumes` from a fresh read after closing ingress. Map deployments
 and claims by name and volumes by PV name. Include both Retain bindings from
 the pre-freeze record as `originalBindings` keyed by claim name, with values
-containing claim UID, PV name and PV UID. Include the six live legacy-only
-objects as `legacyParking`. Keep the receipt private and omit Secret data.
+containing claim UID, PV name and PV UID. Record the previous SHA-pinned Argo
+revision as `legacyRevision` and the exact staged rollback Application as
+`rollbackApplication`. Include the live legacy-only objects as
+`legacyParking`. With legacy full backup enabled, include all four backup
+resources and the stopped monitor in the freeze inventory as well.
+Keep the receipt private and omit Secret data.
 The preview validates a fresh no-op plan, a closed gateway, zero legacy
 writers, exact parking ownership and matching rollback volume identities. It neither grants release authorization nor
 runs production operations.
@@ -147,19 +151,24 @@ Bootstrap only the eight reviewed candidate additions after proving single
 ownership and freeze. The two new Deployments must start at zero replicas.
 Keep the global no-prune and no-delete options. For forward sync, park only
 the two old background Deployments, the old sync Service, the legacy Ingress
-and the two retained claims. For rollback, freeze the portable writers and
-dispatcher, park only the eight portable additions and remove the parking
-annotation from the legacy inventory before sync. Parking uses tracked object
-identity, resource version and `IgnoreExtraneous` so dormant resources do
-not produce pruning drift. It does not change PVC/PV protection or suppress
-health checks. A legacy release with the full backup monitor enabled needs a
-separately reviewed transition inventory.
+and the two retained claims. For an active legacy full backup, also park its
+ConfigMap, Service, NetworkPolicy and stopped monitor Deployment as one set.
+For rollback, freeze the portable writers and dispatcher, park only the eight
+portable additions and remove the parking annotation from the legacy inventory
+before sync. Hold the legacy backup monitor at zero through the rollback sync
+with the exact monitor-only replica ignore in the staged rollback Application.
+Reconcile the normal monitor policy only after standalone backup verification
+and an explicit protected release. Parking uses tracked object identity,
+resource version, `IgnoreExtraneous` and an object-level `Prune=false,Delete=false`
+hold. Unparking removes only the hold added by the parking operation. Pre-existing
+protection and health checks remain enforced.
 [Argo CD compare options](https://argo-cd.readthedocs.io/en/stable/user-guide/compare-options/)
 
-The isolated Argo v3.5.3 rehearsal used a local fixture Git endpoint and two
-synthetic bound Retain volumes. Both explicit sync directions reached Synced
-and Healthy with parked resources, zero Studio pods or Jobs, a closed gateway
-and unchanged claim and volume UIDs. The fixture supplied synthetic Ingress
+The isolated Argo v3.5.3 rehearsals used local fixture Git endpoints and
+synthetic bound Retain volumes. Forward sync and rollback in each legacy mode
+reached Synced and Healthy with object-level no-prune holds, zero Studio pods
+or Jobs, a closed gateway and unchanged claim and volume UIDs. The backup
+monitor remained at zero replicas through full-backup rollback. The fixture supplied synthetic Ingress
 status in place of a Tailscale controller. Real ingress, private image
 startup, data transfer and recovery remain cutover acceptance checks.
 
