@@ -203,6 +203,12 @@ spec:
             - {name: S3_ARCHIVE_ENABLED, value: "true"}
             - {name: MEGA_ENABLED, value: "true"}
           {{- else if $sync }}
+            {{- if $.Values.fullBackup.enabled }}
+            - {name: STUDIO_BACKUP_AWS_CONFIG, value: /backup-identity/config}
+            - {name: STUDIO_BACKUP_AWS_REGION, value: us-east-1}
+            - name: STUDIO_BACKUP_BUCKET
+              valueFrom: {secretKeyRef: {name: gemini-backup-writer, key: bucket}}
+            {{- end }}
             - {name: S3_REGION, value: us-east-1}
             {{- if and $.Values.fullBackup.enabled $.Values.fullBackup.incremental }}
             - {name: STUDIO_INCREMENTAL_BACKUP, value: "1"}
@@ -232,6 +238,9 @@ spec:
             {{- end }}
           {{- else if $sync }}
             - {name: remote, mountPath: /remote, readOnly: true}
+            {{- if $.Values.fullBackup.enabled }}
+            - {name: backup-identity, mountPath: /backup-identity, readOnly: true}
+            {{- end }}
           {{- end }}
       volumes:
         - name: tmp
@@ -253,6 +262,10 @@ spec:
       {{- else if $sync }}
         - name: remote
           secret: {secretName: gemini-remote, defaultMode: 0440}
+        {{- if $.Values.fullBackup.enabled }}
+        - name: backup-identity
+          secret: {secretName: gemini-backup-writer, defaultMode: 0440}
+        {{- end }}
       {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
