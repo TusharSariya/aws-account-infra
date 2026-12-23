@@ -39,8 +39,9 @@ To pause submissions or roll back the producer, disable the dispatcher and set `
 
 ## Staged interactive headroom
 
-The queue chart's `interactiveHeadroom.flavorsEnabled` and the coordinator's
-`interactiveHeadroom.byWorker` settings default to disabled and empty.
+The queue chart defaults to disabled and empty. The management staging
+configuration enables the flavors and authorization with an empty
+`interactiveHeadroom.byWorker` map. The aliases publish zero quota when staged.
 Protected flavors use the same host selectors and admission check as the
 standard flavors. The configured headroom divides each worker's existing
 effective CPU, memory, ephemeral storage and pod slots. It changes neither
@@ -97,6 +98,15 @@ the actual startup requests and peaks, class-aware wake and feasibility,
 large waiting work, and allowed overflow on worker 01. The initial sizing
 and fixture evidence are tracked in #459 and #492.
 
+When reviewed headroom is configured, admission subtracts it from the
+durable maximum for standard PodSets before reservation. Interactive
+PodSets with the exact protected toleration may fit either whole flavor.
+Busy, sleeping, maintenance and stale observations continue to affect only
+dynamic admission and wake. The offline ARC and Argo checks apply the
+ordinary percentage to the benchmark after reserving headroom. The
+reviewed large-job exception skips the ordinary percentage and still fits
+inside the eligible worker's standard ceiling.
+
 The coordinator waits for Kueue to observe a quota reduction before
 transferring available quota to the other flavor. It considers current
 reservations even when a flavor's quota has already dropped. If existing
@@ -108,6 +118,9 @@ For rollback, stop new protected producer submissions and remove the
 per-worker profiles while leaving the flavors installed. Wait for protected
 reservations to finish and confirm standard quotas recover. Then remove
 the protected aliases and producer opt-in.
+
+See the [shared Kueue rollout](runbooks/shared-kueue-rollout.md) for sizing,
+the staged apply and rollback sequence, and contention verification.
 
 ## Automatic platform recovery
 

@@ -35,3 +35,10 @@
       e.key != 'metadata.name' ||
       (e.operator == 'In' ? h in e.values : e.operator == 'NotIn' && !(h in e.values))))))
 {{- end -}}
+{{- define "homelab-queue.protected-ceiling" -}}
+(h in variables.reserves ? [quantity(variables.profiles[h][{{ . | quote }}]).asApproximateFloat(), quantity(variables.reserves[h][{{ . | quote }}]).asApproximateFloat()].min() : 0.0)
+{{- end -}}
+
+{{- define "homelab-queue.standard-ceiling" -}}
+(quantity(variables.profiles[h][{{ . | quote }}]).asApproximateFloat() - {{ include "homelab-queue.protected-ceiling" . }})
+{{- end -}}

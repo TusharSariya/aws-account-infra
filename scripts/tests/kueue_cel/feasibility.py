@@ -24,9 +24,16 @@ def pod(cpu="1", *, node=None, **requests):
     }
 
 
-def generate():
+def generate(*, with_reserve=False):
+    args = ["helm", "template", "queue", "charts/homelab-queue", "-f", PROFILES]
+    if with_reserve:
+        args += [
+            "--set", "interactiveHeadroom.flavorsEnabled=true",
+            "--set-string", "interactiveHeadroom.byWorker.primary.cpu=2,interactiveHeadroom.byWorker.primary.memory=11Gi,interactiveHeadroom.byWorker.primary.ephemeral-storage=9Gi,interactiveHeadroom.byWorker.primary.pods=3",
+            "--set-string", "interactiveHeadroom.byWorker.secondary.cpu=3,interactiveHeadroom.byWorker.secondary.memory=11Gi,interactiveHeadroom.byWorker.secondary.ephemeral-storage=9Gi,interactiveHeadroom.byWorker.secondary.pods=3",
+        ]
     docs = yaml.safe_load_all(subprocess.check_output(
-        ["helm", "template", "queue", "charts/homelab-queue", "-f", PROFILES], cwd=ROOT
+        args, cwd=ROOT
     ))
     policies = {
         doc["metadata"]["name"].removeprefix("homelab-compute-feasibility-"): doc["spec"]
@@ -54,7 +61,7 @@ def generate():
         oversized["spec"]["containers"][0]["resources"]["requests"]["cpu"] = "48"
         case("pod", f"registered {queue} rejects oversized work", oversized, False, request=app_request)
     case("pod", "full worker", pod("31250m", memory="77Gi"), True)
-    case("pod", "exact 37.95 CPU cap", pod("37950m"), True)
+    case("pod", "raw CPU cap without reserve", pod("37950m"), not with_reserve)
     missing = pod()
     del missing["spec"]["containers"][0]["resources"]["requests"]["ephemeral-storage"]
     case("pod", "require explicit scratch", missing, False)
@@ -90,7 +97,7 @@ def generate():
     case("pod", "restartable init charged against subsequent init plus overhead", sidecar, False)
     earlier = copy.deepcopy(sidecar)
     earlier["spec"]["initContainers"].reverse()
-    case("pod", "later sidecar does not contribute to prior init", earlier, True)
+    case("pod", "later sidecar does not contribute to prior init", earlier, not with_reserve)
     for kind in ("deployment", "job", "runner"):
         case(kind, "ordinary template", {"metadata": {}, "spec": {"template": pod()}}, True)
         case(kind, "reject before creating a Pod", {"metadata": {}, "spec": {"template": pod("48")}}, False)
@@ -127,8 +134,48 @@ def generate():
     inactive["spec"]["active"] = False
     case("workload", "an old infeasible workload can still be stopped", inactive, True,
          request=update, oldObject=old_workload, skipped=True)
+    if with_reserve:
+        primary, secondary = "talos-worker-01", "talos-worker-02"
+        case("pod", "standard CPU fits exact post-reserve primary boundary", pod("35950m", node=primary), True)
+        case("pod", "standard CPU exceeds post-reserve primary boundary by 1m", pod("35951m", node=primary), False)
+        case("pod", "same CPU exceeds smaller secondary standard boundary", pod("35950m", node=secondary), False)
+        case("pod", "legacy large-job shape still fits eligible primary CPU and memory", pod("31250m", node=primary, memory="77Gi"), True)
+        case("pod", "raw scratch fits, post-reserve scratch does not", pod(
+            node=primary, **{"ephemeral-storage": str(306828856017 - 9 * 2**30 + 1)}
+        ), False)
+        case("pod", "standard scratch fits exact post-reserve byte boundary", pod(
+            node=primary, **{"ephemeral-storage": str(306828856017 - 9 * 2**30)}
+        ), True)
+        case("pod", "raw memory fits, post-reserve memory does not", pod(
+            node=secondary, memory=str(98278088 * 1024 - 11 * 2**30 + 1)
+        ), False)
+        for kind in ("deployment", "job", "runner"):
+            obj = {"metadata": {}, "spec": {"template": pod("37")}}
+            case(kind, "reject standard template above post-reserve CPU", obj, False)
+        case("workload", "raw group slots fit, post-reserve slots do not", workload(
+            {"name": "main", "template": pod("1m", node=primary, memory="1Mi"), "count": 108},
+        ), False)
+        case("workload", "one worker group standard slots fit post-reserve exactly", workload(
+            {"name": "main", "template": pod("1m", node=primary, memory="1Mi"), "count": 107},
+        ), True)
+        case("workload", "standard group cannot exceed combined post-reserve CPU", workload(
+            *({"name": f"podset-{i}", "template": pod("24"), "count": 1} for i in range(3))
+        ), False)
+        app = pod("500m", node=secondary, memory="85Gi")
+        app["metadata"]["labels"].update({
+            "kueue.x-k8s.io/queue-name": "homelab-interactive",
+            "kueue.x-k8s.io/priority-class": "homelab-interactive",
+        })
+        app["spec"]["tolerations"] = [{
+            "key": "homelab.tfdraw.dev/interactive-headroom", "value": "true",
+            "effect": "NoSchedule", "operator": "Equal",
+        }]
+        case("pod", "interactive cannot use an undivided worker memory profile", app, False, request=app_request)
+        interactive = copy.deepcopy(app)
+        interactive["spec"]["containers"][0]["resources"]["requests"]["memory"] = "1Gi"
+        case("pod", "reviewed generation request fits", interactive, True, request=app_request)
     return [dict(policies[kind], cases=cases[kind]) for kind in cases]
 
 
 if __name__ == "__main__":
-    Path(sys.argv[1]).write_text(json.dumps(generate()))
+    Path(sys.argv[1]).write_text(json.dumps(generate() + generate(with_reserve=True)))

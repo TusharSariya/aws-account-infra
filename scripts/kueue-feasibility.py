@@ -9,6 +9,8 @@ from runner_catalog import CONFIG, ROOT, rendered_values
 
 sys.path.insert(0, str(ROOT / "controllers/homelab-capacity/src"))
 from homelab_capacity.feasibility import available_budget, excess, podset_requests
+from homelab_capacity.config import INVENTORY
+from homelab_capacity.kueue import interactive_headroom
 
 
 def checked_templates():
@@ -35,11 +37,10 @@ def checked_templates():
 
 def verify_template(name, template, config):
     demand = podset_requests({"template": template})
-    ordinary = available_budget(
-        config["ordinaryBatchReference"], percent=config["ordinaryBatchPercent"]
-    )
-    if not 0 < config["ordinaryBatchPercent"] <= 100:
+    percent = config["ordinaryBatchPercent"]
+    if not 0 < percent <= 100:
         raise ValueError("ordinaryBatchPercent must be between 1 and 100")
+    ordinary = available_budget(config["ordinaryBatchReference"])
     configured = config.get("largeBatchProfiles", {}).get(name)
     if configured:
         if not configured.get("reason", "").strip():
@@ -49,12 +50,24 @@ def verify_template(name, template, config):
         profiles = config["feasibilityProfiles"]
     selected = template["spec"].get("nodeSelector", {}).get("kubernetes.io/hostname")
     failures = []
+    reserve_by_host = interactive_headroom(config)
+    reserve_by_worker = {
+        entry["node"]: available_budget(reserve_by_host.get(host, {}))
+        for host, entry in INVENTORY.items()
+    }
     for worker, profile in profiles.items():
         if selected and selected != worker:
             continue
-        maximum = available_budget(profile)
+        reserve = reserve_by_worker.get(worker, {})
+        maximum = {
+            r: max(0, amount - reserve.get(r, 0))
+            for r, amount in available_budget(profile).items()
+        }
         if not configured:
-            maximum = {r: min(amount, ordinary[r]) for r, amount in maximum.items()}
+            maximum = {
+                r: min(amount, max(0, ordinary[r] - reserve.get(r, 0)) * percent / 100)
+                for r, amount in maximum.items()
+            }
         exceeded = excess(demand, maximum)
         if not exceeded:
             return
