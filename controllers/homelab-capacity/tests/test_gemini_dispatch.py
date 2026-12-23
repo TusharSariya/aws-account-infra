@@ -157,6 +157,7 @@ class FixtureKube:
         self.lose_ack = False
         self.drop_create = False
         self.reject = False
+        self.throttle = False
         self.cas_conflict = False
 
     def request(self, path, method="GET", body=None):
@@ -174,6 +175,8 @@ class FixtureKube:
                 raise TimeoutError()
             if self.reject:
                 raise d.APIError(403)
+            if self.throttle:
+                raise d.APIError(429, retry_after=120)
             if any(
                 job["metadata"]["name"] == body["metadata"]["name"] for job in self.jobs
             ):
@@ -379,3 +382,16 @@ def test_chart_is_off_by_default_and_has_no_job_cleanup_permissions():
         for obj in documents
         for rule in obj.get("rules", [])
     )
+
+
+def test_throttle_honors_retry_after_and_reuses_intent():
+    kube = FixtureKube()
+    kube.throttle = True
+    assert kube.tick(sync=100)["reason"] == "api_throttled"
+    first_name = kube.creates[0]["metadata"]["name"]
+    assert (
+        kube.tick(sync=100, advance=60)["reason"] == "waiting_to_reconcile_submission"
+    )
+    kube.throttle = False
+    assert kube.tick(sync=100, advance=60)["reason"] == "submitted_or_existing"
+    assert [job["metadata"]["name"] for job in kube.creates] == [first_name, first_name]

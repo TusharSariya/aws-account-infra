@@ -42,8 +42,9 @@ class DispatcherBlocked(RuntimeError):
 
 
 class APIError(RuntimeError):
-    def __init__(self, status):
+    def __init__(self, status, retry_after=0):
         self.status = status
+        self.retry_after = retry_after
         super().__init__(f"Kubernetes rejected dispatcher request ({status})")
 
 
@@ -77,7 +78,11 @@ class Kubernetes:
             with self.client.open(request, timeout=5) as response:
                 return json.loads(response.read(2 * 1024 * 1024))
         except urllib.error.HTTPError as exc:
-            raise APIError(exc.code) from None
+            value = exc.headers.get("Retry-After", "")
+            retry_after = (
+                min(int(value), 900) if re.fullmatch(r"[0-9]{1,5}", value) else 0
+            )
+            raise APIError(exc.code, retry_after) from None
 
 
 def sample_backlog(secret_dir=Path("/observe"), *, run=subprocess.run):
@@ -449,6 +454,7 @@ def dispatch(kube, sample, config, now):
             "templateHash": config["templateSha256"][role],
             "deadline": now + INTENT_DEADLINE,
             "retryAt": now + 45,
+            "firstAttempt": now,
         }
         state["intent"] = intent
     else:
@@ -474,6 +480,18 @@ def dispatch(kube, sample, config, now):
     try:
         kube.request(JOBS, method="POST", body=job)
     except APIError as error:
+        if error.status == 429:
+            # Throttle is an explicit API response before resource creation.
+            # Keep the intent's name during the retry window.
+            wait = max(60, error.retry_after)
+            intent["retryAt"] = now + wait
+            intent["deadline"] = min(
+                intent["firstAttempt"] + 1200,
+                max(intent["deadline"], now + wait + INTENT_DEADLINE),
+            )
+            record_result(state, role, "throttled", now)
+            save_state(kube, submitted_state, state)
+            return {"reason": "api_throttled", "roles": summary}
         if error.status in (400, 401, 403, 404, 422):
             state["intent"] = None
             record_result(state, role, "rejected", now)
