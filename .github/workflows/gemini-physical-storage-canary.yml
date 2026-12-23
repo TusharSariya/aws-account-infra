@@ -80,8 +80,6 @@ jobs:
           STUDIO_CANARY_CREDENTIAL_BUNDLE: ${{ secrets.GEMINI_CANARY_WEB_CREDENTIAL_BUNDLE }}
           OPERATION: ${{ inputs.operation }}
           RUN_ID: ${{ inputs.run_id }}
-          GHCR_READ_USER: ${{ secrets.GHCR_READ_USER }}
-          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
           EXPECTED_DIGEST: ${{ inputs.reviewed_digest }}
           REVIEWED_ENDPOINTS: ${{ inputs.reviewed_endpoints }}
         run: |
@@ -92,16 +90,13 @@ jobs:
             exit 1
           fi
           bundle=$STUDIO_CANARY_CREDENTIAL_BUNDLE
-          registry_user=$GHCR_READ_USER
-          registry_token=$GHCR_READ_TOKEN
-          unset STUDIO_CANARY_CREDENTIAL_BUNDLE GHCR_READ_USER GHCR_READ_TOKEN
+          unset STUDIO_CANARY_CREDENTIAL_BUNDLE
           private=$(mktemp -d "$RUNNER_TEMP/gemini-storage-canary.XXXXXXXX")
           trap 'rm -rf -- "$private"' EXIT
           uv run scripts/talos-ci.py prepare --private "$private"
           unset TALOS_SECRETS_B64
           uv run scripts/talos-ci.py connect --private "$private"
           STUDIO_CANARY_CREDENTIAL_BUNDLE="$bundle" \
-            GHCR_READ_USER="$registry_user" GHCR_READ_TOKEN="$registry_token" \
             python3 scripts/gemini-physical-storage-execution.py "$OPERATION" \
             --run "$RUN_ID" --expected-digest "$EXPECTED_DIGEST" \
             --reviewed-endpoints "$REVIEWED_ENDPOINTS" \

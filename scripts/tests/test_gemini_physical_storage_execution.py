@@ -3,7 +3,6 @@ import copy
 from datetime import UTC, datetime
 import hashlib
 import json
-import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import shutil
 import socket
@@ -82,6 +81,7 @@ class KubeFixture:
         self.services = services or []
         self.policies = policies or []
         self.pods = pods or []
+        self.smoke_checked = []
 
     def get(self, kind, name, namespace=None, ignore=False):
         if kind == "node":
@@ -110,7 +110,28 @@ class KubeFixture:
         result["metadata"].update(uid=name + "-uid", resourceVersion="1")
         if result["kind"] == "NetworkPolicy" and not dry_run:
             self.policies.append(result)
+        if result["kind"] == "Pod" and not dry_run:
+            self.pods.append(result)
+        if result["kind"] == "Secret":
+            assert len(self.smoke_checked) == 2
         return result
+
+    def completed_smoke(self, namespace, name):
+        assert namespace == NS
+        assert len(self.policies) == 1 and self.policies[0]["metadata"]["name"].endswith("-deny")
+        pod = copy.deepcopy(next(p for p in self.pods if p["metadata"]["name"] == name))
+        pod["spec"]["nodeName"] = pod["spec"]["nodeSelector"]["kubernetes.io/hostname"]
+        pod["status"] = {
+            "phase": "Succeeded",
+            "containerStatuses": [{
+                "name": "runtime-smoke",
+                "imageID": FIXTURES["IMAGE"],
+                "restartCount": 0,
+                "state": {"terminated": {"exitCode": 0}},
+            }],
+        }
+        self.smoke_checked.append(name)
+        return pod
 
     def delete_credential(self, *fields):
         self.deleted.append(fields)
@@ -152,7 +173,7 @@ def test_review_is_read_only_and_binds_inputs_without_secret_material():
         "endpointAddressCount": 1,
         "approvedAwsEndpoints": ENDPOINTS,
         "reviewedTlsEndpointsPinned": True,
-        "registryPullVerified": True,
+        "plannedImagePullSmokeCount": 2,
     }
     assert all(value not in json.dumps(summary) for value in (RUN, NS, REV, "b" * 64))
     assert web_fixture()["data"]["tls.key"] not in json.dumps(plan)
@@ -168,12 +189,15 @@ def test_review_is_read_only_and_binds_inputs_without_secret_material():
 def test_apply_creates_only_reviewed_fixture_and_cleans_exactly_its_credential_uids():
     kube = KubeFixture()
     plan, digest = review(kube)
-    assert EXECUTION["execute"](kube, plan, digest, digest, web_fixture())[
-        "verifiedWorkerCount"
-    ] == 2
+    result = EXECUTION["execute"](kube, plan, digest, digest, web_fixture())
+    assert result["verifiedWorkerCount"] == 2
+    assert result["verifiedKubeletImagePullWorkerCount"] == 2
     assert kube.deleted == [(NS, WEB_SECRET, WEB_SECRET + "-uid", "1")]
     real = [kind for kind, _, dry_run in kube.writes if not dry_run]
-    assert real == ["NetworkPolicy", "NetworkPolicy", "ServiceAccount", "ConfigMap", "Secret", "Job", "Job"]
+    assert real == [
+        "NetworkPolicy", "ServiceAccount", "Pod", "Pod",
+        "NetworkPolicy", "ConfigMap", "Secret", "Job", "Job",
+    ]
     assert {name for kind, name, _ in kube.writes if kind == "Secret"} == {WEB_SECRET}
     failure = KubeFixture(fail_job=True)
     with pytest.raises(RuntimeError):
@@ -347,36 +371,36 @@ def test_registry_wrong_digest_fails_closed():
     assert states == {"phase": "manifest", "status": "manifest-digest-mismatch", "httpStatus": None}
 
 
-def test_cli_registry_failure_prevents_all_cluster_writes(monkeypatch, capsys):
+@pytest.mark.parametrize("operation", ["plan", "apply"])
+def test_physical_workflow_does_not_use_runner_registry_credentials(monkeypatch, capsys, operation):
     kube = KubeFixture()
     _, reviewed = review(kube)
     main = EXECUTION["main"]
     monkeypatch.setattr("sys.argv", [
-        "canary", "apply", "--run", RUN, "--revision", REV,
+        "canary", operation, "--run", RUN, "--revision", REV,
         "--kubeconfig", "/fixture/config", "--kubectl", "/fixture/kubectl",
         "--expected-digest", reviewed, "--reviewed-endpoints", json.dumps(ENDPOINTS),
     ])
     monkeypatch.setenv("STUDIO_CANARY_CREDENTIAL_BUNDLE", "{}")
-    monkeypatch.setenv("GHCR_READ_TOKEN", "synthetic-protected-value")
+    monkeypatch.delenv("GHCR_READ_USER", raising=False)
+    monkeypatch.delenv("GHCR_READ_TOKEN", raising=False)
     monkeypatch.setitem(main.__globals__, "Kube", lambda *_: kube)
+    monkeypatch.setitem(main.__globals__, "resolve_endpoints", lambda: ENDPOINTS)
     monkeypatch.setitem(main.__globals__, "tls_health", lambda endpoints: None)
-    monkeypatch.setitem(
-        main.__globals__, "canary_secret", lambda *_: (web_fixture(), "b" * 64)
-    )
+    monkeypatch.setitem(main.__globals__, "canary_secret", lambda *_: (web_fixture(), "b" * 64))
 
-    def denied(*_, diagnostic):
-        assert "GHCR_READ_TOKEN" not in os.environ
+    def deny_registry(*_, **__):
+        pytest.fail("physical workflow attempted the runner registry diagnostic")
+
+    monkeypatch.setitem(main.__globals__, "registry_preflight", deny_registry)
+    assert main() == 0
+    result = json.loads(capsys.readouterr().out)
+    if operation == "plan":
         assert not kube.writes
-        diagnostic.update(phase="token", status="http-error", httpStatus=403)
-        raise EXECUTION["RegistryPreflightError"]("private synthetic failure", "http-error")
-
-    monkeypatch.setitem(main.__globals__, "registry_preflight", denied)
-    assert main() == 1
-    assert not kube.writes
-    output = capsys.readouterr().out
-    assert json.loads(output)["registryPullVerified"] is False
-    assert "private synthetic failure" not in output
-    assert "synthetic-protected-value" not in output
+        assert result["plannedImagePullSmokeCount"] == 2
+    else:
+        assert result["verifiedKubeletImagePullWorkerCount"] == 2
+    assert "registryManifestVerified" not in result
 
 
 def test_registry_only_does_not_touch_cluster_or_aws_credentials(monkeypatch, capsys):
@@ -400,7 +424,7 @@ def test_registry_only_does_not_touch_cluster_or_aws_credentials(monkeypatch, ca
     assert main() == 0
     assert json.loads(capsys.readouterr().out) == {
         "image": FIXTURES["IMAGE"],
-        "registryPullVerified": True,
+        "registryManifestVerified": True,
         "registryStatus": {"phase": "manifest", "status": "manifest-verified", "httpStatus": 200},
     }
 
@@ -611,3 +635,54 @@ def test_admission_injected_secret_reference_refuses_job_create():
         EXECUTION["execute"](kube, plan, digest, digest, web_fixture())
     assert not any(kind == "Job" and not dry for kind, _, dry in kube.writes)
     assert kube.deleted == [(NS, WEB_SECRET, WEB_SECRET + "-uid", "1")]
+
+
+@pytest.mark.parametrize("failure", [
+    "wrong-image", "wrong-worker", "wrong-uid", "runtime-failed", "unexpected-volume",
+])
+def test_one_failed_pull_smoke_prevents_all_secret_creates(failure):
+    class FailingSmoke(KubeFixture):
+        def completed_smoke(self, namespace, name):
+            result = super().completed_smoke(namespace, name)
+            if name.endswith("-02-pull"):
+                if failure == "wrong-image":
+                    result["status"]["containerStatuses"][0]["imageID"] = "wrong-digest"
+                elif failure == "wrong-worker":
+                    result["spec"]["nodeName"] = "talos-worker-01"
+                elif failure == "wrong-uid":
+                    result["metadata"]["uid"] = "unexpected"
+                elif failure == "runtime-failed":
+                    result["status"]["containerStatuses"][0]["state"]["terminated"]["exitCode"] = 1
+                else:
+                    result["spec"]["volumes"] = [{"name": "unexpected", "secret": {"secretName": "example"}}]
+            return result
+
+    kube = FailingSmoke()
+    plan, digest = review(kube)
+    with pytest.raises(ValueError, match="smoke"):
+        EXECUTION["execute"](kube, plan, digest, digest, web_fixture())
+    assert not any(kind in {"Secret", "Job", "ConfigMap"} for kind, _, _ in kube.writes)
+    assert len(kube.policies) == 1 and kube.policies[0]["metadata"]["name"].endswith("-deny")
+    assert not kube.deleted
+
+
+def test_smoke_pods_are_bounded_and_mount_no_credentials():
+    kube = KubeFixture()
+    plan, _ = review(kube)
+    assert len(plan["smoke"]) == 2
+    for pod in plan["smoke"]:
+        spec = pod["spec"]
+        container = spec["containers"][0]
+        assert spec["activeDeadlineSeconds"] == 100
+        assert spec["restartPolicy"] == "Never"
+        assert spec["automountServiceAccountToken"] is False
+        assert spec["imagePullSecrets"] == [{"name": "gemini-ghcr"}]
+        assert not spec.get("volumes")
+        assert not container.get("volumeMounts")
+        assert not container.get("env") and not container.get("envFrom")
+        assert container["image"] == FIXTURES["IMAGE"]
+        assert container["imagePullPolicy"] == "Always"
+        assert container["command"][:2] == ["node", "-e"]
+        script = container["command"][2]
+        assert '"/usr/local/bin/aws_signing_helper", ["version"]' in script
+        assert "credential-process" not in script

@@ -183,6 +183,8 @@ class ExecutorRouting(unittest.TestCase):
             jobs['canary']['permissions'],
             {'contents': 'read', 'id-token': 'write'}
         )
+        for step in jobs['canary']['steps']:
+            self.assertTrue({'GHCR_READ_USER', 'GHCR_READ_TOKEN'}.isdisjoint(step.get('env', {})))
         registry_steps = jobs['registry']['steps']
         self.assertEqual(len(registry_steps), 2)
         self.assertTrue(registry_steps[1]['run'].endswith(' registry'))
