@@ -55,8 +55,10 @@ def test_project_scope_and_adoption():
             and i["jsonPointers"] == ["/spec/replicas"]
             for i in ignored
         )
-        assert {i["name"] for i in ignored} == {n for k, n in docs if k == "Deployment"}
-    assert len([n for k, n in combined if k == "Deployment"]) == 5
+        assert {i["name"] for i in ignored} == {
+            name for kind, name in docs if kind == "Deployment" and name != ar.BACKUP_MONITOR
+        }
+    assert len([n for k, n in combined if k == "Deployment" and n != ar.BACKUP_MONITOR]) == 5
     assert allowed == {k for k, n in combined}
     for obj in yaml.safe_load_all((ar.ARGO / "destination.yaml").read_text()):
         if obj["kind"] == "Role":
@@ -169,10 +171,13 @@ def test_live_release_uses_service_host_even_when_portable_chat_moves(monkeypatc
     monkeypatch.setattr(ar.cutover, "owner", lambda _: "talos-worker-01")
     assert ar.release_worker(portable=True) == "talos-worker-01"
     assert ar.release_worker(portable=False) == "talos-worker-02"
-    for (kind, _), resource in ar.render("gemini").items():
+    for (kind, name), resource in ar.render("gemini").items():
         if kind == "Deployment":
             selector = resource["spec"]["template"]["spec"]["nodeSelector"]
-            assert selector["kubernetes.io/hostname"] == ar.release_worker(False)
+            if name == ar.BACKUP_MONITOR:
+                assert selector == {"node-role.kubernetes.io/control-plane": ""}
+            else:
+                assert selector["kubernetes.io/hostname"] == ar.release_worker(False)
 
 
 def test_release_paths_do_not_cross_ownership():
@@ -1213,10 +1218,20 @@ def test_portable_studio_rejects_partial_freeze_and_checks_rollback_bindings():
         studio.verify_frozen(legacy, [], [], claims, volumes)
 
 
+def render_disabled_studio(tmp_path, monkeypatch):
+    original = yaml.safe_load(ar.gemini_values().read_text())
+    original["fullBackup"] = {"enabled": False, "incremental": False}
+    path = tmp_path / "disabled-gemini.yaml"
+    path.write_text(yaml.safe_dump(original))
+    with monkeypatch.context() as overrides:
+        overrides.setattr(ar, "gemini_values", lambda: path)
+        return ar.render("gemini")
+
+
 def test_full_backup_render_extends_only_legacy_inventory(tmp_path, monkeypatch):
     from copy import deepcopy
 
-    baseline = ar.render("gemini")
+    baseline = render_disabled_studio(tmp_path, monkeypatch)
     values = yaml.safe_load(ar.gemini_values().read_text())
     values["fullBackup"] = dict(
         enabled=True,
@@ -1866,7 +1881,7 @@ def test_studio_gateway_refuses_wrong_endpoint_name_or_stale_lease(studio_gatewa
 def test_same_image_full_backup_template_change_and_configuration_hash(tmp_path, monkeypatch):
     import copy
 
-    baseline = ar.render("gemini")["Deployment", "gemini-studio"]
+    baseline = render_disabled_studio(tmp_path, monkeypatch)["Deployment", "gemini-studio"]
     baseline["metadata"].update(uid="web", generation=1)
     baseline["status"] = {"observedGeneration": 1}
     values = yaml.safe_load(ar.gemini_values().read_text())

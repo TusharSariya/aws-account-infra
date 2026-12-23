@@ -179,3 +179,103 @@ def test_workflow_uses_environment_protection_and_only_sanitized_inputs():
     assert step["env"]["RECOVERY_BUDGET"] == "${{ secrets.GEMINI_RECOVERY_BUDGET_PLAN }}"
     assert step["run"].index("unset RECOVERY_BUDGET") < step["run"].index("python scripts/gemini-recovery-ledger.py")
     assert "${{ inputs." not in step["run"]
+
+
+def test_disabled_ledger_observation_uses_shared_template_guard(tmp_path, monkeypatch):
+    import time
+
+    ar, studio = LEDGER["ar"], LEDGER["studio"]
+    values = yaml.safe_load(ar.gemini_values().read_text())
+    values["fullBackup"] = {"enabled": False, "incremental": False}
+    path = tmp_path / "disabled.yaml"
+    path.write_text(yaml.safe_dump(values))
+    monkeypatch.setattr(ar, "gemini_values", lambda: path)
+    docs = ar.render("gemini")
+    node, _ = LEDGER["service_node"]()
+    source = "f" * 40
+    app = ar.application("gemini", source)
+    app["metadata"]["uid"] = "application"
+    app["status"] = {
+        "health": {"status": "Healthy"},
+        "sync": {"status": "Synced", "revision": source},
+        "operationState": {"phase": "Succeeded", "syncResult": {"revision": source}},
+    }
+    now = time.time()
+    tokenless = {
+        studio.DRAIN: "", studio.ACTIVE: "0",
+        studio.STATUS: json.dumps({"at": now, "runs": 0, "pending": 0, "background": 0, "drained": ""}),
+    }
+
+    def ref(kind, uid):
+        return {"kind": kind, "controller": True, "uid": uid}
+
+    deployments = {}
+    replica_sets = {}
+    pods = {}
+    for name in studio.NAMES:
+        deployment = docs["Deployment", name]
+        deployment["metadata"].update(uid=name + "-deployment", generation=2)
+        deployment["status"] = {"observedGeneration": 2}
+        template = copy.deepcopy(deployment["spec"]["template"])
+        template["metadata"]["labels"]["pod-template-hash"] = "api-default"
+        replica_sets[name] = {
+            "metadata": {"uid": name + "-replicaset", "ownerReferences": [ref("Deployment", name + "-deployment")]},
+            "spec": {"template": template},
+        }
+        group = []
+        for replica in range(deployment["spec"]["replicas"]):
+            uid = f"{name}-{replica}"
+            spec = copy.deepcopy(template["spec"])
+            spec["nodeName"] = node
+            group.append({
+                "metadata": {"uid": uid, "name": uid, "labels": {"app": name},
+                             "ownerReferences": [ref("ReplicaSet", name + "-replicaset")]},
+                "spec": spec,
+                "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]},
+            })
+        deployments[name] = deployment
+        pods[name] = group
+
+    class Kube:
+        def get(self, kind, name, namespace=None, ignore=False):
+            if kind == "node":
+                return {"metadata": {"uid": "node", "labels": {
+                    "homelab.tfdraw.dev/worker-role": LEDGER["SERVICE_HOST"],
+                    "homelab.tfdraw.dev/storage": "local-primary",
+                }}, "status": {"nodeInfo": {"systemUUID": "fixture"}}}
+            if kind == "applications.argoproj.io":
+                return app
+            if kind == "deployment":
+                return deployments.get(name)
+            return docs["Service", name]
+
+        def list(self, kind, namespace, selector=None):
+            if kind == "pods":
+                return pods[selector.split("=")[1]] if selector else sum(pods.values(), [])
+            if kind == "replicasets":
+                return [replica_sets[selector.split("=")[1]]]
+            raise AssertionError(kind)
+
+    gateway = ("gateway", "gateway-uid")
+    monkeypatch.setitem(LEDGER["STORAGE"]["CANARY"], "verify_node", lambda *_: None)
+    monkeypatch.setitem(LEDGER["observations"].__globals__, "binding",
+                        lambda _k, claim, _node: {"path": "/fixture/" + claim})
+    monkeypatch.setattr(studio, "observe", lambda _k: (
+        {"metadata": {"uid": "lease", "annotations": tokenless}},
+        {"metadata": {"uid": "service"}, "spec": {"selector": studio.OPEN}},
+        gateway,
+    ))
+    monkeypatch.setattr(studio, "renewed", lambda *_: now)
+    monkeypatch.setattr(studio, "serving_endpoints", lambda _k, name:
+                        [gateway] if name == studio.GATEWAY else [(name + "-0", name + "-0")])
+
+    observed = LEDGER["observations"](Kube())
+    assert observed["webPod"] == "gemini-studio-0"
+    assert observed["workloads"]["gemini-studio"]["backupMode"] == "disabled"
+    replica_sets["gemini-studio"]["spec"]["template"]["spec"]["containers"][0]["image"] = "wrong-image"
+    with pytest.raises(ValueError, match="workload ownership"):
+        LEDGER["observations"](Kube())
+    values["fullBackup"]["enabled"] = True
+    path.write_text(yaml.safe_dump(values))
+    with pytest.raises(ValueError, match="ledger precondition"):
+        LEDGER["observations"](Kube())
