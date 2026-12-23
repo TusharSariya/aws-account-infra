@@ -2,7 +2,7 @@ from copy import deepcopy
 from decimal import Decimal
 from unittest.mock import Mock
 
-from homelab_capacity import aging_quota
+from homelab_capacity import aging_native, aging_quota
 from homelab_capacity.aging import JOURNAL, observe_batch_protection
 from homelab_capacity.aging_deployment import (
     ADMISSION_GATE,
@@ -235,3 +235,50 @@ def test_pinned_ai_runtime_requires_measured_capacity_after_reserve(
     assert quotas.call_args.kwargs["selected"] == "secondary"
     assert quotas.call_args.kwargs["requests"] == podset_requests(podset)
     grant.assert_called_once_with(kube, wl, objects["pods"][0], "secondary")
+
+
+def test_admitted_deployment_grant_does_not_starve_gated_native_jobs(monkeypatch):
+    wl, objects = fixture()
+    objects |= {"workloads": [wl], "nodes": []}
+    wl["spec"]["podSets"][0]["template"] = {"spec": {"containers": []}}
+    wl["status"] = {"conditions": [{"type": "Admitted", "status": "True"}]}
+    grant = {
+        "jobUID": "",
+        "podUID": "pod",
+        "workloadUID": "wl",
+        "queue": LANES["secondary"],
+    }
+    kube = Mock()
+    kube.get.return_value = {"data": grant}
+    quotas = Mock(return_value=True)
+    release = Mock(return_value="ordinary-released")
+    monkeypatch.setattr(aging_quota, "reconcile_shared_quotas", quotas)
+    monkeypatch.setattr(aging_native, "release_standard_job", release)
+    monkeypatch.setattr(aging_quota, "reclaim_native_grant", Mock())
+    monkeypatch.setattr(aging_quota, "reserve_deployment_grant", Mock(return_value=None))
+
+    def reconcile():
+        quotas.reset_mock()
+        release.reset_mock()
+        return aging_quota.reconcile_native_aging(
+            kube,
+            objects,
+            {},
+            {},
+            plan=None,
+            ready={"secondary"},
+            deployments=[{"name": "ai-runtime", "serviceAccount": "default"}],
+        )
+
+    assert reconcile() == "ordinary-released"
+    assert quotas.call_args.kwargs["selected"] is None
+    assert quotas.call_args.kwargs["ordinary_ready"] is True
+
+    # A grant still being handed off, or finishing, keeps ordinary releases closed.
+    for conditions in (
+        [],
+        [{"type": "Admitted", "status": "True"}, {"type": "Finished", "status": "True"}],
+    ):
+        wl["status"] = {"conditions": conditions}
+        reconcile()
+        release.assert_not_called()

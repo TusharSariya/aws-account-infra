@@ -419,13 +419,25 @@ def reconcile_native_aging(
                         raise ValueError("Unexpected aged resource")
                     if resource in requests:
                         requests[resource] += amount
+    # A Deployment Pod runs indefinitely and keeps its grant. Once admitted it
+    # no longer needs protection, so it must not hold back other gated work.
+    parked = bool(data.get("podUID")) and any(
+        w["metadata"]["uid"] == data.get("workloadUID")
+        and not finished(w)
+        and any(
+            c["type"] == "Admitted" and c["status"] == "True"
+            for c in w.get("status", {}).get("conditions", [])
+        )
+        for w in objects["workloads"]
+    )
+    idle = not any(data.values()) or parked
     armed = reconcile_shared_quotas(
         kube,
         budgets,
         headroom,
         selected=selected if requests else None,
         requests=requests,
-        ordinary_ready=not any(data.values()) and not target,
+        ordinary_ready=idle and not target,
     )
     if armed and target and not target.get("status", {}).get("admission"):
         if source_pod:
@@ -436,8 +448,8 @@ def reconcile_native_aging(
         token = reserve_native_grant(kube, target, selected)
         if token:
             return native_handoff(kube, target, token, selected)
-    if armed and not target and not any(data.values()):
-        if not deployments:
+    if armed and not target and idle:
+        if not deployments or parked:
             unreserved_demand(
                 objects,
                 {host: budgets[host] for host in ready if host in budgets},
