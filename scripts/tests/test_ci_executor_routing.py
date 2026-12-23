@@ -171,24 +171,24 @@ class ExecutorRouting(unittest.TestCase):
                 self.assertEqual(environment, 'prod')
 
 
-    def test_canary_job_registry_token_has_read_only_package_permission(self):
+    def test_canary_registry_uses_only_the_protected_read_pair(self):
         jobs = {
             name: job for workflow, name, _, job in job_specs()
             if workflow == 'gemini-physical-storage-canary'
         }
         self.assertEqual(
-            jobs['registry']['permissions'], {'contents': 'read', 'packages': 'read'}
+            jobs['registry']['permissions'], {'contents': 'read'}
         )
         self.assertEqual(
             jobs['canary']['permissions'],
-            {'contents': 'read', 'packages': 'read', 'id-token': 'write'}
+            {'contents': 'read', 'id-token': 'write'}
         )
         registry_steps = jobs['registry']['steps']
         self.assertEqual(len(registry_steps), 2)
         self.assertTrue(registry_steps[1]['run'].endswith(' registry'))
         self.assertEqual(
             set(registry_steps[1]['env']),
-            {'CANARY_PULL_TOKEN', 'CANARY_PULL_USER', 'GHCR_READ_USER', 'GHCR_READ_TOKEN'},
+            {'GHCR_READ_USER', 'GHCR_READ_TOKEN'},
         )
 
 
