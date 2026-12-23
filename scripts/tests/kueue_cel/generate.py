@@ -161,6 +161,36 @@ for name in ('open-webui', 'litellm', 'gemini-studio', 'gemini-compression'):
          dict(app_request, operation='UPDATE'), previous)
     case(f'{name} release cannot revert queue participation and cut service in one operation', rollback, False,
          dict(app_request, operation='UPDATE', userInfo=release), deployment)
+coordinator = dict(app_request, operation='UPDATE',
+                   userInfo=dict(username='system:serviceaccount:homelab-platform:retained-host-coordinator'))
+pod = app_pod('open-webui')
+del pod['metadata']['ownerReferences']
+pod['spec']['nodeSelector'] = {
+    'homelab.tfdraw.dev/stateless-compute': 'true',
+    'homelab.tfdraw.dev/llm-chat-owner': 'true',
+}
+previous = dict(metadata=dict(name='open-webui', labels=pod['metadata']['labels'].copy()),
+                spec=dict(replicas=0, template=pod))
+started = copy.deepcopy(previous)
+started['spec']['replicas'] = 1
+started['spec']['template']['spec']['nodeSelector']['kubernetes.io/hostname'] = 'talos-worker-02'
+case('coordinator can pin a stopped grouped Chat to its retained worker', started, True, coordinator, previous)
+case('an untrusted actor cannot pin grouped Chat at startup', started, False,
+     dict(app_request, operation='UPDATE'), previous)
+for field, value in (
+        ('nodeSelector', {'kubernetes.io/hostname': 'talos-worker-02'}),
+        ('nodeSelector', {**pod['spec']['nodeSelector'], 'kubernetes.io/hostname': 'other'}),
+        ('containers', [container('2')]),
+        ('nodeName', 'talos-worker-01'),
+):
+    altered = copy.deepcopy(started)
+    altered['spec']['template']['spec'][field] = value
+    case(f'coordinator cannot change Chat startup {field} to {value}', altered, False, coordinator, previous)
+altered = copy.deepcopy(started)
+altered['spec']['replicas'] = 2
+case('coordinator cannot pin two copies of grouped Chat', altered, False, coordinator, previous)
+case('coordinator cannot repin a running grouped Chat', started, False, coordinator,
+     dict(previous, spec=dict(previous['spec'], replicas=1)))
 suite('homelab-app-deployment-admission')
 
 owner = dict(apiVersion='apps/v1', kind='Deployment', name='open-webui', controller=True)
