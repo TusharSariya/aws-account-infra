@@ -137,3 +137,58 @@ writes, the original Deployments can be restored to one replica on primary,
 then the gateway selector restored to app=llm-chat-gateway after checking the
 retained PVC and health. After commit, recover forward from verified PostgreSQL
 and S3 data. Reconcile new writes before considering a return to SQLite.
+
+## Authenticated streaming acceptance
+
+On the private workstation, confirm the gateway health, Chat owner and both
+ready pods for the worker under test. Use an existing authorized Open WebUI
+credential and verify that the selected plain chat model and provider account
+can serve the test without charges. Run the probe once against the same HTTPS
+origin used by the browser.
+
+    python3 apps/platform/llm-chat/stream_probe.py "$CHAT_ORIGIN" --model "$CHAT_MODEL"
+
+Enter the existing Open WebUI bearer credential at the hidden prompt. Keep
+the credential out of the shell history, arguments, environment and evidence.
+The probe first checks anonymous model access is denied. It then sends a
+synthetic prompt with no saved-chat or browser session identifier and requires
+multiple text frames, a finish reason and the SSE completion marker. The only
+success output contains the frame count and elapsed times. Compare the first
+text and completion times when investigating gateway buffering. If the gateway
+reports startup, verify readiness before running the probe again.
+
+The browser uses a separate Socket.IO path for interactive completions.
+During the approved live test, sign in normally and use a dedicated synthetic
+test conversation with the same model. Observe text arriving in the browser
+before completion and confirm the reply finishes without a reconnect. Observe
+the gateway Lease or coordinator Chat summary while generating and after the
+reply. Record the active request or run, its return to zero, and the updated
+last-activity time. Correlate the UTC timestamps with the worker, pod
+readiness, Argo revision and outcome. Keep response text, browser traffic
+captures and credentials out of the evidence.
+
+### Isolated streaming rehearsal
+
+Run the pinned WebUI and its activity adapter with a disposable account and
+synthetic provider. This uses no production credentials, data or provider
+account. The container has only loopback networking and stores its database
+in tmpfs. Run from the repository root on a Docker host with amd64 support.
+
+```sh
+docker run --rm --network none --log-driver none --platform linux/amd64 \
+  --read-only --tmpfs /tmp:rw,size=256m --tmpfs /app/backend/data:rw,size=256m \
+  -v "$PWD/charts/homelab-llm-chat/chat_activity.py:/opt/chat-activity/chat_activity.py:ro" \
+  -v "$PWD/apps/platform/llm-chat:/rehearsal:ro" \
+  -e HOME=/tmp -e PYTHONPATH=/app/backend -e OFFLINE_MODE=true \
+  -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -e ENABLE_OLLAMA_API=false \
+  -e ENABLE_SIGNUP=true -e ENABLE_PERSISTENT_CONFIG=false \
+  -e ENABLE_VERSION_UPDATE_CHECK=false -e RAG_EMBEDDING_ENGINE=openai \
+  --entrypoint python3 \
+  ghcr.io/open-webui/open-webui@sha256:60a7f8f23f1bbc06771a55c304d2144c0839ecd0733dd19c564e80867ee00e40 \
+  /rehearsal/rehearse_stream.py
+```
+
+The rehearsal checks anonymous access denial, an authenticated completion
+with delayed text frames, work counted during generation and a return to idle.
+Use the live steps above to verify the ingress, LiteLLM, browser, and worker
+placement.
