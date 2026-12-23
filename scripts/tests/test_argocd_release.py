@@ -1529,3 +1529,205 @@ def test_full_backup_parking_adds_only_its_own_no_prune_hold():
     annotations[studio.NO_PRUNE_ANNOTATION] = "Prune=true"
     with pytest.raises(ValueError, match="retention"):
         park(True)
+
+
+@pytest.fixture
+def studio_gateway():
+    import json
+    from copy import deepcopy
+    from datetime import datetime, timezone
+
+    studio = ar.legacy_studio
+    lease = {
+        "metadata": {"name": studio.GATEWAY, "uid": "lease", "resourceVersion": "3",
+                     "annotations": {studio.DRAIN: ""}},
+        "spec": {"holderIdentity": "gateway-pod"},
+    }
+    service = {
+        "metadata": {"uid": "service", "resourceVersion": "4"},
+        "spec": {"selector": deepcopy(studio.OPEN)},
+    }
+    pod = {
+        "metadata": {"uid": "gateway-pod"},
+        "status": {"conditions": [{"type": "Ready", "status": "True"}]},
+    }
+    patches = []
+    settings = {"publish": True, "background": 0}
+
+    def query(action, resource, *_args, **_kwargs):
+        if action == "patch":
+            obj = lease if resource == "lease" else service
+            for patch in json.loads(_args[-1]):
+                path = patch["path"][1:].split("/")
+                target = obj
+                for entry in path[:-1]:
+                    target = target[entry.replace("~1", "/")]
+                key = path[-1].replace("~1", "/")
+                if patch["op"] == "test":
+                    assert target[key] == patch["value"]
+                else:
+                    target[key] = patch["value"]
+            obj["metadata"]["resourceVersion"] += "0"
+            patches.append(resource)
+            return deepcopy(obj)
+        if resource == "lease":
+            if settings["publish"]:
+                at = time.time()
+                lease["spec"]["renewTime"] = datetime.fromtimestamp(at, timezone.utc).isoformat()
+                annotations = lease["metadata"]["annotations"]
+                token = annotations.get(studio.DRAIN, "")
+                annotations.update({
+                    studio.ACK: token, studio.ACTIVE: "0", studio.STATUS: json.dumps({
+                        "at": at, "drained": token, "runs": 0, "pending": 0,
+                        "background": settings["background"],
+                    }),
+                })
+            return deepcopy(lease)
+        if resource == "service":
+            return deepcopy(service)
+        if resource == "pods":
+            return {"items": [deepcopy(pod)]}
+        assert resource == "endpointslices"
+        expected = [] if service["spec"]["selector"] == studio.CLOSED else [{
+            "conditions": {"ready": True},
+            "targetRef": {"kind": "Pod", "namespace": ar.NS, "uid": "gateway-pod"},
+        }]
+        return {"items": [{"endpoints": expected}]}
+
+    return query, lease, service, pod, patches, settings
+
+
+def test_studio_release_owns_the_fence_and_restores_only_its_route(tmp_path, studio_gateway):
+    query, lease, service, _pod, patches, _settings = studio_gateway
+    studio = ar.legacy_studio
+    fence = studio.begin(query, tmp_path / "receipt", "123")
+    assert patches == ["lease", "service"]
+    assert service["spec"]["selector"] == studio.CLOSED
+    assert lease["metadata"]["annotations"][studio.DRAIN].startswith("parked:gemini-release:123:")
+    studio.finish(query, fence, after=time.time())
+    assert patches == ["lease", "service", "lease", "service"]
+    assert service["spec"]["selector"] == studio.OPEN
+    assert lease["metadata"]["annotations"][studio.DRAIN] == ""
+
+
+def test_studio_release_never_reopens_replaced_or_foreign_gateway(studio_gateway, tmp_path):
+    query, lease, service, pod, patches, _settings = studio_gateway
+    studio = ar.legacy_studio
+    review = tmp_path / "receipt"
+    lease["metadata"]["annotations"][studio.DRAIN] = "parked:another-operation"
+    with pytest.raises(ValueError, match="already"):
+        studio.begin(query, review, "123")
+    assert not patches and not review.exists()
+    lease["metadata"]["annotations"][studio.DRAIN] = ""
+    fence = studio.begin(query, review, "123")
+    pod["metadata"]["uid"] = lease["spec"]["holderIdentity"] = "replacement"
+    with pytest.raises(ValueError, match="fence changed"):
+        studio.finish(query, fence, after=time.time())
+    assert patches == ["lease", "service"]
+    assert service["spec"]["selector"] == studio.CLOSED
+    assert lease["metadata"]["annotations"][studio.DRAIN] == fence["token"]
+
+
+def test_studio_transport_ack_does_not_substitute_for_no_work(studio_gateway):
+    import json
+
+    query, _, _, _, _, settings = studio_gateway
+    studio = ar.legacy_studio
+    token = "parked:fixture"
+    observed = query("get", "lease", studio.GATEWAY)
+    annotations = observed["metadata"]["annotations"]
+    annotations[studio.ACK] = token
+    payload = json.loads(annotations[studio.STATUS])
+    payload["drained"] = token
+    current = time.time()
+    assert not studio.drained(observed, token, current - 1, current)
+    annotations[studio.STATUS] = json.dumps(payload)
+    assert studio.drained(observed, token, current - 1, current)
+    assert not studio.drained(observed, token, current + 1, current + 1)
+    assert not studio.drained(observed, token, current - 1, current + 31)
+    for key in ("runs", "pending", "background"):
+        annotations[studio.STATUS] = json.dumps(payload | {key: 1})
+        assert not studio.drained(observed, token, current - 1, current)
+    annotations[studio.STATUS] = json.dumps(payload | {"background": False})
+    assert not studio.drained(observed, token, current - 1, current)
+    settings["publish"] = False
+
+
+def test_failed_studio_recreate_sync_keeps_the_fence(monkeypatch, tmp_path):
+    sha = "a" * 40
+    previous = "b" * 40
+    old = ar.application("gemini", previous)
+    old["metadata"]["uid"] = "app-uid"
+    desired = ar.application("gemini", sha)
+    desired["metadata"]["uid"] = "app-uid"
+    base = {"storage": {"gemini-catalog": ["claim", "pv", "volume"]}, "studio_roles": {}}
+    before = base | {"studio_recreate": {
+        "app_uid": "app-uid", "previous": previous, "hold": {},
+        "run_id": "123", "receipt": tmp_path / "receipt",
+    }}
+    calls = []
+
+    def kube(action, *_args, **_kwargs):
+        if action == "apply":
+            calls.append("apply")
+        return old
+
+    def api(_token, _name, payload=None):
+        if payload is not None:
+            calls.append("sync")
+            raise ValueError("Synthetic Argo sync error")
+        return desired
+
+    monkeypatch.setattr(ar, "kube", kube)
+    monkeypatch.setattr(ar, "snapshot", lambda *_a: base)
+    monkeypatch.setattr(ar, "api", api)
+    monkeypatch.setattr(ar, "healthy", lambda *_a: True)
+    monkeypatch.setattr(ar, "check_release_hold", lambda *_a: calls.append("hold"))
+    monkeypatch.setattr(ar.legacy_studio, "verify_pods", lambda *_a: calls.append("pods"))
+    monkeypatch.setattr(ar.legacy_studio, "begin", lambda *_a: calls.append("fence") or {"fixture": True})
+    monkeypatch.setattr(ar.legacy_studio, "wait_drained", lambda *_a: calls.append("drained"))
+    monkeypatch.setattr(ar.legacy_studio, "finish", lambda *_a: pytest.fail("Ambiguous sync must never clear the fence"))
+    with pytest.raises(ValueError, match="Synthetic Argo sync error"):
+        ar.finish([("gemini", desired, False, before)], "fixture-token")
+    assert calls == ["hold", "pods", "fence", "apply", "hold", "drained", "sync"]
+
+
+def test_studio_recreate_refuses_orphaned_or_duplicate_sync_pods():
+    studio = ar.legacy_studio
+    roles = {
+        name: {
+            "replicas": 1, "strategy": "Recreate", "uid": name + "-deployment",
+            "node": "service-host", "images": {name: "pinned-image"},
+        }
+        for name in studio.NAMES
+    }
+    problem = None
+
+    def kube(_, resource, __, label):
+        name = label.split("=")[1]
+        uid = name + "-pod"
+        if resource == "endpointslices":
+            return {"items": [{"endpoints": [{
+                "conditions": {"ready": True},
+                "targetRef": {"kind": "Pod", "namespace": ar.NS, "uid": uid},
+            }]}]}
+        if resource == "replicasets":
+            return {"items": [{"metadata": {
+                "uid": name + "-replicaset",
+                "ownerReferences": [{"controller": True, "kind": "Deployment", "uid": roles[name]["uid"]}],
+            }}]}
+        assert resource == "pods"
+        replica = {
+            "metadata": {"uid": uid, "ownerReferences": [{
+                "controller": True, "kind": "ReplicaSet",
+                "uid": "orphan-replicaset" if name == "gemini-sync" and problem == "orphan" else name + "-replicaset",
+            }]},
+            "spec": {"nodeName": "service-host", "containers": [{"name": name, "image": "pinned-image"}]},
+            "status": {"conditions": [{"type": "Ready", "status": "True"}]},
+        }
+        return {"items": [replica] * (2 if name == "gemini-sync" and problem == "duplicate" else 1)}
+
+    studio.verify_pods(kube, roles)
+    for problem in ("duplicate", "orphan"):
+        with pytest.raises(ValueError, match="ownership"):
+            studio.verify_pods(kube, roles)
