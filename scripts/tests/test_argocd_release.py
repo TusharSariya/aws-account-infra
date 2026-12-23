@@ -847,3 +847,96 @@ def test_protected_parked_release_keeps_fence_and_checks_storage(monkeypatch, gr
     if not grouped:
         expected.append(("clear_pin",))
     assert calls == expected + [("apply",), ("get",), ("snapshot", True, True)]
+
+
+@pytest.mark.parametrize("grouped", [True, False])
+def test_snapshot_checks_real_parked_chart_inventory(monkeypatch, parked_chat, grouped):
+    from copy import deepcopy
+
+    _, objects = parked_chat
+    run = ar.run
+    split = ar.render("llm-chat")
+    if grouped:
+        monkeypatch.setattr(
+            ar,
+            "run",
+            lambda *args, **kw: run(*args, "--set", "groupedAdmission=true", **kw),
+        )
+        desired = ar.render("llm-chat")
+    else:
+        desired = split
+
+    # Before activation and after rollback the live layout is split, but the
+    # operator has parked both writers under the same fenced Lease.
+    live = deepcopy(split)
+    for (kind, name), obj in live.items():
+        meta = obj["metadata"]
+        group = obj["apiVersion"].split("/")[0] if "/" in obj["apiVersion"] else ""
+        meta.update(
+            uid=name,
+            generation=2,
+            resourceVersion="42",
+            annotations=meta.get("annotations", {})
+            | {
+                ar.TRACKING: f"homelab-llm-chat:{group}/{kind}:{ar.NS}/{name}",
+                "meta.helm.sh/release-name": "homelab-llm-chat",
+                "meta.helm.sh/release-namespace": ar.NS,
+            },
+        )
+        if kind == "Deployment":
+            obj["spec"]["replicas"] = 0
+            obj["status"] = {"observedGeneration": 2}
+        if kind == "PersistentVolumeClaim":
+            obj["spec"]["volumeName"] = cut.VOLUME
+            obj["status"] = {"phase": "Bound"}
+        objects["get", kind, name] = obj
+        objects["get", kind.lower(), name] = obj
+
+    objects["get", "pv", cut.VOLUME] = {
+        "metadata": {"uid": "retained-volume"},
+        "spec": {
+            "storageClassName": "worker-local-retain",
+            "persistentVolumeReclaimPolicy": "Retain",
+            "claimRef": {"uid": cut.CLAIM},
+            "nodeAffinity": {
+                "required": {
+                    "nodeSelectorTerms": [
+                        {
+                            "matchExpressions": [
+                                {
+                                    "key": "kubernetes.io/hostname",
+                                    "operator": "In",
+                                    "values": [cut.SOURCE],
+                                }
+                            ]
+                        }
+                    ]
+                }
+            },
+        },
+        "status": {"phase": "Bound"},
+    }
+    for name, keys in {
+        "llm-chat-secrets": ["WEBUI_SECRET_KEY", "LITELLM_MASTER_KEY"],
+        "llm-chat-storage": ["password", "tls.crt", "tls.key", "ca.crt"],
+    }.items():
+        objects["get", "secret", name] = {
+            "metadata": {"uid": name, "resourceVersion": "42"},
+            "data": dict.fromkeys(keys, "fixture"),
+        }
+
+    def kube(*args, obj=None, **kw):
+        return live["PersistentVolumeClaim", cut.CLAIM] if obj else objects[args]
+
+    policy_checks = []
+    monkeypatch.setattr(ar, "render", lambda unit: desired)
+    monkeypatch.setattr(ar, "run", lambda *args: yaml.safe_dump_all(split.values()).encode())
+    monkeypatch.setattr(ar, "kube", kube)
+    monkeypatch.setattr(cut, "grouped_policy", lambda k: policy_checks.append(k))
+    evidence = ar.snapshot(
+        "llm-chat", False, after=not grouped, parked_release=not grouped
+    )
+    assert evidence["grouped"] == grouped
+    assert evidence["storage"][cut.CLAIM] == [cut.CLAIM, cut.VOLUME, "retained-volume"]
+    assert evidence["parked"]["deployments"] == dict(zip(cut.NAMES, cut.NAMES))
+    assert len(policy_checks) == int(grouped)
