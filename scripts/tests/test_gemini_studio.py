@@ -2,6 +2,7 @@ import hashlib
 import json
 import runpy
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,15 +11,45 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 VALUES = ROOT / "config/environments/kubernetes/homelab/gemini-values.yaml"
 CHART = ROOT / "charts/homelab-gemini-studio"
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import argocd_release as ar
+
+FULL_BACKUP = {
+    "enabled": True,
+    "incremental": True,
+    "recipient": "age1" + "a" * 58,
+    "maxBytes": "1700000000",
+    "sourceRevision": "1" * 40,
+    "infrastructureRevision": "2" * 40,
+    "configRevision": "3" * 64,
+}
+
+
+def legacy_values(**overrides):
+    """The committed values in legacy mode, whichever mode the file records."""
+    values = yaml.safe_load(VALUES.read_text())
+    values.pop("portableRelease", None)
+    values.update(
+        portable=False, migration=False, compact=True, expose=True, syncEnabled=True,
+        megaCmd=True, compressionReplicas=2, interactiveHeadroom=False,
+        fullBackup={"enabled": False, "incremental": False},
+    )
+    values.update(overrides)
+    return values
+
+
+@pytest.fixture
+def legacy_gemini(tmp_path, monkeypatch):
+    """Point the release code at legacy values with full backup on."""
+    path = tmp_path / "legacy-gemini-values.yaml"
+    path.write_text(yaml.safe_dump(legacy_values(fullBackup=FULL_BACKUP)))
+    monkeypatch.setattr(ar, "gemini_values", lambda: path)
 
 
 def render(**overrides):
-    values = yaml.safe_load(VALUES.read_text())
-    # The test cases select their features explicitly. Production may enable
-    # FullBackup while these fixtures exercise its disabled and portable modes.
-    values["fullBackup"] = {"enabled": False, "incremental": False}
-    values.update(overrides)
-    return render_values(values)
+    # The test cases select their features explicitly.
+    return render_values(legacy_values(**overrides))
 
 
 def render_values(values):
@@ -42,6 +73,19 @@ def test_private_source_pointer_matches_release_without_submodule_checkout():
     ).split()
     assert mode == "160000" and config["sourceRevision"] == revision
     assert len(set(config["images"].values())) == 3
+    if "portableRelease" in config:
+        assert config["portableRelease"]["sourceRevision"] == revision
+
+
+def test_committed_values_render_for_their_mode():
+    values = yaml.safe_load(VALUES.read_text())
+    if not values.get("portable"):
+        # Inventory, image pins, placement and the backup monitor of the legacy release.
+        assert ("PersistentVolumeClaim", "gemini-data") in ar.render("gemini")
+        return
+    ar.studio.verify_render(render_values(values), values)
+    backup = values["fullBackup"]
+    assert backup["enabled"] is False and backup["incremental"] is False
 
 
 def test_isolated_migration_and_production():
@@ -533,6 +577,11 @@ def test_activation_has_no_pending_release_values():
 def test_reviewed_incremental_activation_pins_configuration_and_monitor_identity():
     values = yaml.safe_load(VALUES.read_text())
     backup = values["fullBackup"]
+    if values.get("portable"):
+        # The chart refuses the legacy backup here; its monitor is checked below.
+        assert backup["enabled"] is False and backup["incremental"] is False
+        assert ("Deployment", "gemini-backup-monitor") not in render_values(values)
+        return
     assert backup["enabled"] is True and backup["incremental"] is True
     assert backup["maxBytes"] == "1700000000"
     assert backup["sourceRevision"] == values["sourceRevision"]
@@ -546,7 +595,14 @@ def test_reviewed_incremental_activation_pins_configuration_and_monitor_identity
         "infrastructure_revision": backup["infrastructureRevision"],
         "config_revision": revision,
     }
+    assert_backup_monitor(docs)
 
+
+def test_legacy_incremental_backup_monitor_identity():
+    assert_backup_monitor(render_values(legacy_values(fullBackup=FULL_BACKUP)))
+
+
+def assert_backup_monitor(docs):
     monitor = docs["Deployment", "gemini-backup-monitor"]["spec"]
     assert monitor["replicas"] == 1 and monitor["strategy"]["type"] == "Recreate"
     pod = monitor["template"]["spec"]

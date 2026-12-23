@@ -73,7 +73,9 @@ class Clock:
         return self.now
 
     def sleep(self, seconds):
-        self.now += seconds
+        # subprocess also sleeps through this patch, for fractions of a second. Keeping
+        # the clock whole stops renewTime rounding to just before its status sample.
+        self.now += round(seconds)
 
 
 class Cluster:
@@ -671,10 +673,16 @@ def harness(tmp_path, monkeypatch):
     return Harness(tmp_path, monkeypatch).prepare()
 
 
-def test_switch_is_disabled_and_refuses_every_mutation(harness):
-    committed = yaml.safe_load(
-        (ROOT / "config/environments/kubernetes/homelab/gemini-cutover.yaml").read_text())
-    assert committed == {"enabled": False, "id": "", "portableGateway": False}
+def test_committed_switch_is_off_or_a_reviewed_cutover():
+    config = ROOT / "config/environments/kubernetes/homelab"
+    committed = gc.load_switch(config / "gemini-cutover.yaml")
+    if not committed["enabled"]:
+        assert committed == {"enabled": False, "id": "", "portableGateway": False}
+    if yaml.safe_load((config / "gemini-values.yaml").read_text()).get("portable"):
+        assert committed["enabled"], "portable values need the reviewed switch"
+
+
+def test_disabled_switch_refuses_every_mutation(harness):
     harness.cluster.switch.write_text("enabled: false\nid: ''\nportableGateway: false\n")
     writes = harness.cluster.writes
     for operation in (harness.freeze, harness.activate, harness.rollback,

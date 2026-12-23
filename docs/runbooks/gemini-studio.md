@@ -617,6 +617,8 @@ restore is read from the live legacy Deployment at the freeze.
   marked as above.
 
 No recovery point of the portable database or objects is made by this backup.
+The application repository has a separate scheduled PostgreSQL backup, but this
+chart does not deploy it.
 The last legacy capture does not contain anything written after the switch. The
 monitoring rules still expect the legacy monitor, so
 `GeminiBackupMonitorUnavailable` and the Studio backup status alerts should be
@@ -642,7 +644,10 @@ expected to fire or go blind while Studio is portable.
 
 Merge the reviewed portable values (`portable: true`; `migration`, `compact`,
 `expose`, `syncEnabled`, `megaCmd`, `fullBackup.enabled` and
-`fullBackup.incremental` false). Switch with no queued compressions: one that is
+`fullBackup.incremental` false). In the same change run
+`python3 kubernetes/platform/main/monitoring/render.py` and commit
+`monitoring/resources.json`, which follows the backup setting; `validate.py`
+fails otherwise. Switch with no queued compressions: one that is
 queued at the switch and then rolled back can create a second MEGA copy. While
 the switch is on, ordinary application releases skip Studio. Do not run a
 management apply until asked. Times are estimates that no live run has measured. The publication approval
@@ -680,7 +685,8 @@ Rollback needs the database reachable: it proves what was written and that the
 MEGA claim is released. `quiesce` closes ingress, suspends the dispatcher, lets
 running Jobs finish and stops every portable role; `activate` reverses it while
 nothing has been rolled back. Set `geminiDispatcher.enabled` false after a
-rollback. After it completes, merge `portable: false` and switch `enabled: false`.
+rollback. After it completes, merge `portable: false` and the switch `enabled: false`,
+`id: ''`, restore the reviewed `fullBackup` values and render monitoring again.
 The retained PVCs and PVs are never modified.
 
 The export manifest is JSON with exactly: `version` (1), `cutoverId`,
@@ -689,9 +695,9 @@ The export manifest is JSON with exactly: `version` (1), `cutoverId`,
 database counts after `quiesce`), `exportSha256`, `reviewedAt` (Unix seconds, at
 most one day old), `reviewer`, and `legacyWillNotContainLaterWrites: true`.
 
-The exporter is in the private application repository. Confirm that the revision
-in use contains `cluster/migration-rollback.ts` before the window. After
-`quiesce`:
+The exporter is `cluster/migration-rollback.ts` on `homelab/kubernetes` in the
+private application repository. A checkout older than that change, including the
+revision pinned here when this was written, does not have it. After `quiesce`:
 
 ```sh
 node --import tsx cluster/migration-rollback.ts export <env> <run> <export-dir> <cutover-id> <approval> [digest]
