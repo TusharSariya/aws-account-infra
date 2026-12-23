@@ -77,3 +77,53 @@ with deletion scheduled for October 24, 2026 at 18:42 UTC. Scheduled keys stop
 accruing key storage charges.
 CodeArtifact's key is independent and remains enabled. The shared module retains
 its default of creating a KMS key for other callers.
+
+## Gemini Studio active object storage
+
+`gemini_active_storage` defaults to null. Before opting in, confirm the scope
+and budget in #444 and review a protected plan for additions only. Supply two
+distinct public CA certificates and exact leaf common names for `web` and
+`recovery`. Both identities default to disabled. The active bucket is separate
+from the existing originals archive and rolling catalog backups. Retain the
+archive, Google federation and MEGA credential paths.
+
+Use separate Roles Anywhere profiles with 900-second sessions. Enroll the web
+signer through the protected Kubernetes secret path. Give the codec and sync
+workloads access to the authenticated web endpoints they need. The existing
+archive sync role still handles archive uploads. Keep the recovery signer in
+independent operator custody. Send role coordinates and leaf material to their
+approved destinations through the protected paths. Never publish private keys,
+session material, object keys or credentials in Git, plan output or logs.
+
+The web adapter sends a single `PutObject` with `If-None-Match: *`,
+`ServerSideEncryption: AES256` and the base64 SHA-256 checksum. It stores opaque
+keys under `v1/pending/` and `v1/active/`. Preserve the returned version ID and
+verify the bytes and digest from that exact version before committing a
+publication reference. After an ambiguous write or conditional conflict, use
+HEAD to resolve the current version and verify it before accepting the retry.
+Recovery reads only explicit versions from an independently protected manifest.
+
+The lifecycle rule aborts incomplete multipart uploads after seven days.
+Completed versions have no automatic expiry. Track abandoned objects and
+storage growth against #444. Any later cleanup requires independent
+verification of the replacement copy and proof that no catalog entry, job or
+retained recovery point references the exact version. Keep those results
+private and use a separately approved cleanup operation.
+
+After authorization and the protected apply, allow 15 minutes for initial
+versioning to propagate before writing. Verify with disposable bytes from each
+eligible worker. Confirm an attempted overwrite leaves the previous
+version readable, a bad checksum is rejected, and missing encryption and
+conditional headers are denied. Check refreshed web credentials, wrong-subject
+and cross-role issuance denial, unsigned and cross-app request denial, and
+that neither role can delete or invoke S3 archive restore. Verify the recovery
+role reads only known versions and independently confirm that the existing
+archive and AI Chat continue to work. Record only redacted outcomes and obtain
+a follow-up no-op plan before closing #445.
+
+Rotate a leaf by adding the next exact CN for the same role, testing both
+signers during overlap, deploying the next signer, then removing the old CN.
+For rollback, switch Studio back to its retained legacy configuration and
+disable the affected profile and trust anchor through a protected plan.
+Allow existing sessions to expire before treating access as revoked. Keep the
+bucket and its versioning configuration in state.
