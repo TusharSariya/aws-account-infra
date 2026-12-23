@@ -184,7 +184,7 @@ class ExecutorRouting(unittest.TestCase):
         )
         registry_steps = jobs['registry']['steps']
         self.assertEqual(len(registry_steps), 2)
-        self.assertIn('registry --actions-package-read', registry_steps[1]['run'])
+        self.assertTrue(registry_steps[1]['run'].endswith(' registry'))
         self.assertEqual(
             set(registry_steps[1]['env']),
             {'CANARY_PULL_TOKEN', 'CANARY_PULL_USER', 'GHCR_READ_USER', 'GHCR_READ_TOKEN'},

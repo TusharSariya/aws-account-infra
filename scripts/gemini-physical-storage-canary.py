@@ -21,7 +21,9 @@ PINNED_IMAGE = (
 )
 RUN = re.compile(r"[a-f0-9]{32}")
 APP = "gemini-storage-canary"
-SECRET = "gemini-active-objects"
+NAMESPACE = "homelab-services"
+PULL_SECRET = "gemini-ghcr"
+RUN_LABEL = "homelab.tfdraw.dev/canary-run"
 ENDPOINTS = (
     "rolesanywhere.us-east-1.amazonaws.com",
     "s3.us-east-1.amazonaws.com",
@@ -41,7 +43,15 @@ def inputs(run, image):
         raise ValueError(
             "Supply a fresh 32-character run identifier and pinned private web image"
         )
+    return NAMESPACE
+
+
+def fixture_name(run):
     return f"{APP}-{run[:16]}"
+
+
+def credential_name(run):
+    return fixture_name(run) + "-web"
 
 
 def endpoint_aliases(endpoints):
@@ -66,24 +76,25 @@ def obj(api, kind, name, namespace=None, **fields):
     return {"apiVersion": api, "kind": kind, "metadata": meta, **fields}
 
 
-def job_name(worker):
-    return APP + "-" + worker.rsplit("-", 1)[-1]
+def job_name(run, worker):
+    return fixture_name(run) + "-" + worker.rsplit("-", 1)[-1]
 
 
 def job(namespace, run, image, worker, aliases):
-    selector = {"app": APP, "canary-run": run}
+    selector = {RUN_LABEL: run}
     pod = {
-        "serviceAccountName": APP,
+        "serviceAccountName": fixture_name(run),
         "hostAliases": aliases,
         "automountServiceAccountToken": False,
         "restartPolicy": "Never",
+        "enableServiceLinks": False,
         "nodeSelector": {
             "kubernetes.io/hostname": worker,
             "kubernetes.io/os": "linux",
             "kubernetes.io/arch": "amd64",
         },
         "terminationGracePeriodSeconds": 5,
-        "imagePullSecrets": [{"name": "gemini-ghcr"}],
+        "imagePullSecrets": [{"name": PULL_SECRET}],
         "securityContext": {
             "runAsNonRoot": True,
             "runAsUser": 1000,
@@ -129,7 +140,7 @@ def job(namespace, run, image, worker, aliases):
                     {
                         "name": "CANARY_BUCKET",
                         "valueFrom": {
-                            "secretKeyRef": {"name": SECRET, "key": "bucket"}
+                            "secretKeyRef": {"name": credential_name(run), "key": "bucket"}
                         },
                     },
                     {"name": "AWS_EC2_METADATA_DISABLED", "value": "true"},
@@ -143,11 +154,11 @@ def job(namespace, run, image, worker, aliases):
             }
         ],
         "volumes": [
-            {"name": "probe", "configMap": {"name": APP}},
+            {"name": "probe", "configMap": {"name": fixture_name(run)}},
             {
                 "name": "objects",
                 "secret": {
-                    "secretName": SECRET,
+                    "secretName": credential_name(run),
                     "defaultMode": 0o440,
                     "items": [
                         {"key": name, "path": name}
@@ -161,7 +172,7 @@ def job(namespace, run, image, worker, aliases):
     return obj(
         "batch/v1",
         "Job",
-        job_name(worker),
+        job_name(run, worker),
         namespace,
         spec={
             "activeDeadlineSeconds": 100,
@@ -186,25 +197,24 @@ def render(run, image, endpoints, phase, nodes=None):
             "kind": "List",
             "items": [job(namespace, run, image, worker, aliases) for worker in WORKERS],
         }
-    ns = obj("v1", "Namespace", namespace)
-    ns["metadata"]["labels"] = {"pod-security.kubernetes.io/enforce": "restricted"}
+    selector = {"matchLabels": {RUN_LABEL: run}}
     deny = obj(
         "networking.k8s.io/v1",
         "NetworkPolicy",
-        "deny-by-default",
+        fixture_name(run) + "-deny",
         namespace,
         spec={
-            "podSelector": {},
+            "podSelector": selector,
             "policyTypes": ["Ingress", "Egress"],
         },
     )
     allow = obj(
         "networking.k8s.io/v1",
         "NetworkPolicy",
-        "canary-egress",
+        fixture_name(run) + "-egress",
         namespace,
         spec={
-            "podSelector": {"matchLabels": {"app": APP, "canary-run": run}},
+            "podSelector": selector,
             "policyTypes": ["Egress"],
             "egress": [
                 {
@@ -216,11 +226,11 @@ def render(run, image, endpoints, phase, nodes=None):
             ],
         },
     )
-    sa = obj("v1", "ServiceAccount", APP, namespace, automountServiceAccountToken=False)
+    sa = obj("v1", "ServiceAccount", fixture_name(run), namespace, automountServiceAccountToken=False)
     code = obj(
         "v1",
         "ConfigMap",
-        APP,
+        fixture_name(run),
         namespace,
         immutable=True,
         data={PROBE.name: PROBE.read_text()},
@@ -229,7 +239,6 @@ def render(run, image, endpoints, phase, nodes=None):
         "apiVersion": "v1",
         "kind": "List",
         "items": [
-            ns,
             deny,
             allow,
             sa,
@@ -259,6 +268,30 @@ def verify_node(worker, node):
         raise ValueError("Retained worker identity or readiness did not verify")
 
 
+def verify_pod_configuration(actual, expected):
+    fields = ("serviceAccountName", "automountServiceAccountToken", "enableServiceLinks",
+              "hostAliases", "imagePullSecrets", "nodeSelector")
+    if any(actual.get(field) != expected[field] for field in fields):
+        raise ValueError("Protected fixture placement, egress, or workload identity did not verify")
+    if len(actual["containers"]) != 1 or actual.get("initContainers") or actual.get("ephemeralContainers"):
+        raise ValueError("Unexpected containers in protected fixture")
+    container = actual["containers"][0]
+    wanted = expected["containers"][0]
+    fields = ("name", "image", "imagePullPolicy", "command", "env", "volumeMounts", "securityContext")
+    if container.get("envFrom") or any(container.get(field) != wanted[field] for field in fields):
+        raise ValueError("Protected fixture command or credentials did not verify")
+    volumes = {entry["name"]: entry for entry in actual["volumes"]}
+    if len(actual["volumes"]) != 3 or set(volumes) != {"probe", "objects", "tmp"}:
+        raise ValueError("Unexpected volumes in protected fixture")
+    for volume in expected["volumes"]:
+        observed = volumes[volume["name"]]
+        if set(observed) != set(volume):
+            raise ValueError("Unexpected volume source in protected fixture")
+        for source in set(volume) - {"name"}:
+            if any(observed[source].get(key) != value for key, value in volume[source].items()):
+                raise ValueError("Protected fixture volume source did not verify")
+
+
 def verify(run, image, evidence, endpoints):
     namespace = inputs(run, image)
     if set(evidence) != set(WORKERS):
@@ -276,25 +309,16 @@ def verify(run, image, evidence, endpoints):
         expected_job = job(namespace, run, image, worker, aliases)["spec"]["template"]
         mounted_probe = packet["probe"]
         if (
-            mounted_probe["metadata"]["name"] != APP
+            mounted_probe["metadata"]["name"] != fixture_name(run)
             or mounted_probe["metadata"]["namespace"] != namespace
             or mounted_probe.get("immutable") is not True
             or mounted_probe["data"] != {PROBE.name: PROBE.read_text()}
         ):
             raise ValueError("Protected fixture code did not verify")
-        expected_container = expected_job["spec"]["containers"][0]
-        job_container = actual_job["spec"]["containers"][0]
-        pod_container = pod["spec"]["containers"][0]
-        for container in (job_container, pod_container):
-            if any(
-                container.get(field) != expected_container[field]
-                for field in ("name", "image", "imagePullPolicy", "command", "env", "volumeMounts")
-            ):
-                raise ValueError(
-                    "Protected fixture command or credentials did not verify"
-                )
+        for spec in (actual_job["spec"], pod["spec"]):
+            verify_pod_configuration(spec, expected_job["spec"])
         if (
-            owner["name"] != job_name(worker)
+            owner["name"] != job_name(run, worker)
             or owner["namespace"] != namespace
             or not owner.get("uid")
             or not any(
@@ -303,11 +327,6 @@ def verify(run, image, evidence, endpoints):
             )
             or not set(expected_job["metadata"]["labels"].items())
             <= set(actual_job["metadata"]["labels"].items())
-            or actual_job["spec"]["nodeSelector"]
-            != expected_job["spec"]["nodeSelector"]
-            or actual_job["spec"].get("hostAliases") != aliases
-            or pod["spec"].get("hostAliases") != aliases
-            or actual_job["spec"]["serviceAccountName"] != APP
             or metadata["namespace"] != namespace
             or not any(
                 ref.get("kind") == "Job"
@@ -316,8 +335,7 @@ def verify(run, image, evidence, endpoints):
                 for ref in metadata.get("ownerReferences", [])
             )
             or pod["spec"]["nodeName"] != worker
-            or pod["spec"]["serviceAccountName"] != APP
-            or pod["spec"].get("automountServiceAccountToken") is not False
+            or not expected_job["metadata"]["labels"].items() <= metadata["labels"].items()
             or pod["status"]["phase"] != "Succeeded"
         ):
             raise ValueError("Protected fixture placement or completion did not verify")

@@ -84,16 +84,15 @@ def test_setup_separates_credentials_from_closed_network_and_job_phase():
     setup = CANARY["render"](RUN, IMAGE, ENDPOINTS, "setup")
     objects = {item["metadata"]["name"]: item for item in setup["items"]}
     assert {item["kind"] for item in setup["items"]} == {
-        "Namespace",
         "ServiceAccount",
         "NetworkPolicy",
         "ConfigMap",
     }
-    assert objects["deny-by-default"]["spec"] == {
-        "podSelector": {},
+    assert objects[CANARY["fixture_name"](RUN) + "-deny"]["spec"] == {
+        "podSelector": {"matchLabels": {CANARY["RUN_LABEL"]: RUN}},
         "policyTypes": ["Ingress", "Egress"],
     }
-    assert objects["canary-egress"]["spec"]["egress"] == [
+    assert objects[CANARY["fixture_name"](RUN) + "-egress"]["spec"]["egress"] == [
         {"to": [{"ipBlock": {"cidr": "8.8.8.8/32"}}],
          "ports": [{"protocol": "TCP", "port": 443}]},
     ]
@@ -103,9 +102,13 @@ def test_setup_separates_credentials_from_closed_network_and_job_phase():
         assert pod["hostAliases"] == [{"ip": "8.8.8.8", "hostnames": list(ENDPOINTS)}]
         assert pod["containers"][0]["imagePullPolicy"] == "Always"
         assert {v["secret"]["secretName"] for v in pod["volumes"] if "secret" in v} == {
-            "gemini-active-objects"
+            CANARY["credential_name"](RUN)
         }
         assert pod["restartPolicy"] == "Never"
+        assert pod["enableServiceLinks"] is False
+        assert pod["imagePullSecrets"] == [{"name": "gemini-ghcr"}]
+        assert row["job"]["metadata"]["namespace"] == "homelab-services"
+        assert row["pod"]["metadata"]["labels"] == {CANARY["RUN_LABEL"]: RUN}
         assert row["job"]["spec"]["backoffLimit"] == 0
 
 
