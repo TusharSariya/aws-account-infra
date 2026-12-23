@@ -314,33 +314,41 @@ class Kube:
             args += ["--subresource=status"]
         return self.run(*args)
 
-    def guarded(self, resource, obj, operations, status=False):
-        meta = obj["metadata"]
-        try:
-            return self.patch(
-                resource,
-                obj,
-                [
-                    {"op": "test", "path": "/metadata/uid", "value": meta["uid"]},
-                    {
-                        "op": "test",
-                        "path": "/metadata/resourceVersion",
-                        "value": meta["resourceVersion"],
-                    },
-                    *operations,
-                ],
-                status,
-            )
-        except InvalidPatch:
-            current = self.get(resource, meta["name"], meta.get("namespace"))[
-                "metadata"
-            ]
-            if current["uid"] != meta["uid"]:
-                raise RuntimeError(
-                    "Kubernetes patch: resource identity changed"
-                ) from None
-            if current["resourceVersion"] != meta["resourceVersion"]:
-                raise RetryObservation(
-                    "Kubernetes patch: resource version changed"
-                ) from None
-            raise
+    def guarded(self, resource, obj, operations, status=False, unchanged=None):
+        """Patch only the observed version of an object.
+
+        A periodic heartbeat can outrun a reconciliation. When unchanged(observed,
+        current) confirms that only heartbeat fields moved, retry on the current
+        version. Any other difference still needs a new observation.
+        """
+        observed = obj
+        for attempt in range(4):
+            meta = obj["metadata"]
+            try:
+                return self.patch(
+                    resource,
+                    obj,
+                    [
+                        {"op": "test", "path": "/metadata/uid", "value": meta["uid"]},
+                        {
+                            "op": "test",
+                            "path": "/metadata/resourceVersion",
+                            "value": meta["resourceVersion"],
+                        },
+                        *operations,
+                    ],
+                    status,
+                )
+            except InvalidPatch:
+                current = self.get(resource, meta["name"], meta.get("namespace"))
+                if current["metadata"]["uid"] != meta["uid"]:
+                    raise RuntimeError(
+                        "Kubernetes patch: resource identity changed"
+                    ) from None
+                if current["metadata"]["resourceVersion"] == meta["resourceVersion"]:
+                    raise
+                if attempt == 3 or not unchanged or not unchanged(observed, current):
+                    raise RetryObservation(
+                        "Kubernetes patch: resource version changed"
+                    ) from None
+                obj = current
