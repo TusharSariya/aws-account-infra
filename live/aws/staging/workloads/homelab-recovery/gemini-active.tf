@@ -42,6 +42,11 @@ resource "aws_s3_bucket" "gemini_active" {
   # checkov:skip=CKV_AWS_18:No separate paid access log sink
   # checkov:skip=CKV_AWS_145:SSE-S3 avoids a recurring customer KMS key charge
   # checkov:skip=CKV2_AWS_62:No downstream object event consumers
+  # Checkov 3.3.19 misses the links to these count-indexed resources.
+  # Mocked Tofu CI asserts each control in retain_pending_and_active_versions.
+  # checkov:skip=CKV2_AWS_61:Lifecycle is managed by aws_s3_bucket_lifecycle_configuration.gemini_active
+  # checkov:skip=CKV2_AWS_6:Public access blocking is managed by aws_s3_bucket_public_access_block.gemini_active
+  # checkov:skip=CKV_AWS_21:Versioning is managed by aws_s3_bucket_versioning.gemini_active
   count            = var.gemini_active_storage == null ? 0 : 1
   bucket           = local.gemini_active_bucket
   bucket_namespace = "account-regional"
