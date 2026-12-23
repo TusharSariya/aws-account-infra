@@ -72,6 +72,9 @@
     "scripts/homelab-etcd-snapshot.py",
     "scripts/talos_tools.py",
     "scripts/tests/test_homelab_backup.py",
+    ".github/workflows/gemini-credentials.yml",
+    "scripts/gemini-credential-delivery.py",
+    "scripts/tests/test_gemini_credential_delivery.py",
     ".github/workflows/homelab-etcd-backup.yml"
   ],
   "config-shell": [

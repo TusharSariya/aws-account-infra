@@ -31,6 +31,34 @@ credential_process = /usr/local/bin/aws_signing_helper credential-process --cert
 
 Test credential refresh and an upload of a unique disposable original. Confirm DEEP_ARCHIVE and content hash using the independent recovery identity. Exercise a bulk restore with that identity and compare the recovered SHA-256 before accepting backup. The sync role has GetObject on originals for HeadObject verification on lost acknowledgements. This also allows reading temporarily restored originals. Recovery requests belong to a separate operator. The sync role cannot request a restore or delete objects. See the [AWS credential helper](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html).
 
+## Protected runtime credential delivery
+
+Review the protected OpenTofu outputs and privately issue the exact role leaf
+before preparing a bundle. Set only the matching repository `prod` environment
+secret using a protected file piped to `gh secret set NAME --env prod < "$bundle"`.
+The JSON bundle has exactly `bucket`, `trust_anchor`, `profile`, `role`,
+`certificate`, and `private_key` string fields. Use the active bucket output
+for all three targets. For web use the `gemini_active_storage.identities.web`
+coordinates. For writer and monitor use the corresponding `gemini_catalog_backup`
+coordinates after the dedicated identities are provisioned.
+
+| Dispatch target | GitHub environment Secret | Kubernetes Secret |
+| --- | --- | --- |
+| `web` | `GEMINI_WEB_CREDENTIAL_BUNDLE` | `gemini-active-objects` |
+| `writer` | `GEMINI_WRITER_CREDENTIAL_BUNDLE` | `gemini-backup-writer` |
+| `monitor` | `GEMINI_MONITOR_CREDENTIAL_BUNDLE` | `gemini-recovery-monitor` |
+
+From `main`, dispatch **Gemini runtime credentials** with `plan` for the selected
+target and review the redacted server dry run. Dispatch `apply` through the same
+production approval gate. Apply repeats the dry run and uses the same in-memory
+bundle. It creates or updates only the selected Secret in `homelab-services`.
+An existing field ownership conflict stops the update for review. Record the
+target and outcome without exposing the bundle. Delivery stages credentials
+independently of the application release. Follow the reviewed role rotation
+procedure and verify issuance before retiring the former generation. Keep
+generation workload enrollment and all independent restore identities in
+their separate protected custody paths.
+
 ## Two-pass migration
 
 1. For the initial 64 GiB transfer, set enabled and migration true. Keep compact, expose, gatewayEnabled and syncEnabled false. Apply the application root. Only a network-isolated copy Pod and retained claim should consume primary storage. Verify the claim's node and disk.
