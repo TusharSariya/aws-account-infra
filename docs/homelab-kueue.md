@@ -92,6 +92,44 @@ Stop cancels a waiting start or drains running work. The lifecycle controller se
 
 Argo admits each execution Pod independently. Reviewed smoke execution uses a 300-second process alarm after its container starts; time spent waiting for admission does not consume it. Future ordinary templates must supply an execution-only timeout too. Existing UTC schedules, suspended rollout default, `Forbid` and mutexes remain. Start/Stop/Force Stop/Status templates bypass the queue.
 
+## Batch starvation protection trial
+
+The queue continues to use `StrictFIFO`. The chart's `backfillSafeguardsReady` gate stays off until
+the #463 and #464 safeguards and the #255 regression are verified.
+Kueue's host-readiness check runs after quota reservation.
+It cannot prevent a competitor from taking the last available quota. Keep
+`strategy: StrictFIFO` in the pool values for rollback.
+
+The offline planner records first continuous eligibility in the private
+coordinator journal. It selects a compatible, dependency-ready worker after 10
+minutes and plans protection for the request there after 20 minutes. Free batch
+capacity above the protected amount and all capacity on other eligible workers
+remain available for backfill. At 30 minutes it records the blocking resources
+in the journal. The planner accepts the standard budgets after interactive
+headroom and excludes quota already claimed by Kueue from aging. It does not
+write to the Kubernetes API or wake workers.
+
+The [local Cohort prototype](../prototypes/kueue-aging/README.md) exercises
+UID-bound protection against real Kueue quota accounting. It uses a separate
+queue per protected worker. Adoption still requires integration with the
+authorized producers and a decision between shared Cohort accounting and the
+single-ClusterQueue partition from #492.
+
+The retired Playground request in #255 was 31.35 CPU and 77 GiB. Its CPU request
+exceeds the 31.25 CPU reviewed rollback quota by 100m. In the 2026-12-22
+pre-headroom nominal quota snapshot, Worker 02 had 28.730 CPU and about 71.54 GiB.
+Worker 01 had 37.830 CPU and about 109.16 GiB and is eligible for disposable
+overflow. The legacy service profile needs a new feasibility review under
+#463. The 24-CPU contention test uses asymmetric simulated standard capacities.
+
+Before enabling best-effort backfill, verify that Kueue's scheduler can only
+grant the protected capacity to the selected workload, including during
+coordinator restart, cancellation, and worker maintenance. Verify the
+12-CPU-available scenario and 4/2/1/2 CPU backfill, then sustained arrivals on both
+workers until a feasible 24-CPU request starts and completes. Collect sanitized
+Workload and ClusterQueue observations that show no eviction, double-counting,
+lost interactive headroom or unnecessary wake.
+
 ## Acceptance and evidence
 
 Leave all unobserved acceptance unchecked in OpenSpec. Record source commit, run URL or local receipt, actual runner identity, before/after workload conditions, quota and cleanup evidence. Local tests cannot satisfy required GitHub checks.
