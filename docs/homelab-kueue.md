@@ -4,11 +4,28 @@
 
 As of 2026-09-17, repository variable `CI_EXECUTOR=talos` makes the server the default for routine CI, at the owner's explicit direction. PR #87's failed workflows were retried after this change. Independent bootstrap/recovery jobs retain their hosted or Mac execution paths. Earlier rollout acceptance requirements below remain historical evidence requirements; changing the routing does not mark unobserved scenarios complete.
 
-Kueue 0.19.4 admits declared CPU/RAM/ephemeral-storage requests against `homelab-compute`, with 31.25 CPU / 84 GiB / 240 GiB scratch per retained worker. It prefers `talos-worker-01` and uses `talos-worker-02` for eligible overflow. The laptop admission check holds reserved work until the assigned worker and its dependencies recover. AI, CI and Argo LocalQueues share the whole pool. StrictFIFO, equal priority and disabled preemption/borrowing are reviewed in `config/environments/kubernetes/homelab-ci/pool-values.yaml`. An older large waiting request blocks newer smaller work. Utilization does not affect reservations. GitHub's upstream queue is separate.
+Kueue admits declared CPU, memory and ephemeral-storage requests against `homelab-compute`. Dynamic quotas reflect each retained worker's observed allocatable resources and protected platform reservations. Worker 02 is the default preference, with worker 01 available when eligible. The laptop admission check holds reserved work until its assigned worker and dependencies recover. Utilization does not affect reservations.
 
 Kubernetes schedules admitted Pods and enforces limits. The AI lifecycle controller owns desired state, replicas, draining, idle shutdown and storage protection. ARC 0.14.2 owns disposable runners; Argo owns workflow execution. Platform controllers, DNS and operational commands stay outside Kueue.
 
 AI retains 31.25 CPU / 77 GiB and its existing volumes. Each complete runner Pod reserves/limits its reviewed catalog CPU/RAM/scratch budget. Multiple disposable runners share admission, with zero idle runners and no ARC maximum. The shared scratch quota is 240 GiB. Trusted privileged runner/Docker containers use no host filesystem, host socket or host namespace mounts. GitHub fork PRs never run on Talos. The existing App registration key is not mounted into runner Pods; the runner service account has no Kubernetes API token.
+
+## Interactive priority rollout
+
+The management release provisions both application LocalQueues in `homelab-services` against the existing `homelab-compute` ClusterQueue. Kubernetes uses the zero-valued `homelab-nonpreempting` PriorityClass for newly queued compute Pods. Kueue uses a separate `kueue.x-k8s.io/priority-class` label for ordering. Both Kubernetes scheduler preemption and Kueue preemption are disabled for this compute path.
+
+| Work | LocalQueue | Kueue class | Value |
+| --- | --- | --- | ---: |
+| Open WebUI, LiteLLM, Gemini web and generation | homelab-interactive | homelab-interactive | 1000 |
+| Gemini compression and sync | homelab-background | homelab-compute | 0 |
+| ARC runners, Argo execution and existing AI batch | ci, argo, ai | homelab-compute | 0 |
+
+1. Apply the Kueue management release through the protected management workflow before enabling application producers. The management preflight requires idle runners. Verify both LocalQueues, the two workload classes, the scheduler class and the matching admission policy bindings. Check Kubernetes admission policy type-checking warnings and the Kueue webhook health. Existing producers using the old standard label may finish and release quota during the transition.
+2. Add the queue and workload class labels to the approved Deployment and Pod template, select the dedicated service account for that app and set the scheduler class on the Pod template. Declare positive CPU, memory and ephemeral-storage requests on every container. The queue is assigned at Pod admission. Supported owners are the trusted release and standard Deployment/ReplicaSet controllers. System services, gateways and maintenance retain their existing unqueued paths.
+3. Before moving an existing app, stop its producers through the existing ownership and drain flow. Activate producer changes in the protected app release once the management checks pass. Workloads of equal priority normally keep creation-time ordering. Under StrictFIFO, an eligible head that temporarily cannot fit blocks later work. GitHub's upstream queue continues to decide which jobs it dispatches to ARC. Kueue ordering starts when ARC submits an in-cluster workload.
+4. Leave `strategy: StrictFIFO` active until #463 and #464 pass and the #255 starvation regression has evidence. The chart rejects BestEffortFIFO unless the reviewed configuration also sets `backfillSafeguardsReady: true`. Enable both in the same management release as the safeguard. Check the selected class and value on each live Workload, verify an eligible newer interactive workload wins the next suitable quota before a standard waiter, then verify running CI continues without eviction.
+
+Restore StrictFIFO by setting `strategy: StrictFIFO` and `backfillSafeguardsReady: false` through the same protected management release. To roll back an application producer, drain it and scale its queued Deployment to zero first. Then remove the queue and class labels through the trusted app release while it stays stopped. Verify its previous Workloads and reservations have released before reopening the old producer path. Retain the management release and its classes during application rollback so existing runner and Argo templates can still create Pods.
 
 ## Automatic platform recovery
 

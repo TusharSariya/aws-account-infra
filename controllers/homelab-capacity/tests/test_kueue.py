@@ -1,4 +1,4 @@
-from homelab_capacity.kueue import CHECK, admission_patch, dependencies
+from homelab_capacity.kueue import CHECK, admission_patch, dependencies, pending_hosts
 import pytest
 
 
@@ -62,3 +62,16 @@ def test_bad_owned_flavor_stays_pending_without_stopping_other_admissions():
         admission_patch(workload(), {"primary", "secondary"})[-1]["value"][0]["state"]
         == "Ready"
     )
+
+
+@pytest.mark.parametrize("queue_name", ["homelab-interactive", "homelab-background"])
+def test_registered_app_queues_report_pinned_worker_demand(queue_name):
+    w = workload(namespace="homelab-services")
+    w["status"] = {}
+    w["spec"] = {
+        "queueName": queue_name,
+        "podSets": [{"template": {"spec": {"nodeSelector": {"kubernetes.io/hostname": "talos-worker-02"}}}}],
+    }
+    assert pending_hosts(w) == {"secondary"}
+    w["spec"]["queueName"] = "other"
+    assert pending_hosts(w) == set()

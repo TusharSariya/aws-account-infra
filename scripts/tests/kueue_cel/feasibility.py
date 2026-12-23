@@ -45,6 +45,14 @@ def generate():
 
     case("pod", "ordinary Pod", pod(), True)
     case("pod", "48 CPU", pod("48"), False)
+    app_request = req | {"namespace": "homelab-services"}
+    for queue in ("homelab-interactive", "homelab-background"):
+        app = pod()
+        app["metadata"]["labels"]["kueue.x-k8s.io/queue-name"] = queue
+        case("pod", f"registered {queue} request fits", app, True, request=app_request)
+        oversized = copy.deepcopy(app)
+        oversized["spec"]["containers"][0]["resources"]["requests"]["cpu"] = "48"
+        case("pod", f"registered {queue} rejects oversized work", oversized, False, request=app_request)
     case("pod", "full worker", pod("31250m", memory="77Gi"), True)
     case("pod", "exact 37.95 CPU cap", pod("37950m"), True)
     missing = pod()

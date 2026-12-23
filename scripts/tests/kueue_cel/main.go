@@ -3,9 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+
 	"github.com/google/cel-go/cel"
 	"k8s.io/apiserver/pkg/cel/library"
-	"os"
 )
 
 type Expression struct {
@@ -46,7 +47,16 @@ func main() {
 }
 
 func run(in Input) {
-	env, err := cel.NewEnv(cel.Variable("object", cel.DynType), cel.Variable("oldObject", cel.DynType), cel.Variable("request", cel.DynType), cel.Variable("variables", cel.DynType), library.Lists(), library.Quantity())
+	env, err := cel.NewEnv(
+		cel.HomogeneousAggregateLiterals(),
+		cel.ASTValidators(cel.ValidateHomogeneousAggregateLiterals()),
+		cel.Variable("object", cel.DynType),
+		cel.Variable("oldObject", cel.DynType),
+		cel.Variable("request", cel.DynType),
+		cel.Variable("variables", cel.DynType),
+		library.Lists(),
+		library.Quantity(),
+	)
 	must(err)
 	eval := func(expr string, vars map[string]any) any {
 		ast, issues := env.Compile(expr)

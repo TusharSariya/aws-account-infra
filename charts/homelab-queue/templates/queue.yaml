@@ -47,12 +47,18 @@ spec:
     admissionChecks:
       - name: homelab-host-ready
 {{- end }}
+{{- if not (has .Values.strategy (list "StrictFIFO" "BestEffortFIFO")) }}
+{{- fail "strategy must be StrictFIFO or BestEffortFIFO" }}
+{{- end }}
+{{- if and (eq .Values.strategy "BestEffortFIFO") (not .Values.backfillSafeguardsReady) }}
+{{- fail "BestEffortFIFO requires reviewed #463/#464 safeguards and passing #255 regression" }}
+{{- end }}
   queueingStrategy: {{ .Values.strategy }}
   namespaceSelector:
     matchExpressions:
       - key: kubernetes.io/metadata.name
         operator: In
-        values: [homelab-models, homelab-jobs, arc-runners]
+        values: {{ include "homelab-queue.namespaces" . }}
   preemption:
     withinClusterQueue: Never
     reclaimWithinCohort: Never
@@ -83,7 +89,21 @@ apiVersion: kueue.x-k8s.io/v1beta2
 kind: WorkloadPriorityClass
 metadata: {name: homelab-compute}
 value: 0
-description: Equal priority for homelab application compute
+description: Standard priority for CI and batch compute
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata: {name: homelab-interactive}
+value: 1000
+description: Interactive AI Chat and Gemini compute
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: homelab-nonpreempting}
+value: 0
+globalDefault: false
+preemptionPolicy: Never
+description: Disable Kubernetes scheduler preemption for homelab compute
 {{ range .Values.queues }}
 ---
 apiVersion: kueue.x-k8s.io/v1beta2

@@ -59,11 +59,11 @@ spec:
         {{- if $kind.template }}
         [{'spec': dyn({{ $kind.template }}.spec),
           'init': has({{ $kind.template }}.spec.initContainers) ? dyn({{ $kind.template }}.spec.initContainers) : [],
-          'count': 1}]
+          'count': dyn(1)}]
         {{- else }}
         object.spec.podSets.map(s, {'spec': dyn(s.template.spec),
           'init': has(s.template.spec.initContainers) ? dyn(s.template.spec.initContainers) : [],
-          'count': has(s.minCount) ? s.minCount : s.count})
+          'count': dyn(has(s.minCount) ? s.minCount : s.count)})
         {{- end }}
     - name: hosts
       expression: >-
@@ -104,7 +104,7 @@ spec:
             variables.demand{{ $index }}[variables.podsets.indexOf(p)] <= quantity(variables.profiles[h][{{ $resource | quote }}]).asApproximateFloat()))
       messageExpression: >-
         'Requested {{ $resource }} ' + string(variables.demand{{ $index }}.max()) +
-        ' exceeds the maximum eligible retained worker profile {{ range $profile := $profileNames }}{{ $profile }}={{ index $.Values.feasibilityProfiles $profile $resource }} {{ end }}. Resize the Pod or split into independent work.'
+        ' exceeds the maximum eligible retained worker profile {{ range $i, $profile := $profileNames }}{{ if $i }}, {{ end }}{{ $profile }}={{ index $.Values.feasibilityProfiles $profile $resource }}{{ end }}. Resize the Pod or split into independent work.'
     {{- end }}
     - expression: >-
         variables.podsets.all(p, variables.hosts[variables.podsets.indexOf(p)].exists(h,
