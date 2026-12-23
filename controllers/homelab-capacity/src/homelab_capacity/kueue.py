@@ -571,7 +571,8 @@ def unreserved_demand(
             (
                 host
                 for host, queue in LANES.items()
-                if workload["metadata"]["namespace"] in {AGING_NAMESPACE, MODEL_NAMESPACE}
+                if workload["metadata"]["namespace"]
+                in {AGING_NAMESPACE, MODEL_NAMESPACE}
                 and workload["spec"].get("queueName") == queue
             ),
             None,

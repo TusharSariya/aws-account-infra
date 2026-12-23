@@ -45,7 +45,7 @@ def main():
         "secondary": dict(zip(resources, ("34", "93Gi", "100Gi", "100"))),
     }
     headroom = {h: dict(zip(resources, ("2", "11Gi", "9Gi", "3"))) for h in budgets}
-    demand = dict(zip(resources, ("31.25", "77Gi", "12Gi", "1")))
+    demand = dict(zip(resources, ("31.25", "77Gi", "1Gi", "1")))
 
     def obj(kind, name, api="v1", ns=None, spec=None, **extra):
         return {
@@ -308,7 +308,19 @@ def main():
     ci("resident-ci-b", "2")
     reserve_ci("resident-ci-a")
     reserve_ci("resident-ci-b")
-    shape = fields("31.25", "77Gi", "12Gi")
+
+    def model_container(name, cpu, memory, scratch):
+        return fields(cpu, memory, scratch)["containers"][0] | {"name": name}
+
+    shape = fields("31.25", "77Gi", "1Gi") | {
+        "containers": [
+            model_container("ollama", "29500m", "64Gi", "256Mi"),
+            model_container("odysseus", "1", "8Gi", "256Mi"),
+            model_container("chroma", "500m", "4Gi", "256Mi"),
+            model_container("searx", "250m", "1Gi", "256Mi"),
+        ],
+        "initContainers": [model_container("configure-search", "100m", "64Mi", "16Mi")],
+    }
     deployment = obj(
         "Deployment",
         "ai-runtime",

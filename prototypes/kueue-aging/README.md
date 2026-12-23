@@ -225,11 +225,13 @@ Workload stop claiming the lane.
 Run the Deployment fixture only in a fresh disposable cluster using the
 pinned Kueue chart and manager above. The fixture uses the normal
 `homelab-models/ai` and `arc-runners/ci` routes with real Deployment and
-Pod controllers and synthetic terminal statuses. Its 31.25 CPU,
-77 GiB memory and 12 GiB scratch request is a near-full-worker regression
-shape on a synthetic feasible Worker 02. It is separate from the sizing
-and owner review of the retained production Deployment. The fixture Pods
-have no matching worker in Kind, so no application or runner executes.
+Pod controllers and synthetic terminal statuses. Four regular containers
+and one sequential init container reproduce the dormant Deployment's
+effective 31.25 CPU, 77 GiB memory, and 1 GiB ephemeral storage request on
+a synthetic Worker 02 with a sufficient measured budget. The fixture
+Pods have no matching worker in Kind, so no application or runner
+executes. The recorded Worker 02 budget and required minimum appear in
+the [shared queue rollout runbook](../../docs/runbooks/shared-kueue-rollout.md#deployment-capacity-for-255).
 
 ```sh
 scratch="$(mktemp -d)"

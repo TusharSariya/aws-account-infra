@@ -1,6 +1,9 @@
 from copy import deepcopy
+from decimal import Decimal
 from unittest.mock import Mock
 
+from homelab_capacity import aging_quota
+from homelab_capacity.aging import JOURNAL, observe_batch_protection
 from homelab_capacity.aging_deployment import (
     ADMISSION_GATE,
     GATE_ANNOTATION,
@@ -11,6 +14,10 @@ from homelab_capacity.aging_deployment import (
     deployment_handoff,
     deployment_source,
 )
+from homelab_capacity.config import INVENTORY
+from homelab_capacity.feasibility import podset_requests
+from homelab_capacity.journal import Journal
+from homelab_capacity.kueue import unreserved_demand
 
 
 def fixture():
@@ -103,3 +110,128 @@ def test_deployment_handoff_routes_only_the_selected_gated_pod_then_waits_for_ku
             "path": "/metadata/annotations/kueue.x-k8s.io~1admission-gated-by",
         }
     ]
+
+
+def test_pinned_ai_runtime_requires_measured_capacity_after_reserve(
+    tmp_path, monkeypatch
+):
+    wl, objects = fixture()
+    resources = ("cpu", "memory", "ephemeral-storage", "pods")
+
+    def budget(*amounts):
+        return dict(zip(resources, amounts, strict=True))
+
+    def container(name, cpu, memory, scratch):
+        return {
+            "name": name,
+            "resources": {
+                "requests": dict(
+                    zip(resources[:3], (cpu, memory, scratch), strict=True)
+                )
+            },
+        }
+
+    podset = wl["spec"]["podSets"][0]
+    podset["template"] = {
+        "spec": {
+            "nodeSelector": {"kubernetes.io/hostname": INVENTORY["secondary"]["node"]},
+            "containers": [
+                container("ollama", "29500m", "64Gi", "256Mi"),
+                container("odysseus", "1", "8Gi", "256Mi"),
+                container("chroma", "500m", "4Gi", "256Mi"),
+                container("searx", "250m", "1Gi", "256Mi"),
+            ],
+            "initContainers": [container("configure-search", "100m", "64Mi", "16Mi")],
+        }
+    }
+    assert podset_requests(podset) == budget(Decimal("31.25"), 77 * 2**30, 2**30, 1)
+    objects["workloads"] = [wl]
+    measured = {
+        "primary": budget("37.830", "117212614656", "253081254609", "107"),
+        "secondary": budget("28.730", "76813115392", "1112881587537", "92"),
+    }
+    raw = {
+        "primary": budget("37950m", "114793124Ki", "306828856017", "110"),
+        "secondary": budget("37950m", "98278088Ki", "1157142799697", "110"),
+    }
+    profiles = {entry["node"]: raw[host] for host, entry in INVENTORY.items()}
+    objects["nodes"] = [
+        {
+            "metadata": {"name": name, "labels": {"kubernetes.io/hostname": name}},
+            "status": {
+                "conditions": [{"type": "Ready", "status": "True"}],
+                "allocatable": capacity,
+            },
+        }
+        for name, capacity in profiles.items()
+    ]
+    reserve = {host: budget("2", "11Gi", "9Gi", "3") for host in measured}
+    journal = Journal(tmp_path / "state")
+    reviewed = [{"name": "ai-runtime", "serviceAccount": "default"}]
+    kube = Mock()
+    kube.get.return_value = {"data": {}}
+    quotas = Mock(return_value=True)
+    grant = Mock(return_value=None)
+    monkeypatch.setattr(aging_quota, "reconcile_shared_quotas", quotas)
+    monkeypatch.setattr(aging_quota, "reserve_deployment_grant", grant)
+
+    def reconcile(budgets):
+        aging_quota.reconcile_native_aging(
+            kube,
+            objects,
+            budgets,
+            reserve,
+            plan=None,
+            ready=budgets.keys(),
+            profiles=profiles,
+            deployments=reviewed,
+        )
+
+    def observe(budgets, now):
+        return observe_batch_protection(
+            journal,
+            objects,
+            budgets,
+            registry_ready=True,
+            headroom=reserve,
+            now=now,
+            profiles=profiles,
+            native_only=True,
+            deployments=reviewed,
+        )
+
+    assert unreserved_demand(objects, measured, profiles=profiles) == set()
+    assert (
+        unreserved_demand(objects, measured, profiles=profiles, headroom=reserve)
+        == set()
+    )
+    assert observe(measured, now=100) is None
+    assert observe(measured, now=2000) is None
+    assert journal.read(JOURNAL)["firstEligible"] == {}
+    assert journal.read(JOURNAL)["selection"] == {}
+    reconcile(measured)
+    assert quotas.call_args.kwargs["selected"] is None
+    grant.assert_not_called()
+
+    restored = measured | {"secondary": budget("33.25", "88Gi", "10Gi", "4")}
+    for resource, too_small in budget(
+        "33.249", str(88 * 2**30 - 1), "10239Mi", "3"
+    ).items():
+        short = restored | {"secondary": restored["secondary"] | {resource: too_small}}
+        assert (
+            unreserved_demand(objects, short, profiles=profiles, headroom=reserve)
+            == set()
+        )
+        assert observe(short, now=2050) is None
+        assert journal.read(JOURNAL)["firstEligible"] == {}
+
+    assert unreserved_demand(
+        objects, restored, profiles=profiles, headroom=reserve
+    ) == {"secondary"}
+    assert observe(restored, now=2100) is None
+    assert journal.read(JOURNAL)["firstEligible"] == {"wl": 2100}
+
+    reconcile(restored)
+    assert quotas.call_args.kwargs["selected"] == "secondary"
+    assert quotas.call_args.kwargs["requests"] == podset_requests(podset)
+    grant.assert_called_once_with(kube, wl, objects["pods"][0], "secondary")
