@@ -52,6 +52,15 @@ interactive PodSet can use protected capacity when its queue, priority and
 toleration match. Standard work uses the remaining flavor and can still
 prefer an awake worker when it fits there.
 
+Grouped Chat checks the full Pod request and existing reservations before
+pinning a stopped Deployment to a worker. It prefers an eligible awake
+worker with a fresh capacity sample. A sleeping target must have a safe
+pre-sleep budget. The resulting Kueue Workload remains responsible for the
+cold-wake request. If a grouped startup waits five minutes before submission without new gateway
+activity, the coordinator retires the pending startup, records the consumed
+activity and releases the temporary startup fence. Changing an
+existing Chat owner still requires confirmed isolation.
+
 Deploy the alias-aware coordinator before introducing the closed protected
 flavors. The flavor opt-in installs admission policies for Pod and producer
 templates, including native Jobs and ARC runner templates. A trusted release

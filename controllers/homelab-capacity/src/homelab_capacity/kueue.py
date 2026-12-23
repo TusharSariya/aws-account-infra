@@ -3,10 +3,11 @@
 from collections import defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal
+import time
 
 from .aging_native import LANES
 from .aging_native import NAMESPACE as AGING_NAMESPACE
-from .capacity import quantity
+from .capacity import quantity, requests
 from .config import INVENTORY
 from .effective import RESOURCES
 from .roles import SERVICE_HOST, WAKE_ORDER
@@ -19,6 +20,7 @@ PROTECTED_FLAVORS = {
 }
 FLAVORS = STANDARD_FLAVORS | PROTECTED_FLAVORS
 PROTECTED_TAINT = "homelab.tfdraw.dev/interactive-headroom"
+STATELESS_POOL = "homelab.tfdraw.dev/stateless-compute"
 
 
 def interactive_priority(workload):
@@ -403,6 +405,84 @@ def free_flavor_capacity(standard, budget, headroom, usage):
             (standard, protected, reserve),
         )
     }
+
+
+def interactive_fits(host, template, budget, headroom, usage):
+    if not all(resource in budget for resource in RESOURCES):
+        return False
+    standard = next(
+        flavor for flavor, worker in STANDARD_FLAVORS.items() if worker == host
+    )
+    free = free_flavor_capacity(standard, budget, headroom, usage)
+    return any(
+        (flavor not in PROTECTED_FLAVORS or tolerates_interactive_headroom(template))
+        and all(
+            (1 if resource == "pods" else requests(template, resource))
+            <= available[resource]
+            for resource in RESOURCES
+        )
+        for flavor, available in free.items()
+    )
+
+
+def startup_budgets(control, workers, observations):
+    """Return fresh awake budgets before eligible workers' safe pre-sleep budgets."""
+    awake, sleeping = [], []
+    pool = control.config.get("capacity", {}).get("pool", {})
+    for host in WAKE_ORDER:
+        obs, node = observations.get(host), workers.get(host)
+        state = control.states[host]
+        if (
+            not obs
+            or not node
+            or not obs.identity_ok
+            or not obs.complete
+            or obs.maintenance
+            or state.paused
+            or state.shutdown_requested
+            or state.pending
+            or state.phase in {"blocked", "draining", "stopping"}
+            or control.config["modes"][host] != "automatic"
+            or node["metadata"].get("labels", {}).get(STATELESS_POOL) != "true"
+            or node["metadata"].get("deletionTimestamp")
+        ):
+            continue
+        if any(
+            c["type"] in {"MemoryPressure", "DiskPressure", "PIDPressure"}
+            and c["status"] == "True"
+            for c in node.get("status", {}).get("conditions", [])
+        ):
+            continue
+        if node.get("spec", {}).get("unschedulable"):
+            saved = control.journal.read(host + "-platform.json", {})
+            if obs.power != "off" or not owns_sleep_cordon(node, saved):
+                continue
+        sample = control.journal.read(host + "-capacity.json", {})
+        limits = pool.get("feasibilityProfiles", {})
+        bounds = (
+            limits.get(node["metadata"]["name"], {}),
+            node.get("status", {}).get("allocatable", {}),
+        )
+        measured = {
+            r: min(
+                [
+                    quantity(value),
+                    *(quantity(bound[r]) for bound in bounds if r in bound),
+                ]
+            )
+            for r, value in sample.get("quotas", {}).items()
+        }
+        if (
+            obs.power == "on"
+            and obs.ready
+            and 0 <= time.time() - sample.get("observed_at", 0) <= 30
+        ):
+            awake.append((host, measured))
+        elif obs.power == "off" and (not obs.mains_transition or obs.cloud_healthy):
+            # Off workers cannot produce a fresh measurement. Their last safe
+            # budget only permits boot; admission still needs a fresh sample.
+            sleeping.append((host, measured))
+    return awake + sleeping
 
 
 def unreserved_demand(
