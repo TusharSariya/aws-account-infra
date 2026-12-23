@@ -74,3 +74,6 @@ openWebui:
 
 # Enable together only through the reviewed migration release.
 portable: false
+
+# Requires the reviewed shared Kueue policy and a drained portable release.
+groupedAdmission: false

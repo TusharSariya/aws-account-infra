@@ -64,7 +64,8 @@ Kueue can reserve capacity for it.
 Keep per-worker profiles empty while verifying the policies and supported
 producers. Inspect or drain queued work created before the policy was
 installed because Kubernetes does not revalidate existing objects. Verify
-the existing direct Workload and binding controls. Before assigning measured profiles, verify
+the existing direct Workload and binding controls. Before assigning measured
+profiles, verify
 the actual startup requests and peaks, class-aware wake and feasibility,
 large waiting work, and allowed overflow on worker 01. The initial sizing
 and fixture evidence are tracked in #459 and #492.

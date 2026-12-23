@@ -19,6 +19,7 @@ spec:
         - port: {{ .Values.openWebui.port }}
           protocol: TCP
   egress:
+    {{- if not .Values.groupedAdmission }}
     - to:
         - podSelector:
             matchLabels:
@@ -26,6 +27,7 @@ spec:
       ports:
         - port: {{ .Values.litellm.port }}
           protocol: TCP
+    {{- end }}
     - to:
         - namespaceSelector:
             matchLabels:
