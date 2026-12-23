@@ -19,13 +19,15 @@ class ActiveStorageTest(unittest.TestCase):
         cls.scratch = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.scratch.cleanup)
         cls.root = Path(cls.scratch.name)
-        for role in ("web", "recovery"):
+        active_roles = ("web", "recovery")
+        catalog_roles = ("writer", "monitor", "restore")
+        for role in (*active_roles, *catalog_roles):
             for component in ("issuer", "leaf"):
                 pin = cls.root / f"{role}-{component}.pin"
                 pin.write_text(f"disposable-{role}-{component}\n")
                 pin.chmod(0o600)
             result = cls.invoke(
-                "issue", "--role", role, "--suffix", "fixture", "--directory", cls.root / role,
+                "issue", "--group", "active" if role in active_roles else "catalog", "--role", role, "--suffix", "fixture", "--directory", cls.root / role,
                 "--issuer-pass-file", cls.root / f"{role}-issuer.pin",
                 "--leaf-pass-file", cls.root / f"{role}-leaf.pin",
             )
@@ -36,6 +38,17 @@ class ActiveStorageTest(unittest.TestCase):
         if result.returncode:
             raise RuntimeError(result.stderr)
         cls.input = cls.payload.read_text()
+        cls.catalog_payload = cls.root / "catalog-input.json"
+        options = []
+        for role in catalog_roles:
+            options.extend([
+                f"--{role}-issuer", cls.root / role / "issuer.pem",
+                f"--{role}-leaf", cls.root / role / "leaf.pem",
+            ])
+        result = cls.invoke("catalog-public-input", *options, "--enable-writer", "--output", cls.catalog_payload)
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+        cls.catalog_input = cls.catalog_payload.read_text()
 
     @classmethod
     def invoke(cls, *args, env=None):
@@ -60,7 +73,13 @@ class ActiveStorageTest(unittest.TestCase):
         self.assertTrue(data["web"]["enabled"])
         self.assertFalse(data["recovery"]["enabled"])
         self.assertNotIn("PRIVATE KEY", self.input)
-        for role in data:
+        catalog = json.loads(self.catalog_input)
+        self.assertEqual(set(catalog), {"writer", "monitor", "restore"})
+        self.assertEqual(len({role["ca_pem"] for role in (*data.values(), *catalog.values())}), 5)
+        for role, config in catalog.items():
+            self.assertEqual(config["enabled"], role == "writer")
+            self.assertEqual(config["allowed_names"], [f"gemini-catalog-{role}-fixture"])
+        for role in (*data, *catalog):
             for component in ("issuer", "leaf"):
                 key = self.root / role / f"{component}.encrypted.pem"
                 self.assertTrue(key.read_text().startswith("-----BEGIN ENCRYPTED PRIVATE KEY-----\n"))
@@ -76,7 +95,7 @@ class ActiveStorageTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.payload.read_text(), self.input)
 
-    def protected_run(self, raw, actions, fail=False):
+    def protected_run(self, raw, actions, fail=False, catalog="", override=False):
         with tempfile.TemporaryDirectory(dir=self.root) as directory:
             root = Path(directory)
             fake = root / "tofu"
@@ -86,12 +105,20 @@ class ActiveStorageTest(unittest.TestCase):
                 "import json, os, pathlib, sys\n"
                 "command = sys.argv[2]\n"
                 "assert 'GEMINI_ACTIVE_STORAGE' not in os.environ\n"
+                "assert 'GEMINI_CATALOG_BACKUP' not in os.environ\n"
                 "assert 'TF_LOG_CORE' not in os.environ\n"
                 "config = os.environ.get('TF_VAR_gemini_active_storage', '')\n"
+                "catalog = os.environ.get('TF_VAR_gemini_catalog_backup', '')\n"
                 "with pathlib.Path(os.environ['CALLS']).open('a') as calls:\n"
-                "    print(command, bool(config), file=calls)\n"
+                "    print(command, bool(config), bool(catalog), file=calls)\n"
                 "if command == 'show':\n"
-                "    print(json.dumps({'resource_changes': [{'change': {'actions': json.loads(os.environ['ACTIONS'])}}]}))\n"
+                "    variables = {\n"
+                "        'gemini_active_storage': {'value': json.loads(config or 'null')},\n"
+                "        'gemini_catalog_backup': {'value': json.loads(catalog or 'null')},\n"
+                "    }\n"
+                "    if os.environ['OVERRIDE'] == '1':\n"
+                "        variables['gemini_catalog_backup']['value'] = {}\n"
+                "    print(json.dumps({'variables': variables, 'resource_changes': [{'change': {'actions': json.loads(os.environ['ACTIONS'])}}]}))\n"
                 "else:\n"
                 f"    print({SENTINEL!r}, file=sys.stderr)\n"
                 "    if os.environ['FAIL'] == '1':\n"
@@ -105,8 +132,10 @@ class ActiveStorageTest(unittest.TestCase):
                 "CALLS": str(calls),
                 "ACTIONS": json.dumps(actions),
                 "FAIL": str(int(fail)),
+                "OVERRIDE": str(int(override)),
                 "TF_LOG_CORE": "TRACE",
                 "GEMINI_ACTIVE_STORAGE": raw,
+                "GEMINI_CATALOG_BACKUP": catalog,
             }
             result = self.invoke("protected-apply", "--directory", root, "--var-file", "test.tfvars", env=env)
             self.assertNotIn(SENTINEL, result.stdout + result.stderr)
@@ -117,13 +146,13 @@ class ActiveStorageTest(unittest.TestCase):
     def test_protected_plan_passes_input_only_to_tofu(self):
         result, calls = self.protected_run(self.input, ["create"])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["plan True", "show True", "apply True"])
+        self.assertEqual(calls, ["plan True False", "show True False", "apply True False"])
 
     def test_missing_secret_and_replacement_never_apply(self):
         for actions in (["delete"], ["create", "delete"], ["delete", "create"]):
             result, calls = self.protected_run("", actions)
             self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(calls, ["plan False", "show False"])
+            self.assertEqual(calls, ["plan False False", "show False False"])
 
     def test_invalid_input_never_invokes_tofu(self):
         result, calls = self.protected_run(SENTINEL, ["no-op"])
@@ -133,4 +162,31 @@ class ActiveStorageTest(unittest.TestCase):
     def test_protected_plan_failure_does_not_expose_diagnostics(self):
         result, calls = self.protected_run(self.input, ["no-op"], fail=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(calls, ["plan True"])
+        self.assertEqual(calls, ["plan True False"])
+
+    def test_joint_protected_plan(self):
+        result, calls = self.protected_run(self.input, ["create"], catalog=self.catalog_input)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["plan True True", "show True True", "apply True True"])
+
+    def test_missing_catalog_secret_never_applies_deletions(self):
+        result, calls = self.protected_run(self.input, ["delete"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, ["plan True False", "show True False"])
+
+    def test_reject_catalog_without_active_and_issuers_shared_between_roles(self):
+        result, calls = self.protected_run("", ["no-op"], catalog=self.catalog_input)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+
+        catalog = json.loads(self.catalog_input)
+        catalog["writer"]["ca_pem"] = json.loads(self.input)["web"]["ca_pem"]
+        result, calls = self.protected_run(self.input, ["no-op"], catalog=json.dumps(catalog))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+
+    def test_checked_in_override_would_never_apply(self):
+        result, calls = self.protected_run(self.input, ["create"], override=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("differs from protected configuration", result.stderr)
+        self.assertEqual(calls, ["plan True False", "show True False"])

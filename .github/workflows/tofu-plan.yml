@@ -91,11 +91,12 @@ jobs:
           set -o pipefail
           extra=()
           if [[ '${{ matrix.unit.id }}' == aws-staging-homelab-recovery ]]; then
-            # Active storage requires prod environment inputs. Excluding its
-            # root resources also excludes dependent roles and bucket controls.
+            # The prod input is required for these roots and their dependents.
             extra+=(-exclude=aws_s3_bucket.gemini_active
                     -exclude=aws_iam_policy.gemini_active
-                    -exclude=aws_rolesanywhere_trust_anchor.gemini_active)
+                    -exclude=aws_rolesanywhere_trust_anchor.gemini_active
+                    -exclude=aws_iam_policy.gemini_catalog_backup
+                    -exclude=aws_rolesanywhere_trust_anchor.gemini_catalog_backup)
           fi
           tofu plan -input=false -no-color -lock-timeout=5m \
             -var-file="$GITHUB_WORKSPACE/${{ matrix.unit.var_file }}" \

@@ -14,7 +14,14 @@ import sys
 import tempfile
 
 
-ROLES = ("web", "recovery")
+ROLE_GROUPS = {
+    "active": ("web", "recovery"),
+    "catalog": ("writer", "monitor", "restore"),
+}
+INPUTS = {
+    "active": ("GEMINI_ACTIVE_STORAGE", "TF_VAR_gemini_active_storage"),
+    "catalog": ("GEMINI_CATALOG_BACKUP", "TF_VAR_gemini_catalog_backup"),
+}
 NAME_SUFFIX = r"[a-z0-9][a-z0-9-]{0,31}"
 CERTIFICATE = re.compile(r"-----BEGIN CERTIFICATE-----\s+([A-Za-z0-9+/=\s]+?)\s+-----END CERTIFICATE-----")
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,7 +45,7 @@ def run(args, *, env=None, data=None):
     return result.stdout
 
 
-def public_config(raw):
+def public_config(raw, group):
     def unique_pairs(pairs):
         result = {}
         for key, value in pairs:
@@ -48,8 +55,8 @@ def public_config(raw):
         return result
 
     configs = json.loads(raw, object_pairs_hook=unique_pairs)
-    if not isinstance(configs, dict) or set(configs) != set(ROLES):
-        raise ValueError("Configuration requires web and recovery")
+    if not isinstance(configs, dict) or set(configs) != set(ROLE_GROUPS[group]):
+        raise ValueError("Configuration must include every role in the selected identity group")
     issuers = set()
     for role, config in configs.items():
         if not isinstance(config, dict) or set(config) != {"ca_pem", "allowed_names", "enabled"}:
@@ -59,17 +66,18 @@ def public_config(raw):
             raise ValueError("A single public PEM certificate is required per role")
         der = ssl.PEM_cert_to_DER_cert(pem.strip())
         if der in issuers:
-            raise ValueError("Web and recovery must use separate issuers")
+            raise ValueError("Each role must use a separate issuer")
         issuers.add(der)
         names = config["allowed_names"]
         if (
             not isinstance(config["enabled"], bool)
             or not isinstance(names, list)
             or not 1 <= len(names) <= 2
-            or not all(isinstance(name, str) and re.fullmatch(f"gemini-active-{role}-{NAME_SUFFIX}", name) for name in names)
+            or not all(isinstance(name, str) and re.fullmatch(f"gemini-{group}-{role}-{NAME_SUFFIX}", name) for name in names)
             or len(set(names)) != len(names)
         ):
             raise ValueError("Invalid role, subject, or activation flag")
+        config["allowed_names"] = sorted(names)
         # The PEM shape alone does not prove its payload is an X.509 certificate.
         run(["openssl", "x509", "-noout", "-checkend", "0"], data=pem.encode())
     return configs
@@ -87,6 +95,8 @@ def pass_file(path):
 
 
 def issue(args):
+    if args.role not in ROLE_GROUPS[args.group]:
+        raise ValueError("Role does not belong to the selected identity group")
     if not re.fullmatch(NAME_SUFFIX, args.suffix):
         raise ValueError("Invalid leaf subject suffix")
     issuer_pass = pass_file(args.issuer_pass_file)
@@ -101,7 +111,7 @@ def issue(args):
     ca_key = str(dest / "issuer.encrypted.pem")
     leaf = str(dest / "leaf.pem")
     leaf_key = str(dest / "leaf.encrypted.pem")
-    name = f"gemini-active-{args.role}-{args.suffix}"
+    name = f"gemini-{args.group}-{args.role}-{args.suffix}"
     os.umask(0o077)
     try:
         with tempfile.TemporaryDirectory(dir=dest) as draft:
@@ -112,7 +122,7 @@ def issue(args):
                 run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
                      "-aes-256-cbc", "-pass", pin, "-out", key])
             run(["openssl", "req", "-new", "-x509", "-sha256", "-days", "730",
-                 "-key", ca_key, "-passin", issuer_pass, "-subj", f"/CN=gemini-active-{args.role}-issuer",
+                 "-key", ca_key, "-passin", issuer_pass, "-subj", f"/CN=gemini-{args.group}-{args.role}-issuer",
                  "-config", str(ext), "-extensions", "issuer", "-out", ca])
             run(["openssl", "req", "-new", "-sha256", "-key", leaf_key, "-passin", leaf_pass,
                  "-subj", f"/CN={name}", "-out", csr])
@@ -125,12 +135,12 @@ def issue(args):
         raise
 
 
-def config_from_leaf(role, issuer, leaves, enabled):
+def config_from_leaf(group, role, issuer, leaves, enabled):
     names = []
     for leaf in leaves:
         run(["openssl", "verify", "-purpose", "sslclient", "-CAfile", str(issuer), str(leaf)])
         subject = run(["openssl", "x509", "-in", str(leaf), "-noout", "-subject", "-nameopt", "RFC2253"]).decode().strip()
-        if not subject.startswith(f"subject=CN=gemini-active-{role}-"):
+        if not subject.startswith(f"subject=CN=gemini-{group}-{role}-"):
             raise ValueError("Certificate subject does not match the designated role")
         names.append(subject.removeprefix("subject=CN="))
     return {"ca_pem": issuer.read_text(), "allowed_names": names, "enabled": enabled}
@@ -138,12 +148,12 @@ def config_from_leaf(role, issuer, leaves, enabled):
 
 def write_public_input(args):
     data = {
-        role: config_from_leaf(role, getattr(args, f"{role}_issuer"), getattr(args, f"{role}_leaf"),
+        role: config_from_leaf(args.group, role, getattr(args, f"{role}_issuer"), getattr(args, f"{role}_leaf"),
                                getattr(args, f"enable_{role}"))
-        for role in ROLES
+        for role in ROLE_GROUPS[args.group]
     }
     serialized = json.dumps(data)
-    public_config(serialized)
+    public_config(serialized, args.group)
     output = args.output.resolve()
     if output.is_relative_to(ROOT):
         raise ValueError("Keep protected CI input outside the repository")
@@ -154,20 +164,42 @@ def write_public_input(args):
 
 def protected_apply(args):
     env = os.environ.copy()
-    raw = env.pop("GEMINI_ACTIVE_STORAGE", "")
-    env.pop("TF_VAR_gemini_active_storage", None)
+    configs = {}
+    for group, (secret, variable) in INPUTS.items():
+        raw = env.pop(secret, "")
+        env.pop(variable, None)
+        if raw:
+            configs[group] = public_config(raw, group)
+            env[variable] = json.dumps(configs[group])
+    if "catalog" in configs and "active" not in configs:
+        raise ValueError("Catalog backup requires the active storage input")
+    issuers = [
+        ssl.PEM_cert_to_DER_cert(role["ca_pem"].strip())
+        for config in configs.values() for role in config.values()
+    ]
+    if len(issuers) != len(set(issuers)):
+        raise ValueError("Each role must use a separate issuer")
     # Ignore ambient ToFu tracing and injected arguments in this protected path.
     for name in tuple(env):
         if name.startswith(("TF_LOG", "TF_CLI_ARGS", "TOFU_LOG")):
             del env[name]
-    if raw:
-        env["TF_VAR_gemini_active_storage"] = json.dumps(public_config(raw))
     tofu = ["tofu", f"-chdir={args.directory}"]
     with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as temp:
         plan = str(Path(temp) / "plan")
         run(tofu + ["plan", "-input=false", "-no-color", "-lock-timeout=60s", "-var", "aws_profile=",
                     "-var-file", str(args.var_file), "-out", plan], env=env)
-        changes = json.loads(run(tofu + ["show", "-json", plan], env=env))["resource_changes"]
+        saved = json.loads(run(tofu + ["show", "-json", plan], env=env))
+        variables = saved.get("variables", {})
+        for group, (_, variable) in INPUTS.items():
+            planned = variables.get(variable.removeprefix("TF_VAR_"), {}).get("value")
+            expected = configs.get(group)
+            if planned is not None and expected is not None:
+                # OpenTofu serializes each input set as an array.
+                for role in planned.values():
+                    role["allowed_names"].sort()
+            if planned != expected:
+                raise ValueError("Recovery plan input differs from protected configuration")
+        changes = saved.get("resource_changes", [])
         if any("delete" in item["change"]["actions"] for item in changes):
             raise ValueError("Recovery plan proposes a deletion or replacement")
         if any(item["change"]["actions"] != ["no-op"] for item in changes):
@@ -182,18 +214,20 @@ def main():
     commands = parser.add_subparsers(required=True)
     command = commands.add_parser("issue")
     command.set_defaults(action=issue)
-    command.add_argument("--role", choices=ROLES, required=True)
+    command.add_argument("--group", choices=ROLE_GROUPS, default="active")
+    command.add_argument("--role", choices=tuple(role for roles in ROLE_GROUPS.values() for role in roles), required=True)
     command.add_argument("--suffix", required=True)
     command.add_argument("--directory", type=Path, required=True)
     command.add_argument("--issuer-pass-file", type=Path, required=True)
     command.add_argument("--leaf-pass-file", type=Path, required=True)
-    command = commands.add_parser("public-input")
-    command.set_defaults(action=write_public_input)
-    for role in ROLES:
-        command.add_argument(f"--{role}-issuer", type=Path, required=True)
-        command.add_argument(f"--{role}-leaf", type=Path, required=True, action="append")
-        command.add_argument(f"--enable-{role}", action="store_true")
-    command.add_argument("--output", type=Path, required=True)
+    for group, name in (("active", "public-input"), ("catalog", "catalog-public-input")):
+        command = commands.add_parser(name)
+        command.set_defaults(action=write_public_input, group=group)
+        for role in ROLE_GROUPS[group]:
+            command.add_argument(f"--{role}-issuer", type=Path, required=True)
+            command.add_argument(f"--{role}-leaf", type=Path, required=True, action="append")
+            command.add_argument(f"--enable-{role}", action="store_true")
+        command.add_argument("--output", type=Path, required=True)
     command = commands.add_parser("protected-apply")
     command.set_defaults(action=protected_apply)
     command.add_argument("--directory", type=Path, required=True)
@@ -201,11 +235,12 @@ def main():
     args = parser.parse_args()
     try:
         args.action(args)
-    except (ValueError, OSError, KeyError) as error:
+    except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
         # Never forward parsed values, raw JSON, subprocess output or filenames.
         print("Gemini active storage operation failed. Check input shape, custody files, and plan safety.", file=sys.stderr)
         if isinstance(error, ValueError) and str(error) in {
             "Recovery plan proposes a deletion or replacement",
+            "Recovery plan input differs from protected configuration",
         }:
             print(str(error), file=sys.stderr)
         return 1

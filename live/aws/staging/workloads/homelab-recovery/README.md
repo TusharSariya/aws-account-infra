@@ -162,7 +162,33 @@ are disabled unless `public-input` receives `--enable-web` or
 
 Public pull request plans exclude the active-storage resources and their
 dependents. The protected apply job validates the input, builds a fresh saved
-plan under runner scratch, blocks deletions and replacements, and applies that
+plan under runner scratch, and checks that its effective inputs match the
+protected values. It blocks deletions and replacements before applying that
 plan. It publishes only a change/no-change status and removes the temporary
 plan. A missing secret after initial provisioning cannot delete the resources.
 Retain the protected secret while the active-storage stack is enrolled.
+
+### Stage catalog backup identities
+
+Use the same offline process for private catalog backups. Issue three separate
+issuer and leaf pairs with `issue --group catalog --role writer`,
+`issue --group catalog --role monitor` and `issue --group catalog --role restore`.
+Use independent custody directories and passphrase files for each pair. Keep
+the restore key and its passphrase in operator custody.
+
+```sh
+python3 scripts/gemini-active-storage.py catalog-public-input \
+  --writer-issuer "$CUSTODY/writer/issuer.pem" --writer-leaf "$CUSTODY/writer/leaf.pem" \
+  --monitor-issuer "$CUSTODY/monitor/issuer.pem" --monitor-leaf "$CUSTODY/monitor/leaf.pem" \
+  --restore-issuer "$CUSTODY/restore/issuer.pem" --restore-leaf "$CUSTODY/restore/leaf.pem" \
+  --output "$CUSTODY/catalog-input.json"
+```
+
+Upload the catalog input as the separate `prod` environment secret
+`GEMINI_CATALOG_BACKUP` when the approved backup deployment is ready. The
+writer, monitor and restore profiles are disabled unless their individual
+`--enable-*` flags are supplied. Catalog enrollment requires
+`GEMINI_ACTIVE_STORAGE` in the same protected plan, with distinct issuers
+across all five roles. Retain both secrets while catalog backup is enrolled.
+Omitting either input cannot remove an enrolled role. Disable issuance by
+setting the relevant flag to false while keeping its public configuration.
