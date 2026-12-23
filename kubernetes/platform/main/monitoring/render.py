@@ -367,6 +367,27 @@ def render():
             ],
         },
     )
+    add(
+        "NetworkPolicy",
+        "gemini-backup-alert-ingress",
+        {
+            "podSelector": {"matchLabels": {"app": "alertmanager"}},
+            "policyTypes": ["Ingress"],
+            "ingress": [
+                {
+                    "from": [
+                        {
+                            "namespaceSelector": {
+                                "matchLabels": {"kubernetes.io/metadata.name": "homelab-services"}
+                            },
+                            "podSelector": {"matchLabels": {"app": "gemini-backup-monitor"}},
+                        }
+                    ],
+                    "ports": [{"protocol": "TCP", "port": 9093}],
+                }
+            ],
+        },
+    )
     return {"apiVersion": "v1", "kind": "List", "items": objects}
 
 

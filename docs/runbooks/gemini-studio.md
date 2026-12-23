@@ -115,9 +115,42 @@ Approve representative archive retrieval separately. Keep production and
 historical claims fenced from rehearsal. Record sanitized evidence in
 [#443](https://github.com/TusharSariya/aws-account-infra/issues/443).
 
-An isolated fixture rehearsal verifies tooling. A scheduled full protection
-point, independent freshness alert and off-site restore remain separate
-acceptance checks for the 24-hour objective.
+### Scheduled protection
+
+Stage a verified private web and sync release containing full-generation
+support. Leave `fullBackup.enabled` disabled until the active inventory,
+write barrier, budget and restore rehearsal are reviewed. Set the public age
+recipient, maximum input and encrypted output bytes, and the three immutable
+recovery configuration revisions. Keep the recovery private key off the
+cluster. The worker uses its existing conditional catalog writer. Verify
+bucket versioning, retention and projected Standard storage cost for captures
+every 12 hours and at each sleep. Keep both claims throughout rollout.
+
+An enabled web process admits traffic only after its awake marker is stored.
+The active timer runs at startup and after 12 hours. It fences web and codec
+admission, waits for admitted writers, checkpoints SQLite and captures the
+two durable roots. A coordinator drain remains pending through that capture
+and until the quiesced marker confirms the exact completed generation. If
+sleep is canceled, Studio stores a new awake marker before it resumes writes.
+Sustained capture failures remain visible and block coordinated sleep. Check
+upload time and idle maintenance impact against the measured byte budget.
+
+Provide the control-plane monitor with the dedicated `gemini-recovery-monitor`
+Secret containing `bucket`, a Roles Anywhere `config`, and its credential
+material. Its read-only identity requires `s3:ListBucket` restricted to
+`v1/catalog/full-`, plus `s3:GetObject` and `s3:GetObjectVersion` restricted
+to the complete and state record keys in that prefix. The monitor does not
+need payload access or decryption material. Install the reviewed monitoring
+ingress policy and confirm `GeminiFullBackupUnhealthy` reaches the private
+Alertmanager UI. The monitor polls every 15 minutes, alerts on failures or an
+active capture older than 24 hours, and records a verified quiesced generation
+as unchanged during sleep. It alerts again before the 30-day retention
+window expires. Alertmanager in this environment has local UI routing.
+
+An isolated fixture rehearsal verifies tooling. A live run still needs to
+verify the real writer barrier, planned drain and freshness transitions, and
+restore the exact completion version with a separate recovery operator.
+Record evidence in #443 before accepting the 24-hour objective.
 
 ### Catalog-only recovery
 

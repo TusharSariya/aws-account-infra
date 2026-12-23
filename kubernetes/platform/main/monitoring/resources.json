@@ -1413,6 +1413,48 @@
           }
         ]
       }
+    },
+    {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "name": "gemini-backup-alert-ingress",
+        "namespace": "monitoring"
+      },
+      "spec": {
+        "podSelector": {
+          "matchLabels": {
+            "app": "alertmanager"
+          }
+        },
+        "policyTypes": [
+          "Ingress"
+        ],
+        "ingress": [
+          {
+            "from": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "homelab-services"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "app": "gemini-backup-monitor"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "protocol": "TCP",
+                "port": 9093
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

@@ -1,0 +1,87 @@
+{{- if .Values.fullBackup.enabled }}
+{{- $backup := .Values.fullBackup }}
+{{- if or (not .Values.enabled) .Values.migration .Values.portable (not .Values.syncEnabled) }}
+{{- fail "Full claim backup requires the active legacy Studio and its sync service" }}
+{{- end }}
+{{- if not (regexMatch "^age1[a-z0-9]{58}$" $backup.recipient) }}
+{{- fail "Supply a public age recipient for full claim backup" }}
+{{- end }}
+{{- if not (regexMatch "^[1-9][0-9]{0,10}$" (toString $backup.maxBytes)) }}
+{{- fail "Supply the approved full backup byte budget" }}
+{{- end }}
+{{- range $revision := list $backup.sourceRevision $backup.infrastructureRevision $backup.configRevision }}
+{{- if not (regexMatch "^([a-f0-9]{40}|[a-f0-9]{64})$" $revision) }}
+{{- fail "Supply the immutable source, infrastructure and config revisions" }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: gemini-full-backup}
+data:
+  recovery-config.json: {{ dict "source_revision" $backup.sourceRevision "infrastructure_revision" $backup.infrastructureRevision "config_revision" $backup.configRevision | toJson | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gemini-backup-monitor}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: gemini-backup-monitor}}
+  template:
+    metadata: {labels: {app: gemini-backup-monitor}}
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets: [{name: gemini-ghcr}]
+      nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: monitor
+          image: {{ .Values.images.web }}
+          command: [node, --import, tsx, cluster/recovery-monitor.ts]
+          env:
+            - {name: AWS_CONFIG_FILE, value: /recovery-identity/config}
+            - {name: AWS_EC2_METADATA_DISABLED, value: "true"}
+            - {name: S3_REGION, value: us-east-1}
+            - {name: S3_PREFIX, value: v1}
+            - {name: STUDIO_BACKUP_ALERTMANAGER, value: "http://alertmanager.monitoring.svc:9093/api/v2/alerts"}
+            - name: S3_BUCKET
+              valueFrom: {secretKeyRef: {name: gemini-recovery-monitor, key: bucket}}
+          volumeMounts:
+            - {name: identity, mountPath: /recovery-identity, readOnly: true}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 100m, memory: 256Mi}
+      volumes:
+        - name: identity
+          secret: {secretName: gemini-recovery-monitor, defaultMode: 0440}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: gemini-backup-monitor}
+spec:
+  podSelector: {matchLabels: {app: gemini-backup-monitor}}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+          podSelector: {matchLabels: {app: alertmanager}}
+      ports: [{port: 9093, protocol: TCP}]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+      ports: [{port: 443, protocol: TCP}]
+{{- end }}

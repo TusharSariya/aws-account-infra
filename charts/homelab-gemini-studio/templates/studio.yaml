@@ -180,6 +180,11 @@ spec:
             - {name: S3_PREFIX, value: v1}
           {{- end }}
           {{- if $web }}
+            {{- if $.Values.fullBackup.enabled }}
+            - {name: STUDIO_FULL_BACKUP_RECIPIENT, value: {{ $.Values.fullBackup.recipient | quote }}}
+            - {name: STUDIO_FULL_BACKUP_BYTES, value: {{ $.Values.fullBackup.maxBytes | quote }}}
+            - {name: STUDIO_FULL_BACKUP_CONFIG, value: /recovery/recovery-config.json}
+            {{- end }}
             {{- if $.Values.megaCmd }}
             - {name: STUDIO_LOCAL_STARS, value: "1"}
             {{- end }}
@@ -214,6 +219,9 @@ spec:
             - {name: data, mountPath: /app/generated-images, subPath: generated-images}
             - {name: data, mountPath: /app/saved-chats, subPath: saved-chats}
             - {name: identity, mountPath: /identity, readOnly: true}
+            {{- if $.Values.fullBackup.enabled }}
+            - {name: recovery-config, mountPath: /recovery, readOnly: true}
+            {{- end }}
           {{- else if $sync }}
             - {name: remote, mountPath: /remote, readOnly: true}
           {{- end }}
@@ -225,6 +233,10 @@ spec:
           emptyDir: {sizeLimit: 2Gi}
         - name: data
           persistentVolumeClaim: {claimName: {{ ternary "gemini-catalog" "gemini-data" (default false $.Values.compact) }}}
+        {{- if $.Values.fullBackup.enabled }}
+        - name: recovery-config
+          configMap: {name: gemini-full-backup}
+        {{- end }}
         - name: identity
           projected:
             sources:

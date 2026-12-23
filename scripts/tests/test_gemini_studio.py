@@ -100,3 +100,36 @@ def test_manifest_disallows_paths_outside_the_stage():
     for name in ["../.env.local", "generated-images/../../config", "/tmp/example"]:
         with pytest.raises(ValueError):
             read("a" * 64 + "  " + name)
+
+
+def test_full_backup_uses_legacy_claim_and_independent_read_only_monitor():
+    full = {
+        "enabled": True,
+        "recipient": "age1" + "a" * 58,
+        "maxBytes": "10485760",
+        "sourceRevision": "1" * 40,
+        "infrastructureRevision": "2" * 40,
+        "configRevision": "3" * 64,
+    }
+    options = dict(enabled=True, migration=False, compact=True, syncEnabled=True)
+    assert ("Deployment", "gemini-backup-monitor") not in render(**options)
+    docs = render(**options, fullBackup=full)
+    web = docs["Deployment", "gemini-studio"]["spec"]["template"]["spec"]
+    monitor = docs["Deployment", "gemini-backup-monitor"]["spec"]["template"]["spec"]
+    assert {"name": "recovery-config", "configMap": {"name": "gemini-full-backup"}} in web["volumes"]
+    assert "gemini-recovery-monitor" not in str(web)
+    assert monitor["nodeSelector"] == {"node-role.kubernetes.io/control-plane": ""}
+    assert not monitor["automountServiceAccountToken"]
+    assert [v["secret"]["secretName"] for v in monitor["volumes"]] == ["gemini-recovery-monitor"]
+    assert json.loads(docs["ConfigMap", "gemini-full-backup"]["data"]["recovery-config.json"]) == {
+        "source_revision": full["sourceRevision"],
+        "infrastructure_revision": full["infrastructureRevision"],
+        "config_revision": full["configRevision"],
+    }
+    for flag in ("migration", "portable"):
+        with pytest.raises(subprocess.CalledProcessError):
+            render(**{**options, flag: True}, fullBackup=full)
+    with pytest.raises(subprocess.CalledProcessError):
+        render(**{**options, "syncEnabled": False}, fullBackup=full)
+    with pytest.raises(subprocess.CalledProcessError):
+        render(**options, fullBackup={**full, "recipient": "invalid"})
