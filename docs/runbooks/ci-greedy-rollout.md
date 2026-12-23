@@ -140,8 +140,8 @@ python3 scripts/ci-run-report.py RUN_ID --cache-state warm --output warm-run.jso
 Compare the same source revision and job set. Report queue time, execution time,
 startup phases, total elapsed time and runner-seconds. Use ARC/kubelet event logs
 alongside the timestamps to attribute image-pull versus registration delay. The
-live `kueue-acceptance.py` proof now sizes contention from observed quotas and checks
-that smaller work bypasses larger waiting work on the primary worker. Cancellation
+live `kueue-acceptance.py` proof sizes contention from the selected worker's observed flavor quota and checks
+that smaller work bypasses larger waiting work. It defaults to worker 02. Cancellation
 and completion must release reservations without disrupting other running jobs.
 
 ## Verification status
