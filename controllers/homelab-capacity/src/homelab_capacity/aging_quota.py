@@ -95,7 +95,9 @@ def shared_layout(standard, cohort, lanes):
     return main, shared, protected
 
 
-def reconcile_shared_quotas(kube, budgets, headroom, *, selected=None, requests=None):
+def reconcile_shared_quotas(
+    kube, budgets, headroom, *, selected=None, requests=None, ordinary_ready=False
+):
     """Reconcile both batch lanes against one pool. Returns readiness for handoff.
 
     The main queue and lane must already be staged with zero standard nominal
@@ -216,7 +218,7 @@ def reconcile_shared_quotas(kube, budgets, headroom, *, selected=None, requests=
             kube.guarded(QUEUE_RESOURCE, lane, changes)
             return False
     if not active_worker:
-        return False
+        return ordinary_ready and standard["spec"].get("stopPolicy", "None") == "None"
     lane = lanes[active_worker]
     if lane["spec"].get("stopPolicy") != "None":
         kube.guarded(
@@ -284,9 +286,12 @@ def reclaim_native_grant(kube, lane, grant, objects):
     return True
 
 
-def reconcile_native_aging(kube, objects, budgets, headroom, plan, ready):
+def reconcile_native_aging(
+    kube, objects, budgets, headroom, plan, ready, profiles=None, registry_ready=True
+):
     """Actuate only the current UID, with all unknown or unavailable lanes held."""
-    from .aging_native import native_handoff, reserve_native_grant
+    from .aging_native import native_handoff, release_standard_job, reserve_native_grant
+    from .kueue import unreserved_demand
     from .feasibility import podset_requests
 
     grant = kube.get("configmaps", GRANT, NAMESPACE)
@@ -354,11 +359,24 @@ def reconcile_native_aging(kube, objects, budgets, headroom, plan, ready):
         headroom,
         selected=selected if requests else None,
         requests=requests,
+        ordinary_ready=not any(data.values()) and not target,
     )
     if armed and target and not target.get("status", {}).get("admission"):
         token = reserve_native_grant(kube, target, selected)
         if token:
             return native_handoff(kube, target, token, selected)
+    if armed and not target and not any(data.values()):
+        fitting = []
+        unreserved_demand(
+            objects,
+            {host: budgets[host] for host in ready if host in budgets},
+            awake=ready,
+            profiles=profiles,
+            headroom=headroom,
+            fitting=fitting,
+            registry_ready=registry_ready,
+        )
+        return release_standard_job(kube, fitting)
     if data.get("workloadUID") and not requests and data.get("queue") in LANES.values():
         lane = kube.get(QUEUE_RESOURCE, data["queue"])
         reclaim_native_grant(kube, lane, grant, objects)

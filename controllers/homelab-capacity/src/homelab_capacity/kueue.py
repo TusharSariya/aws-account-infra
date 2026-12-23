@@ -415,6 +415,8 @@ def unreserved_demand(
     profiles=None,
     headroom=None,
     sleep_records=None,
+    fitting=None,
+    registry_ready=True,
 ):
     """Wake only when reviewed placement and a measured budget both fit."""
     from .feasibility import available_budget, placement
@@ -475,7 +477,7 @@ def unreserved_demand(
     pending = (workload for workload in objects["workloads"] if pending_hosts(workload))
     for workload in sorted(pending, key=queue_order):
         ci = workload["metadata"]["namespace"] == "arc-runners"
-        if ci and SERVICE_HOST in blocked:
+        if ci and (SERVICE_HOST in blocked or not registry_ready):
             continue
         podsets = workload.get("spec", {}).get("podSets", [])
         protected_producer = (
@@ -495,6 +497,8 @@ def unreserved_demand(
         after = placement(podsets, workers, free, allows=permits_protected)
         if after is None:
             continue
+        if fitting is not None:
+            fitting.append(workload)
         demand.update(FLAVORS[f] for f in workers if after[f] is not free[f])
         if ci:
             demand.add(SERVICE_HOST)

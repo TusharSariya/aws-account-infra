@@ -14,6 +14,8 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+from .aging import ADMISSION_GATE
+from .aging_native import GATE_ANNOTATION, LANES
 from .feasibility import available_budget, excess, podset_requests
 
 NAMESPACE = "homelab-services"
@@ -21,6 +23,7 @@ CONTROL = "homelab-platform"
 QUEUE_GROUP = "/apis/kueue.x-k8s.io/v1beta2"
 JOBS = f"/apis/batch/v1/namespaces/{NAMESPACE}/jobs"
 CONFIG = f"/api/v1/namespaces/{NAMESPACE}/configmaps/gemini-background-jobs"
+GRANT_PATH = f"/api/v1/namespaces/{NAMESPACE}/configmaps/homelab-native-aging-grant"
 STATE = f"/api/v1/namespaces/{CONTROL}/configmaps/gemini-dispatcher-state"
 LOCAL_QUEUE = f"{QUEUE_GROUP}/namespaces/{NAMESPACE}/localqueues/homelab-background"
 CLUSTER_QUEUE = f"{QUEUE_GROUP}/clusterqueues/homelab-compute"
@@ -394,7 +397,31 @@ def dispatch(kube, sample, config, now):
     ):
         raise DispatcherBlocked("Background admission route is inactive")
     counts = validate_sample(sample, now)
-    verify_admission(kube.request(POLICY), kube.request(BINDING))
+    policy, binding = kube.request(POLICY), kube.request(BINDING)
+    verify_admission(policy, binding)
+    native_gate = config.get("nativeAging") is True
+    grant = {}
+    if native_gate:
+        if (
+            cluster["spec"].get("cohortName") != "homelab-batch-capacity"
+            or binding["spec"].get("paramRef")
+            != {
+                "name": "homelab-native-aging-grant",
+                "namespace": NAMESPACE,
+                "parameterNotFoundAction": "Deny",
+            }
+            or not any(
+                v.get("name") == "standardRelease"
+                for v in policy["spec"].get("variables", [])
+            )
+        ):
+            raise DispatcherBlocked("Native aging gate is not ready")
+        grant = kube.request(GRANT_PATH)["data"]
+        if set(grant) != {"jobUID", "workloadUID", "queue"} or (
+            any(grant.values())
+            and (not all(grant.values()) or grant["queue"] not in LANES.values())
+        ):
+            raise DispatcherBlocked("Invalid native aging grant")
     templates = kube.request(CONFIG)
     if (
         templates["metadata"]["uid"] != config["templateUID"]
@@ -412,6 +439,8 @@ def dispatch(kube, sample, config, now):
     state = original or {"sequence": 0, "intent": None, "observed": {}, "retry": {}}
     state = copy.deepcopy(state)
     record_outcomes(state, jobs, now)
+    if grant.get("jobUID"):
+        reserved.add(grant["jobUID"])
     role, summary = choose_role(
         counts, jobs, reserved, state, config["maxOutstanding"], now
     )
@@ -433,6 +462,7 @@ def dispatch(kube, sample, config, now):
             return {"reason": "previous_submission_observed", "roles": summary}
         if (
             now >= intent["deadline"]
+            or intent.get("nativeAging", False) != native_gate
             or intent["templateHash"] != config["templateSha256"][intent["role"]]
         ):
             raise DispatcherBlocked(
@@ -441,13 +471,18 @@ def dispatch(kube, sample, config, now):
         if (
             now < max(intent["retryAt"], state.get("nextSubmissionAt", 0))
             or role != intent["role"]
+            or grant.get("jobUID")
         ):
             if state != original:
                 save_state(kube, control, state)
             return {"reason": "waiting_to_reconcile_submission", "roles": summary}
         intent["retryAt"] = now + 45
         role = intent["role"]
-    elif role is not None and now >= state.get("nextSubmissionAt", 0):
+    elif (
+        role is not None
+        and not grant.get("jobUID")
+        and now >= state.get("nextSubmissionAt", 0)
+    ):
         state["sequence"] += 1
         identity = f"{control['metadata']['uid']}:{state['sequence']}"
         suffix = hashlib.sha256(identity.encode()).hexdigest()[:16]
@@ -458,6 +493,7 @@ def dispatch(kube, sample, config, now):
             "deadline": now + INTENT_DEADLINE,
             "retryAt": now + 45,
             "firstAttempt": now,
+            "nativeAging": native_gate,
         }
         state["intent"] = intent
     else:
@@ -480,6 +516,8 @@ def dispatch(kube, sample, config, now):
     # Update by resourceVersion before sending the create. Only the winner of
     # the CAS can submit. A replacement retries the same name after ambiguity.
     state["nextSubmissionAt"] = now + 60
+    if native_gate:
+        job["metadata"]["annotations"][GATE_ANNOTATION] = ADMISSION_GATE
     submitted_state = save_state(kube, control, state)
     try:
         kube.request(JOBS, method="POST", body=job)
