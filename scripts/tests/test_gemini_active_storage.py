@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,6 +11,8 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "gemini-active-storage.py"
 SENTINEL = "never-echo-this-diagnostic"
+FIXTURE_ADDRESS = 'aws_iam_role.gemini_active["web"]'
+FIXTURE_REVISION = "a" * 40
 
 
 @unittest.skipUnless(shutil.which("openssl"), "OpenSSL is required")
@@ -95,7 +98,10 @@ class ActiveStorageTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.payload.read_text(), self.input)
 
-    def protected_run(self, raw, actions, fail=False, catalog="", override=False):
+    def protected_run(
+        self, raw, actions, fail=False, catalog="", override=False, *, digest=None,
+        address=FIXTURE_ADDRESS, before=None, after=SENTINEL, revision=FIXTURE_REVISION,
+    ):
         with tempfile.TemporaryDirectory(dir=self.root) as directory:
             root = Path(directory)
             fake = root / "tofu"
@@ -118,7 +124,8 @@ class ActiveStorageTest(unittest.TestCase):
                 "    }\n"
                 "    if os.environ['OVERRIDE'] == '1':\n"
                 "        variables['gemini_catalog_backup']['value'] = {}\n"
-                "    print(json.dumps({'variables': variables, 'resource_changes': [{'change': {'actions': json.loads(os.environ['ACTIONS'])}}]}))\n"
+                "    change = json.loads(os.environ['CHANGE'])\n"
+                "    print(json.dumps({'variables': variables, 'resource_changes': [change]}))\n"
                 "else:\n"
                 f"    print({SENTINEL!r}, file=sys.stderr)\n"
                 "    if os.environ['FAIL'] == '1':\n"
@@ -130,14 +137,19 @@ class ActiveStorageTest(unittest.TestCase):
                 "PATH": f"{root}:{os.environ['PATH']}",
                 "RUNNER_TEMP": directory,
                 "CALLS": str(calls),
-                "ACTIONS": json.dumps(actions),
+                "CHANGE": json.dumps({
+                    "address": address,
+                    "change": {"actions": actions, "before": before, "after": after, "after_unknown": {}},
+                }),
                 "FAIL": str(int(fail)),
                 "OVERRIDE": str(int(override)),
                 "TF_LOG_CORE": "TRACE",
                 "GEMINI_ACTIVE_STORAGE": raw,
                 "GEMINI_CATALOG_BACKUP": catalog,
             }
-            result = self.invoke("protected-apply", "--directory", root, "--var-file", "test.tfvars", env=env)
+            args = ["protected-rollout", "--directory", root, "--var-file", "test.tfvars", "--revision", revision]
+            args.extend(["--mode", "plan"] if digest is None else ["--mode", "apply", "--reviewed-digest", digest])
+            result = self.invoke(*args, env=env)
             self.assertNotIn(SENTINEL, result.stdout + result.stderr)
             self.assertNotIn("BEGIN CERTIFICATE", result.stdout + result.stderr)
             self.assertEqual(list(root.glob("tmp*")), [])
@@ -146,7 +158,7 @@ class ActiveStorageTest(unittest.TestCase):
     def test_protected_plan_passes_input_only_to_tofu(self):
         result, calls = self.protected_run(self.input, ["create"])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["plan True False", "show True False", "apply True False"])
+        self.assertEqual(calls, ["plan True False", "show True False"])
 
     def test_missing_secret_and_replacement_never_apply(self):
         for actions in (["delete"], ["create", "delete"], ["delete", "create"]):
@@ -167,7 +179,7 @@ class ActiveStorageTest(unittest.TestCase):
     def test_joint_protected_plan(self):
         result, calls = self.protected_run(self.input, ["create"], catalog=self.catalog_input)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["plan True True", "show True True", "apply True True"])
+        self.assertEqual(calls, ["plan True True", "show True True"])
 
     def test_missing_catalog_secret_never_applies_deletions(self):
         result, calls = self.protected_run(self.input, ["delete"])
@@ -190,3 +202,36 @@ class ActiveStorageTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("differs from protected configuration", result.stderr)
         self.assertEqual(calls, ["plan True False", "show True False"])
+
+    def test_exact_reviewed_digest_is_required_to_apply(self):
+        report, _ = self.protected_run(self.input, ["create"], catalog=self.catalog_input)
+        digest = re.search(r"Review digest: `([a-f0-9]{64})`", report.stdout).group(1)
+        self.assertIn(f"`create` `{FIXTURE_ADDRESS}`", report.stdout)
+        result, calls = self.protected_run(self.input, ["create"], catalog=self.catalog_input, digest=digest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["plan True True", "show True True", "apply True True"])
+
+        for overrides in (
+            {"after": "different"},
+            {"before": "different"},
+            {"address": 'aws_iam_role.gemini_catalog_backup["writer"]'},
+            {"revision": "b" * 40},
+            {"actions": ["update"]},
+            {"catalog": self.catalog_input.replace('"enabled": true', '"enabled": false')},
+        ):
+            with self.subTest(overrides=list(overrides)):
+                arguments = {"actions": ["create"], "catalog": self.catalog_input, **overrides}
+                result, calls = self.protected_run(self.input, digest=digest, **arguments)
+                self.assertIn("digest changed", result.stderr)
+                self.assertEqual(calls, ["plan True True", "show True True"])
+
+        result, calls = self.protected_run(self.input, ["create"], digest="")
+        self.assertIn("requires a reviewed", result.stderr)
+        self.assertEqual(calls, [])
+
+    def test_unrelated_changes_do_not_emit_plan_items_or_apply(self):
+        result, calls = self.protected_run(self.input, ["update"], address="aws_iam_role.unrelated")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("outside the reviewed storage rollout", result.stderr)
+        self.assertEqual(calls, ["plan True False", "show True False"])
+        self.assertNotIn("unrelated", result.stdout)

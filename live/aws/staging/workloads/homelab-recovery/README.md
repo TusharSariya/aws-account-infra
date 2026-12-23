@@ -160,13 +160,22 @@ certificates, exact permitted common names and enable flags. Both profiles
 are disabled unless `public-input` receives `--enable-web` or
 `--enable-recovery`. Update the same protected input to disable issuance.
 
-Public pull request plans exclude the active-storage resources and their
-dependents. The protected apply job validates the input, builds a fresh saved
-plan under runner scratch, and checks that its effective inputs match the
-protected values. It blocks deletions and replacements before applying that
-plan. It publishes only a change/no-change status and removes the temporary
-plan. A missing secret after initial provisioning cannot delete the resources.
-Retain the protected secret while the active-storage stack is enrolled.
+Ordinary pull request plans and applies exclude active storage and catalog
+backup resources. They do not receive the protected inputs.
+
+After enrollment is authorized, dispatch **Gemini storage rollout** on
+`main` with mode `plan`. The protected job checks that effective input values
+match the environment secrets, including when either input is absent. The
+run summary lists resource addresses and actions with a review digest. Private
+plan data stays in runner scratch and is removed after the job.
+
+Review that run, then dispatch mode `apply` on `main` with its reviewed digest.
+The job builds a fresh saved plan and compares the digest, including the
+`main` revision, effective inputs and each change's before and after values.
+Unrelated changes, drift, deletions, replacements and a changed digest stop
+the rollout. After any code, input or plan change, review a new summary.
+A missing secret after provisioning cannot delete enrolled resources. Retain
+the protected inputs while those resources are enrolled.
 
 ### Stage catalog backup identities
 

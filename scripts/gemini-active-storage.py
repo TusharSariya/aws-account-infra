@@ -2,6 +2,7 @@
 """Stage Studio Roles Anywhere credentials offline and guard protected storage plans."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -162,7 +163,73 @@ def write_public_input(args):
         handle.write(serialized + "\n")
 
 
-def protected_apply(args):
+IDENTITY_TYPES = {
+    "aws_rolesanywhere_trust_anchor",
+    "aws_rolesanywhere_profile",
+    "aws_iam_policy",
+    "aws_iam_role",
+    "aws_iam_role_policy_attachment",
+}
+STORAGE_TYPES = {
+    "aws_s3_bucket",
+    "aws_s3_bucket_public_access_block",
+    "aws_s3_bucket_ownership_controls",
+    "aws_s3_bucket_server_side_encryption_configuration",
+    "aws_s3_bucket_versioning",
+    "aws_s3_bucket_lifecycle_configuration",
+    "aws_s3_bucket_policy",
+}
+OUTPUTS = {"gemini_active_storage", "gemini_catalog_backup"}
+SAFE_ACTIONS = {("create",), ("update",)}
+
+
+def protected_address(address):
+    match = re.fullmatch(r'(aws_[a-z_]+)\.(gemini_active|gemini_catalog_backup)\[(0|"[a-z]+")\]', address)
+    if not match:
+        return False
+    resource, kind, index = match.groups()
+    if resource in STORAGE_TYPES:
+        return kind == "gemini_active" and index == "0"
+    group = {"gemini_active": "active", "gemini_catalog_backup": "catalog"}.get(kind)
+    return resource in IDENTITY_TYPES and index.strip('"') in ROLE_GROUPS[group]
+
+
+def reviewed_plan(saved, configs, revision):
+    resources = []
+    for field in ("resource_changes", "resource_drift"):
+        for item in saved.get(field, []):
+            actions = tuple(item["change"]["actions"])
+            if item.get("previous_address") or item["change"].get("importing"):
+                raise ValueError("Recovery plan includes changes outside the reviewed storage rollout or detected drift")
+            if actions == ("no-op",):
+                continue
+            if "delete" in actions:
+                raise ValueError("Recovery plan proposes a deletion or replacement")
+            if not protected_address(item["address"]) or actions not in SAFE_ACTIONS or field == "resource_drift":
+                raise ValueError("Recovery plan includes changes outside the reviewed storage rollout or detected drift")
+            resources.append((item["address"], item["change"]))
+    outputs = []
+    for name, change in saved.get("output_changes", {}).items():
+        if change["actions"] == ["no-op"]:
+            continue
+        if name not in OUTPUTS or tuple(change["actions"]) not in SAFE_ACTIONS:
+            raise ValueError("Recovery plan includes changes outside the reviewed storage rollout or detected drift")
+        outputs.append((name, change))
+    record = {
+        "revision": revision,
+        "inputs": configs,
+        "resources": sorted(resources),
+        "outputs": sorted(outputs),
+    }
+    digest = hashlib.sha256(json.dumps(record, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return digest, sorted(resources + outputs)
+
+
+def protected_rollout(args):
+    if not re.fullmatch(r"[0-9a-f]{40}", args.revision):
+        raise ValueError("A full reviewed revision is required")
+    if args.mode == "apply" and not re.fullmatch(r"[0-9a-f]{64}", args.reviewed_digest):
+        raise ValueError("Apply requires a reviewed SHA-256 plan digest")
     env = os.environ.copy()
     configs = {}
     for group, (secret, variable) in INPUTS.items():
@@ -199,14 +266,20 @@ def protected_apply(args):
                     role["allowed_names"].sort()
             if planned != expected:
                 raise ValueError("Recovery plan input differs from protected configuration")
-        changes = saved.get("resource_changes", [])
-        if any("delete" in item["change"]["actions"] for item in changes):
-            raise ValueError("Recovery plan proposes a deletion or replacement")
-        if any(item["change"]["actions"] != ["no-op"] for item in changes):
-            print("Protected recovery plan passed the no-deletion check", flush=True)
-        else:
-            print("Protected recovery plan reports no resource changes", flush=True)
-        run(tofu + ["apply", "-input=false", "-no-color", "-lock-timeout=60s", plan], env=env)
+        digest, changes = reviewed_plan(saved, configs, args.revision)
+        print("### Gemini storage plan", flush=True)
+        for address, change in changes:
+            print(f"- `{change['actions'][0]}` `{address}`", flush=True)
+        if not changes:
+            print("No storage changes.", flush=True)
+        print(f"\nReview digest: `{digest}`", flush=True)
+        if args.mode == "apply":
+            if digest != args.reviewed_digest:
+                raise ValueError("Recovery plan digest changed; review a new plan")
+            if changes:
+                run(tofu + ["apply", "-input=false", "-no-color", "-lock-timeout=60s", plan], env=env)
+                print("Applied the reviewed recovery plan.", flush=True)
+
 
 
 def main():
@@ -228,8 +301,11 @@ def main():
             command.add_argument(f"--{role}-leaf", type=Path, required=True, action="append")
             command.add_argument(f"--enable-{role}", action="store_true")
         command.add_argument("--output", type=Path, required=True)
-    command = commands.add_parser("protected-apply")
-    command.set_defaults(action=protected_apply)
+    command = commands.add_parser("protected-rollout")
+    command.set_defaults(action=protected_rollout)
+    command.add_argument("--mode", choices=("plan", "apply"), required=True)
+    command.add_argument("--reviewed-digest", default="")
+    command.add_argument("--revision", required=True)
     command.add_argument("--directory", type=Path, required=True)
     command.add_argument("--var-file", type=Path, required=True)
     args = parser.parse_args()
@@ -241,6 +317,9 @@ def main():
         if isinstance(error, ValueError) and str(error) in {
             "Recovery plan proposes a deletion or replacement",
             "Recovery plan input differs from protected configuration",
+            "Recovery plan includes changes outside the reviewed storage rollout or detected drift",
+            "Recovery plan digest changed; review a new plan",
+            "Apply requires a reviewed SHA-256 plan digest",
         }:
             print(str(error), file=sys.stderr)
         return 1

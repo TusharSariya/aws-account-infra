@@ -172,12 +172,7 @@ jobs:
           PROXMOX_VE_ENDPOINT: https://pve.tail2f646b.ts.net/
           PROXMOX_VE_API_TOKEN: ${{ secrets.PROXMOX_APPLY_API_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.REPO_ADMIN_TOKEN }}
-          GEMINI_ACTIVE_STORAGE: ${{ contains(fromJSON(needs.detect.outputs.units).*.id, 'aws-staging-homelab-recovery') && secrets.GEMINI_ACTIVE_STORAGE || '' }}
-          GEMINI_CATALOG_BACKUP: ${{ contains(fromJSON(needs.detect.outputs.units).*.id, 'aws-staging-homelab-recovery') && secrets.GEMINI_CATALOG_BACKUP || '' }}
         run: |
-          gemini_active_input=${GEMINI_ACTIVE_STORAGE:-}
-          gemini_catalog_backup_input=${GEMINI_CATALOG_BACKUP:-}
-          unset GEMINI_ACTIVE_STORAGE GEMINI_CATALOG_BACKUP
           python3 - <<'PY' > "$RUNNER_TEMP/deploy-units.tsv"
           import json
           import os
@@ -219,11 +214,7 @@ jobs:
               *) echo "Unsupported deployment cloud: $cloud" >&2; exit 1 ;;
             esac
             if [[ "$id" == aws-staging-homelab-recovery ]]; then
-              GEMINI_ACTIVE_STORAGE="$gemini_active_input" GEMINI_CATALOG_BACKUP="$gemini_catalog_backup_input" \
-                python3 scripts/gemini-active-storage.py protected-apply \
-                --directory "$path" --var-file "$GITHUB_WORKSPACE/$var_file"
-              echo "::endgroup::"
-              continue
+              extra+=("-exclude-file=$GITHUB_WORKSPACE/$path/gemini-protected-addresses.txt")
             fi
             tofu -chdir="$path" apply -input=false -auto-approve -lock-timeout=60s \
               -var-file="$GITHUB_WORKSPACE/$var_file" "${extra[@]}"
