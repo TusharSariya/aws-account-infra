@@ -1,3 +1,4 @@
+import hashlib
 import json
 import runpy
 import subprocess
@@ -13,7 +14,14 @@ CHART = ROOT / "charts/homelab-gemini-studio"
 
 def render(**overrides):
     values = yaml.safe_load(VALUES.read_text())
+    # The test cases select their features explicitly. Production may enable
+    # FullBackup while these fixtures exercise its disabled and portable modes.
+    values["fullBackup"] = {"enabled": False, "incremental": False}
     values.update(overrides)
+    return render_values(values)
+
+
+def render_values(values):
     output = subprocess.check_output(
         ["helm", "template", "studio", str(CHART), "-n", "homelab-services", "-f", "-"],
         input=json.dumps(values).encode(),
@@ -266,6 +274,8 @@ def test_full_backup_uses_legacy_claim_and_independent_read_only_monitor():
     docs = render(**options, fullBackup=full)
     web = docs["Deployment", "gemini-studio"]["spec"]["template"]["spec"]
     monitor = docs["Deployment", "gemini-backup-monitor"]["spec"]["template"]["spec"]
+    assert {"name": "tmp", "mountPath": "/tmp"} in monitor["containers"][0]["volumeMounts"]
+    assert {"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}} in monitor["volumes"]
     assert {"name": "recovery-config", "configMap": {"name": "gemini-full-backup"}} in web["volumes"]
     assert {"name": "data", "mountPath": "/recovery-budget", "subPath": "recovery-budget"} in web["containers"][0]["volumeMounts"]
     assert docs["Service", "gemini-backup-monitor"]["spec"]["ports"] == [
@@ -283,7 +293,7 @@ def test_full_backup_uses_legacy_claim_and_independent_read_only_monitor():
     assert "gemini-recovery-monitor" not in str(web)
     assert monitor["nodeSelector"] == {"node-role.kubernetes.io/control-plane": ""}
     assert not monitor["automountServiceAccountToken"]
-    assert [v["secret"]["secretName"] for v in monitor["volumes"]] == ["gemini-recovery-monitor"]
+    assert [v["secret"]["secretName"] for v in monitor["volumes"] if "secret" in v] == ["gemini-recovery-monitor"]
     sync = docs["Deployment", "gemini-sync"]["spec"]["template"]["spec"]
     assert {v["secret"]["secretName"] for v in sync["volumes"] if "secret" in v} == {
         "gemini-remote", "gemini-backup-writer"
@@ -511,3 +521,47 @@ def test_protected_headroom_is_opt_in_on_portable_interactive_roles_only():
                 assert not pod.get("tolerations")
     with pytest.raises(subprocess.CalledProcessError):
         render(enabled=True, interactiveHeadroom=True)
+
+
+def test_activation_has_no_pending_release_values():
+    # Holds the activation branch back until a published private build fills these.
+    pending = [line for line in VALUES.read_text().splitlines()
+               if "PENDING_NEW_STUDIO_RELEASE" in line and not line.startswith("#")]
+    assert not pending, "Fill the values with scripts/gemini-fullbackup-fill.py:\n" + "\n".join(pending)
+
+
+def test_reviewed_incremental_activation_pins_configuration_and_monitor_identity():
+    values = yaml.safe_load(VALUES.read_text())
+    backup = values["fullBackup"]
+    assert backup["enabled"] is True and backup["incremental"] is True
+    assert backup["maxBytes"] == "1700000000"
+    assert backup["sourceRevision"] == values["sourceRevision"]
+    docs = render_values(values)
+    revision = backup.pop("configRevision")
+    canonical = json.dumps(values, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    assert hashlib.sha256(canonical).hexdigest() == revision
+    config = json.loads(docs["ConfigMap", "gemini-full-backup"]["data"]["recovery-config.json"])
+    assert config == {
+        "source_revision": backup["sourceRevision"],
+        "infrastructure_revision": backup["infrastructureRevision"],
+        "config_revision": revision,
+    }
+
+    monitor = docs["Deployment", "gemini-backup-monitor"]["spec"]
+    assert monitor["replicas"] == 1 and monitor["strategy"]["type"] == "Recreate"
+    pod = monitor["template"]["spec"]
+    assert pod["nodeSelector"] == {"node-role.kubernetes.io/control-plane": ""}
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["volumes"] == [{
+        "name": "identity",
+        "secret": {"secretName": "gemini-recovery-monitor", "defaultMode": 0o440},
+    }, {"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}}]
+    policy = docs["NetworkPolicy", "gemini-backup-monitor"]["spec"]
+    assert policy["ingress"] == [{
+        "from": [{
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}},
+            "podSelector": {"matchLabels": {"app": "prometheus"}},
+        }],
+        "ports": [{"port": 8080, "protocol": "TCP"}],
+    }]
+    assert [port["port"] for rule in policy["egress"] for port in rule["ports"]] == [53, 53, 443]

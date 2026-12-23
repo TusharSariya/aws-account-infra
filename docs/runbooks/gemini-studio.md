@@ -426,7 +426,8 @@ identity and the age private key on separate recovery infrastructure.
    private plan and any pre-existing ledger and retained versions intact.
 2. In a separate reviewed maintenance operation, hold the service worker
    and fence writers. Use the protected Gemini recovery ledger initialization
-   plan and reviewed-digest apply, once available. It uses the approved
+   plan and reviewed-digest apply from the disabled main revision before
+   merging the activation values. It uses the approved
    image in a disposable Pod confined to `gemini-catalog`'s
    `recovery-budget` subpath to initialize the ledger
    at `recovery-budget/ledger.sqlite` under UID and GID 1000. The disabled
@@ -472,6 +473,46 @@ Keep prior recovery point references, both claims and the ledger if the
 trial fails or its allocation expires. Use the protected monitor stop and
 disabled-configuration rollback procedure above. Historical archive
 retrieval requires separate approval.
+
+The activation values bind the verified Studio release in
+`fullBackup.sourceRevision` and the reviewed release guard commit in
+`fullBackup.infrastructureRevision`. Compute `fullBackup.configRevision`
+from the entire parsed production values file with only that field
+removed. Serialize to UTF-8 JSON with sorted keys, compact separators and
+no trailing newline, then hash those bytes.
+
+```sh
+uv run --no-project --with PyYAML==6.0.3 python - <<'PYCODE'
+import hashlib
+import json
+from pathlib import Path
+
+import yaml
+
+path = Path("config/environments/kubernetes/homelab/gemini-values.yaml")
+values = yaml.safe_load(path.read_text())
+values["fullBackup"].pop("configRevision", None)
+config = json.dumps(values, sort_keys=True, separators=(",", ":")).encode("utf-8")
+print(hashlib.sha256(config).hexdigest())
+PYCODE
+```
+
+The activation change carries `PENDING_NEW_STUDIO_RELEASE` in place of the
+release values. Its tests and chart render fail until they are filled.
+Publish the fail-open Studio build, keep its `studio-release` artifact private
+and run the following with the full commit of the reviewed release guard. It
+fills `sourceRevision`, the three image digests, the gitlink and the three
+revision fields, including `configRevision` as defined above.
+
+```sh
+uv run --no-project --with PyYAML==6.0.3 python scripts/gemini-fullbackup-fill.py \
+  "$private_dir/studio-release.json" --infrastructure-revision "$release_guard_commit"
+python3 kubernetes/platform/main/monitoring/render.py
+```
+
+Rerun it after any other edit to the values file. Commit the values, gitlink
+and rendered monitoring manifests together. Merge, then install monitoring as
+described under Installing the monitoring change.
 
 ### Catalog-only recovery
 
