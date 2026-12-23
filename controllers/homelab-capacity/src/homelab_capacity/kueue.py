@@ -259,70 +259,68 @@ def unreserved_demand(
     unavailable=frozenset(),
     awake=frozenset(),
     recovering=frozenset(),
+    profiles=None,
 ):
-    """Prefer fitting awake hosts, then sleeping hosts in retained flavor order."""
-    from .capacity import quantity, requests
-    from .effective import RESOURCES, eligible
+    """Wake only when reviewed placement and a measured budget both fit."""
+    from .capacity import quantity
+    from .feasibility import available_budget, placement
 
-    nodes = {
-        host: next(
-            (n for n in objects["nodes"] if n["metadata"]["name"] == entry["node"]),
-            None,
-        )
-        for host, entry in INVENTORY.items()
-    }
-    free = {
-        h: {r: quantity(potential.get(h, {}).get(r, "0")) for r in RESOURCES}
-        for h in nodes
-    }
-    for w in objects["workloads"]:
-        if not owned(w) or finished(w):
+    nodes = {node["metadata"]["name"]: node for node in objects["nodes"]}
+    workers, free = {}, {}
+    ordered_hosts = sorted(WAKE_ORDER, key=lambda host: (host not in awake, host not in recovering))
+    for host in ordered_hosts:
+        name = INVENTORY[host]["node"]
+        node, sample = nodes.get(name), potential.get(host)
+        if (
+            host in unavailable or not node or not sample
+            or node.get("spec", {}).get("unschedulable", False)
+        ):
             continue
-        for a in w.get("status", {}).get("admission", {}).get("podSetAssignments", []):
-            for r in RESOURCES:
-                flavor = a.get("flavors", {}).get(r)
-                if flavor in FLAVORS:
-                    free[FLAVORS[flavor]][r] -= quantity(
-                        a.get("resourceUsage", {}).get(
-                            r, a.get("count", 1) if r == "pods" else 0
+        status = node.get("status", {})
+        if any(
+            condition["type"] in {"MemoryPressure", "DiskPressure", "PIDPressure"}
+            and condition["status"] == "True"
+            for condition in status.get("conditions", [])
+        ):
+            continue
+        budget = available_budget(sample)
+        reviewed = (profiles or {}).get(name, {})
+        allocatable = status.get("allocatable", {})
+        for resource in budget:
+            ceiling = min(
+                quantity(bound[resource])
+                for bound in (sample, reviewed, allocatable)
+                if resource in bound
+            )
+            budget[resource] = ceiling
+        workers[host], free[host] = node, budget
+
+    for workload in objects["workloads"]:
+        if not owned(workload) or finished(workload):
+            continue
+        for assignment in workload["status"]["admission"].get("podSetAssignments", []):
+            for resource, flavor in assignment.get("flavors", {}).items():
+                host = FLAVORS.get(flavor)
+                budget = free.get(host, {})
+                if resource in budget:
+                    budget[resource] -= quantity(
+                        assignment.get("resourceUsage", {}).get(
+                            resource, assignment.get("count", 1) if resource == "pods" else 0
                         )
                     )
+
     demand = set()
-    pending = (w for w in objects["workloads"] if pending_hosts(w))
-    for w in sorted(pending, key=queue_order):
-        podsets = w.get("spec", {}).get("podSets", [])
-        candidates = [
-            h
-            for h in WAKE_ORDER
-            if h not in unavailable
-            and nodes[h]
-            and potential.get(h)
-            and all(eligible(p["template"]["spec"], nodes[h]) for p in podsets)
-        ]
-        if not candidates:
+    pending = (workload for workload in objects["workloads"] if pending_hosts(workload))
+    for workload in sorted(pending, key=queue_order):
+        ci = workload["metadata"]["namespace"] == "arc-runners"
+        if ci and SERVICE_HOST in unavailable:
             continue
-        amounts = {
-            r: sum(
-                (
-                    quantity(p.get("count", 1))
-                    * (1 if r == "pods" else requests(p["template"], r))
-                    for p in podsets
-                ),
-                quantity(0),
-            )
-            for r in RESOURCES
-        }
-        fits = [
-            h for h in candidates if all(amounts[r] <= free[h][r] for r in RESOURCES)
-        ]
-        if not fits:
+        podsets = workload.get("spec", {}).get("podSets", [])
+        after = placement(podsets, workers, free)
+        if after is None:
             continue
-        host = min(fits, key=lambda h: (h not in awake, h not in recovering))
-        if w["metadata"]["namespace"] == "arc-runners" and SERVICE_HOST in unavailable:
-            continue
-        demand.add(host)
-        if w["metadata"]["namespace"] == "arc-runners":
+        demand.update(host for host in workers if after[host] is not free[host])
+        if ci:
             demand.add(SERVICE_HOST)
-        for r in RESOURCES:
-            free[host][r] -= amounts[r]
+        free = after
     return demand
