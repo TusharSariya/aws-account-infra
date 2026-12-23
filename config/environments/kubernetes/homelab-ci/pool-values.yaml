@@ -20,3 +20,18 @@ queues:
 # Keep Gemini native Job submissions closed until the producer rollout is reviewed.
 geminiJobs:
   enabled: false
+# Durable upper bounds, reviewed separately from live safe quotas. Node
+# allocatable already excludes kubelet reservations and eviction headroom.
+# The coordinator further bounds admission by measured storage, desired
+# services and existing reservations. Update these when reviewing a resize.
+feasibilityProfiles:
+  talos-worker-01: {cpu: "37950m", memory: "114793124Ki", ephemeral-storage: "306828856017", pods: "110"}
+  talos-worker-02: {cpu: "37950m", memory: "98278088Ki", ephemeral-storage: "1157142799697", pods: "110"}
+ordinaryBatchPercent: 75
+# Initial batch benchmark based on the reviewed rollback CPU/memory/scratch
+# budget. Use a separate benchmark from the dynamic production quotas.
+ordinaryBatchReference:
+  cpu: "31250m"
+  memory: "84Gi"
+  ephemeral-storage: "240Gi"
+  pods: "100"

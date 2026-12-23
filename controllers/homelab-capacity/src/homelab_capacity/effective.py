@@ -58,33 +58,35 @@ def eligible(spec, node):
     )
     if terms is not None:
 
+        def match_value(item, value):
+            op = item["operator"]
+            values = item.get("values", [])
+            if op == "In":
+                return value in values
+            if op == "NotIn":
+                return value not in values
+            if op == "Exists":
+                return value is not None
+            if op == "DoesNotExist":
+                return value is None
+            if op in ("Gt", "Lt"):
+                try:
+                    left, right = int(value), int(values[0])
+                    return left > right if op == "Gt" else left < right
+                except (ValueError, TypeError, IndexError):
+                    return False
+            return True  # Unknown selectors reserve conservatively.
+
         def match(term):
-            if term.get("matchFields"):
-                # Unknown field matching reserves conservatively.
-                return True
-            for item in term.get("matchExpressions", []):
-                value = labels.get(item["key"])
-                op = item["operator"]
-                values = item.get("values", [])
-                if op == "In" and value not in values:
-                    return False
-                if op == "NotIn" and value in values:
-                    return False
-                if op == "Exists" and value is None:
-                    return False
-                if op == "DoesNotExist" and value is not None:
-                    return False
-                if op in ("Gt", "Lt"):
-                    try:
-                        if not (
-                            int(value) > int(values[0])
-                            if op == "Gt"
-                            else int(value) < int(values[0])
-                        ):
-                            return False
-                    except (ValueError, TypeError, IndexError):
-                        return False
-            return True
+            expressions = term.get("matchExpressions", [])
+            fields = term.get("matchFields", [])
+            return bool(expressions or fields) and all(
+                match_value(item, labels.get(item["key"])) for item in expressions
+            ) and all(
+                item["key"] != "metadata.name"
+                or match_value(item, node["metadata"]["name"])
+                for item in fields
+            )
 
         if not any(match(term) for term in terms):
             return False

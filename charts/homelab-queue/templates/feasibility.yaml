@@ -1,0 +1,134 @@
+{{- if and .Values.dynamic .Values.feasibilityProfiles }}
+{{- $resources := list "cpu" "memory" "ephemeral-storage" "pods" }}
+{{- $profileNames := keys .Values.feasibilityProfiles | sortAlpha }}
+{{- $namespaces := pluck "namespace" (index .Values.queues 0) }}
+{{- range $queue := rest .Values.queues }}
+{{- $namespaces = append $namespaces $queue.namespace }}
+{{- end }}
+{{- range $kind := list
+  (dict "name" "pod" "group" "" "version" "v1" "resource" "pods" "template" "object")
+  (dict "name" "deployment" "group" "apps" "version" "v1" "resource" "deployments" "template" "object.spec.template")
+  (dict "name" "job" "group" "batch" "version" "v1" "resource" "jobs" "template" "object.spec.template")
+  (dict "name" "runner" "group" "actions.github.com" "version" "v1alpha1" "resource" "autoscalingrunnersets" "template" "object.spec.template")
+  (dict "name" "workload" "group" "kueue.x-k8s.io" "version" "v1beta2" "resource" "workloads") }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: homelab-compute-feasibility-{{ $kind.name }}}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ $namespaces | uniq | toJson }}
+    resourceRules:
+      - apiGroups: [{{ $kind.group | quote }}]
+        apiVersions: [{{ $kind.version }}]
+        operations: [CREATE{{ if ne $kind.name "pod" }}, UPDATE{{ end }}]
+        resources: [{{ $kind.resource }}]
+  matchConditions:
+    - name: retained-queue
+      expression: >-
+        {{- if $kind.template }}
+        {{- if ne $kind.name "pod" }}
+        (request.operation == 'CREATE' || object.spec.template != oldObject.spec.template ||
+          has(object.metadata.labels) != has(oldObject.metadata.labels) ||
+          (has(object.metadata.labels) && object.metadata.labels != oldObject.metadata.labels)) &&
+        {{- end }}
+        ({{ range $index, $queue := $.Values.queues }}{{ if $index }} || {{ end }}
+          (request.namespace == {{ $queue.namespace | quote }} && (
+            (has({{ $kind.template }}.metadata) && has({{ $kind.template }}.metadata.labels) &&
+              'kueue.x-k8s.io/queue-name' in {{ $kind.template }}.metadata.labels &&
+              {{ $kind.template }}.metadata.labels['kueue.x-k8s.io/queue-name'] == {{ $queue.name | quote }})
+            {{- if ne $kind.name "pod" }} ||
+            (has(object.metadata.labels) && 'kueue.x-k8s.io/queue-name' in object.metadata.labels &&
+              object.metadata.labels['kueue.x-k8s.io/queue-name'] == {{ $queue.name | quote }})
+            {{- end }})){{ end }})
+        {{- else }}
+        has(object.spec.queueName) && (!has(object.spec.active) || object.spec.active) &&
+        (request.operation == 'CREATE' || object.spec != oldObject.spec) &&
+        ({{ range $index, $queue := $.Values.queues }}{{ if $index }} || {{ end }}(request.namespace == {{ $queue.namespace | quote }} && object.spec.queueName == {{ $queue.name | quote }}){{ end }})
+        {{- end }}
+  variables:
+    - name: profiles
+      expression: '{{ toJson $.Values.feasibilityProfiles }}'
+    - name: podsets
+      expression: >-
+        {{- if $kind.template }}
+        [{'spec': dyn({{ $kind.template }}.spec),
+          'init': has({{ $kind.template }}.spec.initContainers) ? dyn({{ $kind.template }}.spec.initContainers) : [],
+          'count': dyn(1)}]
+        {{- else }}
+        object.spec.podSets.map(s, {'spec': dyn(s.template.spec),
+          'init': has(s.template.spec.initContainers) ? dyn(s.template.spec.initContainers) : [],
+          'count': dyn(has(s.minCount) ? s.minCount : s.count)})
+        {{- end }}
+    - name: hosts
+      expression: >-
+        variables.podsets.map(p, variables.profiles.filter(h,
+          {{- include "homelab-queue.profile-host" . | nindent 10 }}))
+    {{- range $index, $resource := $resources }}
+    - name: demand{{ $index }}
+      expression: >-
+        variables.podsets.map(p,
+          {{- if eq $resource "pods" }}double(p.count)
+          {{- else }}
+          {{- include "homelab-queue.effective-request" $resource | nindent 10 }}
+          {{- end }})
+    {{- end }}
+  validations:
+    - expression: >-
+        variables.podsets.all(p, size(p.spec.containers) > 0 &&
+          !has(p.spec.resources) &&
+          (p.spec.containers + p.init).all(c, has(c.resources) && has(c.resources.requests) &&
+            ['cpu', 'memory', 'ephemeral-storage'].all(r,
+              r in c.resources.requests && sign(quantity(c.resources.requests[r])) == 1)))
+      message: Declare positive CPU, memory and ephemeral-storage requests on every compute container. Container requests determine the retained reservation.
+    - expression: >-
+        variables.podsets.all(p, (p.spec.containers + p.init).all(c,
+          !has(c.resources) || !has(c.resources.requests) ||
+          c.resources.requests.all(r, r in {{ $resources | toJson }} ||
+            sign(quantity(c.resources.requests[r])) == 0)) &&
+          (!has(p.spec.overhead) || p.spec.overhead.all(r, r in {{ $resources | toJson }} ||
+            sign(quantity(p.spec.overhead[r])) == 0)))
+      message: The retained worker profiles do not advertise GPU or other extended resources. Submit on a queue with the required device profile.
+    - expression: >-
+        variables.hosts.all(eligible, size(eligible) > 0)
+      message: No retained worker profile matches required hostname placement. Choose talos-worker-01 or talos-worker-02, or remove incompatible hostname constraints.
+    {{- range $index, $resource := $resources }}
+    - expression: >-
+        variables.podsets.all(p, size(variables.hosts[variables.podsets.indexOf(p)]) == 0 ||
+          variables.hosts[variables.podsets.indexOf(p)].exists(h,
+            variables.demand{{ $index }}[variables.podsets.indexOf(p)] <= quantity(variables.profiles[h][{{ $resource | quote }}]).asApproximateFloat()))
+      messageExpression: >-
+        'Requested {{ $resource }} ' + string(variables.demand{{ $index }}.max()) +
+        ' exceeds the maximum eligible retained worker profile {{ range $i, $profile := $profileNames }}{{ if $i }}, {{ end }}{{ $profile }}={{ index $.Values.feasibilityProfiles $profile $resource }}{{ end }}. Resize the Pod or split into independent work.'
+    {{- end }}
+    - expression: >-
+        variables.podsets.all(p, variables.hosts[variables.podsets.indexOf(p)].exists(h,
+          {{- range $index, $resource := $resources }}{{ if $index }} &&{{ end }}
+          variables.demand{{ $index }}[variables.podsets.indexOf(p)] <= quantity(variables.profiles[h][{{ $resource | quote }}]).asApproximateFloat()
+          {{- end }}))
+      message: No single eligible retained worker profile fits the combined requests. Resize the Pod or split independent work across workers.
+    {{- if eq $kind.name "workload" }}
+    {{- range $index, $resource := $resources }}
+    - expression: >-
+        variables.demand{{ $index }}.sum() <= variables.profiles.map(h,
+          quantity(variables.profiles[h][{{ $resource | quote }}]).asApproximateFloat()).sum() &&
+        variables.profiles.all(h, variables.podsets.filter(p, variables.hosts[variables.podsets.indexOf(p)] == [h]).map(p,
+          variables.demand{{ $index }}[variables.podsets.indexOf(p)]).sum() <=
+          quantity(variables.profiles[h][{{ $resource | quote }}]).asApproximateFloat())
+      message: Grouped {{ $resource }} requests exceed the retained pool or the single worker required by placement. Resize or split into independent Workloads.
+    {{- end }}
+    {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: homelab-compute-feasibility-{{ $kind.name }}}
+spec:
+  policyName: homelab-compute-feasibility-{{ $kind.name }}
+  validationActions: [Deny]
+{{- end }}
+{{- end }}
