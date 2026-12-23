@@ -218,7 +218,7 @@ jobs:
             echo "::endgroup::"
           done < "$RUNNER_TEMP/deploy-units.tsv"
 
-      - name: Verify free tier and apply selected Supabase projects
+      - name: Recheck Supabase no-op plans after approval
         if: contains(fromJSON(needs.detect.outputs.units).*.cloud, 'supabase')
         env:
           UNITS_JSON: ${{ needs.detect.outputs.units }}
