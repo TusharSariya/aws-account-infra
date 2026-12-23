@@ -122,14 +122,19 @@ private workflow before use.
 
 For a handoff rehearsal, also pass `--portable-review` with private JSON
 evidence and `--portable-plan` with the exact reviewed binary OpenTofu plan.
-The record binds `head`, `reviewedAt` (epoch seconds) and `planSha256`.
-Its `frozen` object contains `legacy_deployments`, `pods`, `endpoints`,
+The record binds `head`, `reviewedAt` (epoch seconds), `planSha256` and
+`candidateSha256` for the exact rendered values file. After closing ingress,
+record `observedAt` from the fresh freeze observation and the
+`gemini-gateway` Service as `gateway`. Require
+`homelab.tfdraw.dev/gemini-cutover: closed` as its entire selector and verify
+that it selects no Pods. Its `frozen` object contains `legacy_deployments`, `pods`, `endpoints`,
 `claims` and `volumes` from a fresh read after closing ingress. Map deployments
 and claims by name and volumes by PV name. Include both Retain bindings from
 the pre-freeze record as `originalBindings` keyed by claim name, with values
-containing claim UID, PV name and PV UID. Do not include Secret data. The
-preview validates a fresh no-op plan, zero legacy writers and matching
-rollback volume identities. It neither grants release authorization nor
+containing claim UID, PV name and PV UID. Include the six live legacy-only
+objects as `legacyParking`. Keep the receipt private and omit Secret data.
+The preview validates a fresh no-op plan, a closed gateway, zero legacy
+writers, exact parking ownership and matching rollback volume identities. It neither grants release authorization nor
 runs production operations.
 
 The staged Argo Application uses the existing name, explicit synchronization
@@ -138,8 +143,25 @@ replicas, the selected hostname and the two coordinator generation
 annotations. Legacy policy remains unchanged. The destination overlay grants
 only named patch permissions to the Argo controller and stays outside the
 active install. Argo cannot create missing resources under this policy.
-Bootstrap the reviewed named objects at zero replicas in a separate protected
-promotion after proving single ownership and freeze.
+Bootstrap only the eight reviewed candidate additions after proving single
+ownership and freeze. The two new Deployments must start at zero replicas.
+Keep the global no-prune and no-delete options. For forward sync, park only
+the two old background Deployments, the old sync Service, the legacy Ingress
+and the two retained claims. For rollback, freeze the portable writers and
+dispatcher, park only the eight portable additions and remove the parking
+annotation from the legacy inventory before sync. Parking uses tracked object
+identity, resource version and `IgnoreExtraneous` so dormant resources do
+not produce pruning drift. It does not change PVC/PV protection or suppress
+health checks. A legacy release with the full backup monitor enabled needs a
+separately reviewed transition inventory.
+[Argo CD compare options](https://argo-cd.readthedocs.io/en/stable/user-guide/compare-options/)
+
+The isolated Argo v3.5.3 rehearsal used a local fixture Git endpoint and two
+synthetic bound Retain volumes. Both explicit sync directions reached Synced
+and Healthy with parked resources, zero Studio pods or Jobs, a closed gateway
+and unchanged claim and volume UIDs. The fixture supplied synthetic Ingress
+status in place of a Tailscale controller. Real ingress, private image
+startup, data transfer and recovery remain cutover acceptance checks.
 
 Production requires the existing protected owner event, current exact
 checkout and reviewed plan, protected immutable release tag, power holds and

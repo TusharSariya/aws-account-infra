@@ -1116,7 +1116,10 @@ def test_portable_studio_requires_current_exact_no_op_plan():
     studio = ar.studio
     plan_file = b"binary plan fixture"
     plan = {
-        "complete": True,
+        "format_version": "1.2",
+        "terraform_version": "1.11.5",
+        "configuration": {},
+        "planned_values": {},
         "errored": False,
         "resource_changes": [
             {"change": {"actions": ["no-op"]}},
@@ -1133,6 +1136,9 @@ def test_portable_studio_requires_current_exact_no_op_plan():
         (SHA, b"different plan", plan, 200),
         (SHA, plan_file, plan, 3701),
         (SHA, plan_file, plan | {"complete": False}, 200),
+        (SHA, plan_file, plan | {"applyable": True}, 200),
+        (SHA, plan_file, plan | {"deferred_changes": [{}]}, 200),
+        (SHA, plan_file, plan | {"terraform_version": "unknown"}, 200),
         (
             SHA,
             plan_file,
@@ -1359,3 +1365,81 @@ def test_full_backup_finish_calls_bootstrap_once_after_validating_application(
     )
     ar.finish([("gemini", desired, False, before)], "test")
     assert calls == ["application", "auth", "bootstrap", "sync"]
+
+
+def test_portable_bootstrap_inventory_and_parked_rollback_claim(tmp_path):
+    from copy import deepcopy
+
+    from test_gemini_studio import portable_values
+
+    values = portable_values()
+    path = tmp_path / "candidate.yaml"
+    path.write_text(yaml.safe_dump(values))
+    legacy = ar.render("gemini")
+    candidate = ar.render_source(ar.application("gemini", SHA)["spec"]["source"], path)
+    old, new = ar.studio.transition_inventory(legacy, candidate)
+    assert ("PersistentVolumeClaim", "gemini-data") in old
+    assert ("PersistentVolumeClaim", "gemini-catalog") in old
+    assert ("Ingress", "gemini") in old
+    assert ("ConfigMap", "gemini-background-jobs") in new
+    assert not any(kind in {"Ingress", "PersistentVolumeClaim", "Secret"} for kind, _ in new)
+
+    extras = deepcopy(candidate)
+    extras["Secret", "unreviewed"] = {}
+    with pytest.raises(ValueError, match="inventory"):
+        ar.studio.transition_inventory(legacy, extras)
+    extras = deepcopy(candidate)
+    extras["Deployment", "gemini-generation"]["spec"]["replicas"] = 1
+    with pytest.raises(ValueError, match="writer"):
+        ar.studio.transition_inventory(legacy, extras)
+
+    claim = deepcopy(legacy["PersistentVolumeClaim", "gemini-catalog"])
+    claim["metadata"].update(uid="claim-1", resourceVersion="7")
+    annotations = claim["metadata"]["annotations"]
+    annotations[ar.TRACKING] = "homelab-gemini-studio:/PersistentVolumeClaim:homelab-services/gemini-catalog"
+    gateway = {
+        "metadata": {"name": "gemini-gateway", "namespace": ar.NS, "uid": "fixture-uid"},
+        "spec": {"selector": dict(ar.studio.GATEWAY_FENCE)},
+    }
+
+    def patch_parking(obj, *, parked, endpoints=()):
+        return ar.studio.parking_patch(
+            obj, parked=parked, gateway=gateway, endpoints=endpoints,
+        )
+
+    with pytest.raises(ValueError, match="fenced"):
+        patch_parking(claim, parked=True, endpoints=[{}])
+    patch = patch_parking(claim, parked=True)
+    assert patch[:2] == [
+        {"op": "test", "path": "/metadata/uid", "value": "claim-1"},
+        {"op": "test", "path": "/metadata/resourceVersion", "value": "7"},
+    ]
+    assert patch[-1] == {
+        "op": "add",
+        "path": "/metadata/annotations/argocd.argoproj.io~1compare-options",
+        "value": "IgnoreExtraneous",
+    }
+    annotations[ar.studio.PARK_ANNOTATION] = ar.studio.PARK_VALUE
+    assert patch_parking(claim, parked=True) == []
+    assert patch_parking(claim, parked=False)[-1]["op"] == "remove"
+    del annotations["helm.sh/resource-policy"]
+    with pytest.raises(ValueError, match="unprotected"):
+        patch_parking(claim, parked=False)
+
+    deployment = deepcopy(legacy["Deployment", "gemini-studio"])
+    deployment["metadata"].update(uid="deployment-1", resourceVersion="7")
+    with pytest.raises(ValueError, match="stopped"):
+        patch_parking(deployment, parked=True)
+
+
+def test_portable_freeze_requires_explicit_gateway_fence():
+    gateway = {
+        "metadata": {"name": "gemini-gateway", "namespace": ar.NS, "uid": "fixture-uid"},
+        "spec": {"selector": dict(ar.studio.GATEWAY_FENCE)},
+    }
+    ar.studio.verify_gateway_fence(gateway, [])
+    with pytest.raises(ValueError, match="fenced"):
+        ar.studio.verify_gateway_fence(gateway, [{}])
+    gateway["spec"]["selector"] = {"app": "gemini-gateway"}
+    with pytest.raises(ValueError, match="fenced"):
+        ar.studio.verify_gateway_fence(gateway, [])

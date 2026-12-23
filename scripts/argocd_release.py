@@ -179,7 +179,8 @@ def gemini_values():
 
 
 def preview_studio(values_path, artifacts_path, *, review_path=None, plan_path=None):
-    values = yaml.safe_load(values_path.read_text())
+    candidate = values_path.read_bytes()
+    values = yaml.safe_load(candidate)
     require(
         values.get("portable") is True,
         "Expected explicitly selected portable Studio mode",
@@ -198,7 +199,10 @@ def preview_studio(values_path, artifacts_path, *, review_path=None, plan_path=N
     )
     studio.verify_artifacts(values, json.loads(artifacts_path.read_text()), gitlink[2])
     desired = application("gemini", revision, portable_studio=True)
-    studio.verify_render(render_source(desired["spec"]["source"], values_path), values)
+    portable = render_source(desired["spec"]["source"], values_path)
+    require(candidate == values_path.read_bytes(), "Portable values changed during verification")
+    studio.verify_render(portable, values)
+    legacy_only, _ = studio.transition_inventory(render("gemini"), portable)
     if review_path:
         require(
             not review_path.is_relative_to(ROOT) and not plan_path.is_relative_to(ROOT),
@@ -214,7 +218,34 @@ def preview_studio(values_path, artifacts_path, *, review_path=None, plan_path=N
             "Saved plan changed during verification",
         )
         studio.verify_plan(revision, review, saved_plan, plan)
+        require(
+            review.get("candidateSha256") == hashlib.sha256(candidate).hexdigest()
+            and 0 <= time.time() - review.get("observedAt", 0) <= 300,
+            "Portable values or freeze evidence differs from the reviewed release",
+        )
+        gateway = review["gateway"]
+        endpoints = review["frozen"]["endpoints"]
+        studio.verify_gateway_fence(gateway, endpoints)
         frozen = studio.verify_frozen(**review["frozen"])
+        parked = {
+            (item["kind"], item["metadata"]["name"]): item for item in review["legacyParking"]
+        }
+        require(
+            set(parked) == set(legacy_only)
+            and len(parked) == len(review["legacyParking"])
+            and all(
+                parked["PersistentVolumeClaim", name]["metadata"]["uid"] == binding[0]
+                for name, binding in frozen.items()
+            )
+            and all(
+                parked["Deployment", name]["metadata"]["uid"]
+                == review["frozen"]["legacy_deployments"][name]["metadata"]["uid"]
+                for kind, name in legacy_only if kind == "Deployment"
+            ),
+            "Parking inventory differs from the verified freeze",
+        )
+        for item in parked.values():
+            studio.parking_patch(item, parked=True, gateway=gateway, endpoints=endpoints)
         require(
             {name: list(binding) for name, binding in frozen.items()}
             == review["originalBindings"],
