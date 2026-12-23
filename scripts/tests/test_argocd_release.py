@@ -810,6 +810,21 @@ def test_parked_chat_requires_both_acknowledgements_and_quota_cleanup(parked_cha
         cut.parked(lambda *a: objects[a], deployed)
 
 
+def test_parked_chat_ignores_only_finished_gateway_pods(parked_chat):
+    deployed, objects = parked_chat
+    pods = objects["get", "pods", "-l", "app=" + cut.GATEWAY]["items"]
+    pods[0]["status"]["phase"] = "Running"
+    # A control-plane restart leaves the previous Pods Succeeded or Failed.
+    pods[:0] = [
+        {"metadata": {"uid": phase}, "status": {"phase": phase, "conditions": []}}
+        for phase in ("Succeeded", "Failed")
+    ]
+    assert cut.parked(lambda *a: objects[a], deployed)
+    pods[0]["status"]["phase"] = "Running"
+    with pytest.raises(ValueError, match="acknowledged maintenance fence"):
+        cut.parked(lambda *a: objects[a], deployed)
+
+
 def test_rollback_clears_only_parked_runtime_hostname(parked_chat):
     deployed, objects = parked_chat
     evidence = cut.parked(lambda *a: objects[a], deployed)
