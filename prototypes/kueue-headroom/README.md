@@ -75,6 +75,39 @@ working set and 99.7 MiB of ephemeral storage. No queued generation Pod was
 observed. Workload startup peaks and actual generation demand remain open
 inputs to per-worker production sizing.
 
+### Startup sizing and usage sampling
+
+Use the rendered Deployments from the Chat and Gemini releases to calculate one
+startup Pod per producer. The grouped Chat render counts Open WebUI and
+LiteLLM once and reports the zero-replica standalone LiteLLM rollback template
+as retired. The report shows declared resources, effective init and sidecar
+peaks, emptyDir limits, and the desired replica count. A null effective limit
+means a container did not specify a limit for that resource.
+
+```sh
+uv run --with PyYAML==6.0.3 python scripts/kueue-headroom-measure.py \
+  --synthetic --manifests "$CHAT_RENDER" --manifests "$GEMINI_RENDER"
+python3 scripts/kueue-headroom-measure.py \
+  --kubeconfig "$KUBECONFIG" --context "$CONTEXT" --samples 12 --interval 5
+```
+
+Use `--synthetic` for staging fixtures. Live sampling uses Kubernetes get
+requests for the worker allocatable values, the selected Pods and the kubelet
+summary. It emits only resource facts. It tracks per-worker maxima and
+separates maxima from samples where all four roles had fresh metrics on the
+same worker. CPU uses the kubelet's sampled rate, memory is working set, and
+scratch is ephemeral storage usage. Correlate the sampling window with a
+recorded startup and generation run before using it for production sizing.
+
+On December 23, 2026, the #501 grouped Chat and #506 portable Gemini synthetic
+renders totaled 1.2 CPU, 3.375 GiB memory, 4.75 GiB scratch and three Pod slots
+at startup. The respective totals for the per-Pod limits were 7 CPU, 11 GiB
+memory and 9 GiB scratch. In a separate three-sample read-only observation,
+worker 02 ran the existing Chat and Gemini web Pods. Its observed maxima
+were 13.1m CPU, 2.092 GiB working set and 100.62 MiB scratch. Worker 01 had
+no matching Pods and neither worker had a Gemini generation Pod. There was
+no sample with concurrent usage from all four roles.
+
 ## Production integration for review
 
 - Keep the current worker preferences and storage ownership. Any work on
