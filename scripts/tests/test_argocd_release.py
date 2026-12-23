@@ -2256,6 +2256,21 @@ def test_prepare_checks_the_fence_when_a_studio_release_needs_no_recreate(monkey
         ar.prepare(tmp_path, [{"resource": ar.UNITS["gemini"], "actions": ["no-op"]}], {})
 
 
+@pytest.mark.parametrize("failures", [1, 99])
+def test_studio_release_probe_retries_are_bounded(monkeypatch, failures):
+    attempts = []
+    monkeypatch.setattr(ar.time, "sleep", lambda _: None)
+    monkeypatch.setattr(ar, "studio_web_probe",
+                        lambda *_, **__: attempts.append(1) or len(attempts) > failures)
+    if failures == 1:
+        ar.require_studio_probe("fixture unavailable", "gemini-studio-new", "/live")
+        assert len(attempts) == 2
+    else:
+        with pytest.raises(ValueError, match="fixture unavailable"):
+            ar.require_studio_probe("fixture unavailable", "gemini-studio-new", "/live")
+        assert len(attempts) == ar.PROBE_ATTEMPTS
+
+
 @pytest.mark.parametrize("path, token, port", [("/live", None, ":3000"),
                                               ("/ready", None, ":3000"),
                                               ("/activity", "exact-token", ":3001")])

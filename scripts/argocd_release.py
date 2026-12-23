@@ -34,6 +34,7 @@ BACKUP_RESOURCES = studio.BACKUP_RESOURCES
 BACKUP_MARKER = "homelab.tfdraw.dev/full-backup-bootstrap"
 
 TRACKING = "argocd.argoproj.io/tracking-id"
+PROBE_ATTEMPTS = 5
 
 
 def require(condition, message):
@@ -749,6 +750,16 @@ def studio_web_probe(pod, path, *, drain=None):
             tunnel.terminate()
 
 
+def require_studio_probe(message, pod, path, *, drain=None):
+    """One dropped port-forward must not strand an otherwise proven release."""
+    for attempt in range(PROBE_ATTEMPTS):
+        if attempt:
+            time.sleep(2)
+        if studio_web_probe(pod, path, drain=drain):
+            return
+    raise ValueError(message)
+
+
 def backup(unit, directory, data):
     """Keep private recovery material outside Git. Data must be an application-consistent export."""
     require(
@@ -1313,7 +1324,7 @@ def finish(pending, token):
                     web_pod = new_pods["gemini-studio"][0]
                     verify_readiness = recreate["source_backup"] or recreate["target_backup"]
                     if verify_readiness:
-                        require(studio_web_probe(web_pod[0], "/live"), "New Studio backend /live unavailable")
+                        require_studio_probe("New Studio backend /live unavailable", web_pod[0], "/live")
                     require(fence["revision"] == sha, "Studio drain token is bound to another revision")
                     # The gateway's activity probe can take two seconds. Demand
                     # an observation after any request started before ownership
@@ -1336,9 +1347,9 @@ def finish(pending, token):
                     def ack_check():
                         verify_revision()
                         if verify_readiness:
-                            require(
-                                studio_web_probe(web_pod[0], "/activity", drain=fence["token"]),
+                            require_studio_probe(
                                 "Reviewed Studio backend did not directly acknowledge the release drain",
+                                web_pod[0], "/activity", drain=fence["token"],
                             )
 
                     def ready_check():
