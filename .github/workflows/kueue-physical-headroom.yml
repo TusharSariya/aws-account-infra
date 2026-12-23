@@ -9,7 +9,7 @@ on:
         options: [plan, apply]
         default: plan
       worker:
-        description: Already idle, operator-frozen retained worker
+        description: Quiescent, operator-frozen retained worker
         type: choice
         options: [talos-worker-01, talos-worker-02]
         required: true

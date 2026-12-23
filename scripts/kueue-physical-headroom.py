@@ -2,28 +2,27 @@
 """Review and run one cache-only, deny-all exact-image startup fixture."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
 import hashlib
 import json
-from pathlib import Path
 import re
 import runpy
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
 
 import yaml
-
 from kueue_capacity import quantity, requests
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "controllers/homelab-capacity/src"))
 EXEC = runpy.run_path(str(ROOT / "scripts/gemini-physical-storage-execution.py"))
 CANARY = EXEC["CANARY"]
 NS = "homelab-services"
 LABEL = "homelab.tfdraw.dev/headroom-measurement"
 HOSTS = {"talos-worker-01": "primary", "talos-worker-02": "secondary"}
-CORE_SYSTEM_DAEMONSETS = {"cilium", "kube-proxy", "node-exporter"}
 RESOURCES = ("cpu", "memory", "ephemeral-storage")
 STUDIO = CANARY["PINNED_IMAGE"]
 
@@ -70,6 +69,12 @@ print('eight local rounds')
 def need(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def canonical_image(image):
+    repository, digest = image.rsplit("@", 1)
+    registry, name = repository.rsplit("/", 1)
+    return f"{registry}/{name.split(':', 1)[0]}@{digest}"
 
 
 def budget(section, resource):
@@ -189,7 +194,7 @@ def objects(run, node):
         containers.append(
             {
                 "name": role,
-                "image": image,
+                "image": canonical_image(image),
                 "imagePullPolicy": "Never",
                 "workingDir": cwd,
                 "command": command,
@@ -247,59 +252,161 @@ def objects(run, node):
     return setup, pod
 
 
+def all_items(kube, kind):
+    return json.loads(kube.call("get", kind, "-A", "-o", "json"))["items"]
+
+
+def ready(pod):
+    return not pod["metadata"].get("deletionTimestamp") and any(
+        c["type"] == "Ready" and c["status"] == "True"
+        for c in pod.get("status", {}).get("conditions", [])
+    )
+
+
+def classified_commitment(pod):
+    from homelab_capacity import chat, policy, studio
+
+    meta = pod["metadata"]
+    namespace = meta["namespace"]
+    parent = policy.owner(pod) or {}
+    kind, owner = parent.get("kind"), parent.get("name", "")
+    if kind == "DaemonSet" and (namespace, owner) in policy.DAEMONSETS:
+        return owner, None
+    if kind == "Cluster" and (namespace, owner) == ("homelab-data", "apps-db"):
+        return owner, None
+    if kind == "ReplicaSet" and re.fullmatch(r".+-[a-z0-9]{8,10}", owner):
+        name = owner.rsplit("-", 1)[0]
+        if (namespace, name) not in policy.PLATFORM | {
+            (NS, app) for app in studio.NAMES
+        }:
+            return None
+        if namespace == NS:
+            if meta.get("labels", {}).get("app") != name:
+                return None
+            return name, chat.GATEWAY if name in {
+                "open-webui",
+                "litellm",
+            } else studio.GATEWAY
+        return name, None
+    return None
+
+
+def idle_gateways(kube, pods, gateways):
+    from homelab_capacity import chat, studio
+
+    activity = {}
+    for name in sorted(gateways):
+        lease = kube.get("lease", name, NS)
+        chat.gateway_lease({"leases": [lease], "pods": pods}, name)
+        annotations = lease["metadata"]["annotations"]
+        status = chat.read_status(annotations)
+        last = float(annotations["homelab.tfdraw.dev/last-activity"])
+        need(
+            0 <= last <= time.time()
+            and annotations["homelab.tfdraw.dev/active"] == "0"
+            and status["runs"] == 0
+            and status["pending"] == 0,
+            "Application gateway is busy or its sample is unverified",
+        )
+        if name == studio.GATEWAY:
+            need(
+                type(status.get("background")) is int and status["background"] == 0,
+                "Studio background work or idle state is unverified",
+            )
+            for key in ("foregroundGeneration", "foregroundSync"):
+                if key in status:
+                    need(
+                        type(status[key]["pending"]) is int
+                        and status[key]["pending"] == 0,
+                        "Studio foreground role is busy or unverified",
+                    )
+        activity[name] = [
+            lease["metadata"]["uid"],
+            lease["spec"]["holderIdentity"],
+            last,
+        ]
+    return activity
+
+
 def node_status(kube, worker, pod, held_uid=None):
+    from homelab_capacity import kueue, policy
+
     node = kube.get("node", worker)
     CANARY["verify_node"](worker, node)
-    cached = {
-        name.rsplit("@", 1)[-1]
-        for item in node["status"].get("images", [])
-        for name in item["names"]
-    }
-    need(
-        all(c["image"].rsplit("@", 1)[-1] in cached for c in pod["spec"]["containers"]),
-        "Exact images are not confirmed in the kubelet cache",
-    )
     need(
         not any(
-            not any(
-                c["type"] == "Finished" and c["status"] == "True"
-                for c in job.get("status", {}).get("conditions", [])
+            key in node["metadata"].get("annotations", {})
+            for key in (
+                "homelab.tfdraw.dev/power-operation",
+                "homelab.tfdraw.dev/power-intent",
             )
-            for job in json.loads(
-                kube.call("get", "workloads.kueue.x-k8s.io", "-A", "-o", "json")
-            )["items"]
         ),
-        "Retained queues are busy",
+        "Worker has a power transition in its Node record",
     )
+    cached = {
+        name for item in node["status"].get("images", []) for name in item["names"]
+    }
+    need(
+        all(c["image"] in cached for c in pod["spec"]["containers"]),
+        "Exact normalized image references are not confirmed in the kubelet cache",
+    )
+    pods = all_items(kube, "pods")
+    commitments = []
+    gateways = set()
     cilium_ready = False
-    for other in json.loads(kube.call("get", "pods", "-A", "-o", "json"))["items"]:
-        meta, spec = other["metadata"], other["spec"]
-        if spec.get("nodeName") != worker or other.get("status", {}).get("phase") in (
-            "Succeeded",
-            "Failed",
-        ):
+    for other in pods:
+        meta = other["metadata"]
+        spec = other["spec"]
+        if other.get("status", {}).get("phase") in ("Succeeded", "Failed"):
             continue
-        if meta["namespace"] == "kube-system" and any(
-            o["kind"] == "DaemonSet" and o["name"] == "cilium" and o.get("controller")
-            for o in meta.get("ownerReferences", [])
-        ):
-            cilium_ready |= any(
-                c["type"] == "Ready" and c["status"] == "True"
-                for c in other["status"].get("conditions", [])
+        assigned = spec.get("nodeName")
+        if not assigned:
+            selected = spec.get("nodeSelector", {}).get("kubernetes.io/hostname")
+            owner = policy.owner(other) or {}
+            need(
+                selected != worker and (selected or owner.get("kind") != "Job"),
+                "Pending Pod can introduce active work on the target",
             )
+        if assigned != worker:
+            continue
         if held_uid and meta["uid"] == held_uid:
             continue
+        classification = classified_commitment(other)
         need(
-            meta["namespace"] == "kube-system"
-            and any(
-                o.get("controller")
-                and o["kind"] == "DaemonSet"
-                and o["name"] in CORE_SYSTEM_DAEMONSETS
-                for o in meta.get("ownerReferences", [])
-            ),
-            "Target worker has active or terminating non-system Pods",
+            classification and ready(other) and not spec.get("resources"),
+            "Unknown, active job, or unstable platform commitment on target",
+        )
+        role, gateway = classification
+        if meta["namespace"] == "kube-system" and role == "cilium":
+            cilium_ready = True
+        if gateway:
+            gateways.add(gateway)
+        commitments.append(
+            {
+                "uid": meta["uid"],
+                "role": role,
+                "requests": {key: str(requests(other, key)) for key in RESOURCES},
+                "restarts": {
+                    c["name"]: c["restartCount"]
+                    for key in ("initContainerStatuses", "containerStatuses")
+                    for c in other["status"].get(key, [])
+                },
+            }
         )
     need(cilium_ready, "Cilium is not ready on the selected worker")
+    registry_on_target = any(c["role"] == "nexus" for c in commitments)
+    for job in all_items(kube, "workloads.kueue.x-k8s.io"):
+        if kueue.finished(job):
+            continue
+        hosts = kueue.assigned_hosts(job)
+        uses_target_registry = (
+            registry_on_target and job["metadata"]["namespace"] == "arc-runners"
+        )
+        need(
+            hosts and HOSTS[worker] not in hosts and not uses_target_registry,
+            "Target worker has active or unassigned queue work",
+        )
+    activity = idle_gateways(kube, pods, gateways)
     policy_mode = (
         kube.get("configmap", "cilium-config", "kube-system")
         .get("data", {})
@@ -330,21 +437,49 @@ def node_status(kube, worker, pod, held_uid=None):
         for c in pod["spec"]["containers"]
     )
     for fs in (summary["node"]["fs"], summary["node"]["runtime"]["imageFs"]):
-        when = datetime.fromisoformat(fs["time"].replace("Z", "+00:00"))
+        when = datetime.fromisoformat(fs["time"])
         need(
             0 <= (datetime.now(UTC) - when).total_seconds() <= 30
             and quantity(fs["availableBytes"]) >= disk_limit + quantity("8Gi"),
             "Worker filesystem measurements are stale or too full",
         )
     allocatable = node["status"]["allocatable"]
+    totals = {
+        key: sum(quantity(c["requests"][key]) for c in commitments) for key in RESOURCES
+    }
+    limits = {
+        key: sum(
+            quantity(c["resources"]["limits"][key]) for c in pod["spec"]["containers"]
+        )
+        for key in RESOURCES
+    }
     for key in RESOURCES:
         need(
-            quantity(allocatable[key]) >= requests(pod, key) * 2,
+            totals[key] + limits[key] <= quantity(allocatable[key]),
             f"Insufficient worker {key} envelope",
         )
+    need(len(commitments) + 1 <= int(allocatable["pods"]), "Insufficient Pod slots")
+    for metric in ("cpu", "memory"):
+        when = datetime.fromisoformat(summary["node"][metric]["time"])
+        need(
+            0 <= (datetime.now(UTC) - when).total_seconds() <= 30,
+            "Worker CPU or memory sample is stale",
+        )
+    cpu_used = quantity(summary["node"]["cpu"]["usageNanoCores"]) / 10**9
+    need(
+        cpu_used + limits["cpu"] <= quantity(allocatable["cpu"]),
+        "Insufficient observed CPU margin",
+    )
+    need(
+        quantity(summary["node"]["memory"]["availableBytes"])
+        >= limits["memory"] + quantity("2Gi"),
+        "Insufficient observed memory margin",
+    )
     return {
         "uid": node["metadata"]["uid"],
         "hold_uid": holds[0],
+        "commitments": sorted(commitments, key=lambda c: c["uid"]),
+        "activity": activity,
         "allocatable": {key: allocatable[key] for key in (*RESOURCES, "pods")},
     }
 
@@ -523,7 +658,7 @@ def sample(kube, worker, name, uid):
         metric = pod.get(section, {})
         if "time" not in metric or field not in metric:
             continue
-        when = datetime.fromisoformat(metric["time"].replace("Z", "+00:00"))
+        when = datetime.fromisoformat(metric["time"])
         if 0 <= (datetime.now(UTC) - when).total_seconds() <= 30:
             result[key] = metric[field]
     return result or None
@@ -689,6 +824,10 @@ def main():
                 "fixture_pod_requests": {
                     key: str(requests(plan["pod"], key)) for key in RESOURCES
                 },
+                "known_platform_roles": sorted(
+                    c["role"] for c in plan["state"]["commitments"]
+                ),
+                "worker_allocatable": plan["state"]["allocatable"],
             }
         else:
             result = execute(kube, plan, digest, args.reviewed_digest)

@@ -10,25 +10,36 @@ or application credential.
 
 ## Review and run
 
-1. Pick one worker. Quiesce applications and submitters using their established
-   owner-specific workflows and hold the already-running worker through the
-   measurement. An operator-authenticated, acknowledged freeze must already
-   exist. The workflow neither changes that hold nor performs power actions.
+1. Pick one already-running worker during a quiet window. Let active jobs
+   and requests finish, and keep submitters quiet through cleanup. Leave the
+   resident services running. The existing `homelab-power-hold.py` operator
+   path must have obtained an acknowledged freeze for that worker. Obtain
+   that hold separately if authorized, since acquiring one can wake a host.
+   This workflow only reads the acknowledged hold.
 2. Dispatch [the protected workflow](../../.github/workflows/kueue-physical-headroom.yml)
    with `plan`, the selected worker and a fresh 32-character lowercase
    hexadecimal run ID. The plan requires the known Ready worker, a fresh
-   kubelet filesystem sample, immutable cached images, no active queue
-   Workloads, no unrelated Pods on the target, and verifiable network policy
-   isolation. A missing image ID in the kubelet report stops review. Use the
-   existing separately authorized image verification path if caching is
-   required.
-3. Review the images, resources and target. Dispatch `apply` at the same
+   kubelet CPU, memory and filesystem samples, and verifiable network
+   policy isolation. The digest-pinned references must be listed under
+   their normalized `repository@sha256:…` names in the worker cache. Use
+   the existing separately authorized image verification path if caching
+   is required.
+3. The plan accounts for ready platform commitments such as Cilium Envoy,
+   CNPG and Nexus. Pending or active work on the target blocks the plan.
+   This includes unresolved queue assignments and ARC reservations that
+   depend on the registry worker. Resident Chat and Studio require current
+   idle gateway reports. Existing effective requests plus fixture limits
+   must fit Node allocatable and observed headroom. The check also keeps
+   2 GiB of available memory and 8 GiB of free space on each reported
+   filesystem above the fixture limits. Plan output lists the known roles
+   and the worker's allocatable resources.
+4. Review the images, resources and target. Dispatch `apply` at the same
    infrastructure revision with the reviewed plan digest. If any bound
    worker, freeze, capacity envelope or fixture input changes, produce a
    new plan. The script installs and checks the deny policy before creating
    a Pod. It rechecks the worker and queue while sampling. Keep submitters
    quiesced until cleanup completes because the sampler does not lock them.
-4. Review startup and active peaks, local readiness and all eight verified
+5. Review startup and active peaks, local readiness and all eight verified
    loopback rounds. Repeat on the other worker in a separate run. If the
    kubelet counters miss short-lived filesystem writes, capture a longer
    approved sample before using scratch results for sizing.
@@ -38,6 +49,10 @@ connection. Cleanup deletes only matching run names and creation UIDs, with
 fresh resource-version preconditions. It keeps the deny policy until the
 Pod is gone. If cleanup fails, inspect the exact run and retained policy
 before retrying. The existing operator freeze stays in place.
+
+The workflow uses the protected production environment and the shared
+`tofu-apply` concurrency group. It runs on GitHub-hosted Ubuntu or the separate
+`homelab-operator` Mac, according to `CI_OPERATOR`.
 
 ## Evidence boundary
 

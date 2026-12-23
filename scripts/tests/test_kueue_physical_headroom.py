@@ -1,11 +1,10 @@
-from copy import deepcopy
-from datetime import UTC, datetime
 import json
-from pathlib import Path
 import runpy
 import unittest
+from copy import deepcopy
+from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
-
 
 PROBE = runpy.run_path(
     str(Path(__file__).resolve().parents[1] / "kueue-physical-headroom.py")
@@ -68,7 +67,15 @@ class Kube:
             return json.dumps({"items": result})
         fs = {"time": datetime.now(UTC).isoformat(), "availableBytes": 1024**4}
         return json.dumps(
-            {"node": {"nodeName": WORKER, "fs": fs, "runtime": {"imageFs": fs}}}
+            {
+                "node": {
+                    "nodeName": WORKER,
+                    "fs": fs,
+                    "runtime": {"imageFs": fs},
+                    "cpu": {"time": fs["time"], "usageNanoCores": 500_000_000},
+                    "memory": fs,
+                }
+            }
         )
 
 
@@ -116,11 +123,28 @@ class HeadroomTest(unittest.TestCase):
                     "spec": {"nodeName": WORKER},
                 }
             )
-            with self.assertRaisesRegex(ValueError, "non-system Pods"):
+            with self.assertRaisesRegex(ValueError, "unstable platform commitment"):
                 PROBE["node_status"](kube, WORKER, self.pod)
             kube.all.pop()
-            kube.queue.append({"status": {"conditions": []}})
-            with self.assertRaisesRegex(ValueError, "queues are busy"):
+            kube.all.append(
+                {
+                    "metadata": {
+                        "namespace": "production",
+                        "ownerReferences": [
+                            {"kind": "Job", "name": "incoming", "controller": True}
+                        ],
+                    },
+                    "spec": {},
+                    "status": {"phase": "Pending"},
+                }
+            )
+            with self.assertRaisesRegex(ValueError, "Pending Pod"):
+                PROBE["node_status"](kube, WORKER, self.pod)
+            kube.all.pop()
+            kube.queue.append(
+                {"metadata": {"namespace": "production"}, "status": {"conditions": []}}
+            )
+            with self.assertRaisesRegex(ValueError, "active or unassigned queue work"):
                 PROBE["node_status"](kube, WORKER, self.pod)
             kube.queue.clear()
             kube.lease = None
@@ -133,6 +157,109 @@ class HeadroomTest(unittest.TestCase):
             kube.mode = "never"
             with self.assertRaisesRegex(ValueError, "policy enforcement"):
                 PROBE["node_status"](kube, WORKER, self.pod)
+
+    def test_stable_nexus_cnpg_and_envoy_can_coexist_with_peer_reservations(self):
+        kube = Kube(self.pod)
+        for namespace, kind, owner in (
+            ("kube-system", "DaemonSet", "cilium-envoy"),
+            ("homelab-cache", "ReplicaSet", "nexus-7fc59c7f6d"),
+            ("homelab-data", "Cluster", "apps-db"),
+        ):
+            other = deepcopy(kube.all[0])
+            other["metadata"].update(
+                namespace=namespace,
+                uid=owner,
+                ownerReferences=[{"kind": kind, "name": owner, "controller": True}],
+            )
+            kube.all.append(other)
+        assignment = {"flavors": {"cpu": "homelab-worker"}}
+        kube.queue = [
+            {
+                "metadata": {"namespace": "homelab-services"},
+                "status": {
+                    "admission": {
+                        "clusterQueue": "homelab-compute",
+                        "podSetAssignments": [assignment],
+                    }
+                },
+            }
+        ]
+        with patch.dict(PROBE["CANARY"], {"verify_node": lambda *args: None}):
+            state = PROBE["node_status"](kube, WORKER, self.pod)
+            self.assertEqual(
+                {row["role"] for row in state["commitments"]},
+                {"cilium", "cilium-envoy", "nexus", "apps-db"},
+            )
+            kube.queue[0]["metadata"]["namespace"] = "arc-runners"
+            with self.assertRaisesRegex(ValueError, "active or unassigned queue"):
+                PROBE["node_status"](kube, WORKER, self.pod)
+            kube.queue[0]["metadata"]["namespace"] = "homelab-services"
+            assignment["flavors"]["cpu"] = "homelab-secondary"
+            with self.assertRaisesRegex(ValueError, "active or unassigned queue"):
+                PROBE["node_status"](kube, WORKER, self.pod)
+            kube.queue.clear()
+            kube.all[-1]["metadata"]["deletionTimestamp"] = datetime.now(
+                UTC
+            ).isoformat()
+            with self.assertRaisesRegex(ValueError, "unstable platform"):
+                PROBE["node_status"](kube, WORKER, self.pod)
+
+    def test_fails_if_fixture_limit_would_encroach_on_platform_envelope(self):
+        kube = Kube(self.pod)
+        kube.node["status"]["allocatable"]["memory"] = "8Gi"
+        kube.all[0]["spec"]["containers"] = [
+            {"resources": {"requests": {"memory": "7Gi"}}}
+        ]
+        with (
+            patch.dict(PROBE["CANARY"], {"verify_node": lambda *args: None}),
+            self.assertRaisesRegex(ValueError, "memory envelope"),
+        ):
+            PROBE["node_status"](kube, WORKER, self.pod)
+
+    def test_gateway_idle_attestation_is_fresh_and_checks_background_work(self):
+        gateway = "gemini-gateway"
+        now = datetime.now(UTC)
+        lease = {
+            "metadata": {
+                "name": gateway,
+                "namespace": "homelab-services",
+                "uid": "lease",
+                "annotations": {
+                    "homelab.tfdraw.dev/active": "0",
+                    "homelab.tfdraw.dev/last-activity": str(now.timestamp() - 1),
+                },
+            },
+            "spec": {"holderIdentity": "gateway", "renewTime": now.isoformat()},
+        }
+        status = {
+            "at": now.timestamp(),
+            "runs": 0,
+            "pending": 0,
+            "background": 0,
+            "drained": "",
+        }
+        lease["metadata"]["annotations"]["homelab.tfdraw.dev/chat-status"] = json.dumps(
+            status
+        )
+        pod = {
+            "metadata": {
+                "namespace": "homelab-services",
+                "labels": {"app": gateway},
+                "uid": "gateway",
+            },
+            "status": {"conditions": [{"type": "Ready", "status": "True"}]},
+        }
+        kube = type("LeaseReader", (), {"get": lambda *_: lease})()
+        self.assertEqual(
+            PROBE["idle_gateways"](kube, [pod], {gateway})[gateway][:2],
+            ["lease", "gateway"],
+        )
+        status["background"] = 1
+        lease["metadata"]["annotations"]["homelab.tfdraw.dev/chat-status"] = json.dumps(
+            status
+        )
+        with self.assertRaisesRegex(ValueError, "background work"):
+            PROBE["idle_gateways"](kube, [pod], {gateway})
 
     def test_uid_mismatch_leaves_replacement_and_policy_untouched(self):
         class Cleanup:
