@@ -4,6 +4,9 @@ import json
 import math
 import time
 import uuid
+from datetime import datetime
+
+from .errors import RetryObservation
 
 NAMESPACE = "homelab-services"
 GATEWAY = "llm-chat-gateway"
@@ -24,6 +27,37 @@ def enabled(gateway):
         and gateway["host"] == "primary"
         and gateway.get("activityPolicy") == REGISTRY[gateway["name"]][0]
     )
+
+
+def gateway_lease(objects, name):
+    lease = next(
+        (
+            obj
+            for obj in objects["leases"]
+            if obj["metadata"].get("namespace") == NAMESPACE
+            and obj["metadata"]["name"] == name
+        ),
+        None,
+    )
+    try:
+        age = (
+            time.time() - datetime.fromisoformat(lease["spec"]["renewTime"]).timestamp()
+        )
+        if 0 <= age <= 30 and any(
+            pod["metadata"].get("namespace") == NAMESPACE
+            and pod["metadata"].get("labels", {}).get("app") == name
+            and pod["metadata"]["uid"] == lease["spec"]["holderIdentity"]
+            and not pod["metadata"].get("deletionTimestamp")
+            and any(
+                c["type"] == "Ready" and c["status"] == "True"
+                for c in pod.get("status", {}).get("conditions", [])
+            )
+            for pod in objects["pods"]
+        ):
+            return lease
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise RetryObservation("Gateway Lease is unverified")
 
 
 def expecting_telemetry(objects, name=GATEWAY):

@@ -197,6 +197,35 @@ altered['spec']['replicas'] = 2
 case('coordinator cannot pin two copies of grouped Chat', altered, False, coordinator, previous)
 case('coordinator cannot repin a running grouped Chat', started, False, coordinator,
      dict(previous, spec=dict(previous['spec'], replicas=1)))
+for name in ('gemini-studio', 'gemini-generation'):
+    pod = app_pod(name)
+    del pod['metadata']['ownerReferences']
+    pod['spec']['nodeSelector'] = {
+        'homelab.tfdraw.dev/stateless-compute': 'true',
+        'homelab.tfdraw.dev/gemini-studio-owner': 'true',
+    }
+    previous = dict(metadata=dict(name=name, labels=pod['metadata']['labels'].copy()),
+                    spec=dict(replicas=0, template=pod))
+    started = copy.deepcopy(previous)
+    started['spec']['replicas'] = 1
+    started['spec']['template']['spec']['nodeSelector']['kubernetes.io/hostname'] = 'talos-worker-02'
+    started['spec']['template']['metadata']['annotations'] = {
+        'homelab.tfdraw.dev/gemini-owner-generation': 'e10eadff-e67a-4a3d-9fc3-18afec199e88',
+        'homelab.tfdraw.dev/gemini-previous-generation': '',
+        'kueue.x-k8s.io/pod-suspending-parent': 'deployment',
+    }
+    case(f'coordinator may start fenced {name} on its retained worker', started, True, coordinator, previous)
+    case(f'untrusted user cannot start fenced {name}', started, False,
+         dict(app_request, operation='UPDATE'), previous)
+    altered = copy.deepcopy(started)
+    altered['spec']['template']['metadata']['annotations']['homelab.tfdraw.dev/gemini-owner-generation'] = ''
+    case(f'{name} requires a valid owner generation', altered, False, coordinator, previous)
+    altered = copy.deepcopy(started)
+    altered['spec']['template']['metadata']['annotations']['arbitrary'] = 'unexpected'
+    case(f'coordinator cannot change unrelated {name} annotations', altered, False, coordinator, previous)
+    altered = copy.deepcopy(started)
+    altered['spec']['template']['spec']['containers'] = [container('2')]
+    case(f'coordinator cannot change {name} container resources', altered, False, coordinator, previous)
 suite('homelab-app-deployment-admission')
 
 owner = dict(apiVersion='apps/v1', kind='Deployment', name='open-webui', controller=True)

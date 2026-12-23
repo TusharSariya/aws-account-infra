@@ -11,6 +11,7 @@ subnetRouter:
 gatewayCode: ''
 gateways: []
 coordinator:
+  studioPlacement: false
   enabled: false
   bootstrapRuntime: false
   image: ''
