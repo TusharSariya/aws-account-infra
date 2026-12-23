@@ -150,8 +150,9 @@ python3 apps/platform/llm-chat/verify_topology.py compare talos-worker-01 "$rece
 ```
 
 Each sample requires one ready replica of each application on the indicated
-owner, Argo Synced and Healthy, and the same retained, unmounted claim. The
-probe uses the live WebUI pod's TLS-verified database connection in read-only
+owner, Argo Synced and Healthy, and the same retained, unmounted claim bound
+to the worker 02 copy. The verifier also checks the original Released PV on 01.
+The probe uses the live WebUI pod's TLS-verified database connection in read-only
 mode and downloads existing encrypted, versioned S3 objects with temporary
 credentials. It checks the migrated record minimums and compares the observed
 rows, object versions and contents, and the active signing key. S3 reads are

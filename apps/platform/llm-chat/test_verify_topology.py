@@ -40,9 +40,43 @@ class TopologyTests(unittest.TestCase):
             Bucket=probe.BUCKET, Key="uploads/test.txt", ExpectedBucketOwner=probe.OWNER
         )
 
+    def test_retains_bound_copy_and_fenced_original(self):
+        claim = {
+            "metadata": {"uid": "current-claim"},
+            "spec": {"volumeName": probe.RETAINED_COPY},
+            "status": {"phase": "Bound"},
+        }
+
+        def pv(uid, claim_uid, phase):
+            return {
+                "metadata": {"uid": uid},
+                "status": {"phase": phase},
+                "spec": {
+                    "persistentVolumeReclaimPolicy": "Retain",
+                    "claimRef": {
+                        "namespace": probe.cut.NS,
+                        "name": probe.cut.CLAIM,
+                        "uid": claim_uid,
+                    },
+                },
+            }
+
+        bound = pv("copy", "current-claim", "Bound")
+        source = pv("original", "previous-claim", "Released")
+        with patch.object(probe, "kube", side_effect=[claim, bound, source]):
+            self.assertEqual(
+                probe.retained_binding(), ["current-claim", "copy", "original"]
+            )
+        source["status"]["phase"] = "Bound"
+        with (
+            patch.object(probe, "kube", side_effect=[claim, bound, source]),
+            self.assertRaisesRegex(probe.VerificationError, "fenced original"),
+        ):
+            probe.retained_binding()
+
     def test_exec_uses_exact_pod_and_rechecks_topology(self):
         pod = "open-webui-test"
-        identity = ["claim", "volume", "revision", "lite-uid", "ui-uid"]
+        identity = ["claim", "copy", "original", "revision", "lite-uid", "ui-uid"]
         data = {"rows": 529, "files": 3}
         key = "1" * 64
         with (

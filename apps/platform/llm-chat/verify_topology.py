@@ -20,6 +20,7 @@ from production import check_connection
 from transfer import BUCKET
 
 APP = "homelab-llm-chat"
+RETAINED_COPY = "w02-" + cut.VOLUME
 MINIMUM = {"user": 1, "chat": 5, "chat_message": 64, "config": 1, "file": 3}
 
 
@@ -138,6 +139,29 @@ def container_evidence():
     }
 
 
+def retained_binding():
+    claim = kube("get", "pvc", cut.CLAIM)
+    bound = kube("get", "pv", RETAINED_COPY)
+    source = kube("get", "pv", cut.VOLUME)
+    claim_uid = claim["metadata"]["uid"]
+    require(
+        claim["status"]["phase"] == "Bound"
+        and claim["spec"]["volumeName"] == RETAINED_COPY
+        and bound["status"]["phase"] == "Bound"
+        and source["status"]["phase"] == "Released"
+        and all(
+            pv["spec"]["persistentVolumeReclaimPolicy"] == "Retain"
+            and pv["spec"]["claimRef"]["namespace"] == cut.NS
+            and pv["spec"]["claimRef"]["name"] == cut.CLAIM
+            for pv in (bound, source)
+        )
+        and bound["spec"]["claimRef"]["uid"] == claim_uid
+        and source["spec"]["claimRef"]["uid"] != claim_uid,
+        "Retained Chat copy or fenced original binding changed",
+    )
+    return [claim_uid, bound["metadata"]["uid"], source["metadata"]["uid"]]
+
+
 def serving_topology(worker):
     other = cut.SOURCE if worker == cut.TARGET else cut.TARGET
     require(cut.owner(kube) == worker, "Unexpected Chat owner")
@@ -157,15 +181,7 @@ def serving_topology(worker):
         and not app.get("operation"),
         "Chat application is not stable",
     )
-    claim = kube("get", "pvc", cut.CLAIM)
-    volume = kube("get", "pv", cut.VOLUME)
-    require(
-        claim["status"]["phase"] == "Bound"
-        and claim["spec"]["volumeName"] == cut.VOLUME
-        and volume["spec"]["persistentVolumeReclaimPolicy"] == "Retain"
-        and volume["spec"]["claimRef"]["uid"] == claim["metadata"]["uid"],
-        "Retained claim binding changed",
-    )
+    binding = retained_binding()
     pods = kube("get", "pods")["items"]
     require(
         not any(
@@ -175,11 +191,7 @@ def serving_topology(worker):
         ),
         "Retained claim is referenced by a pod",
     )
-    identity = [
-        claim["metadata"]["uid"],
-        volume["metadata"]["uid"],
-        status["sync"]["revision"],
-    ]
+    identity = [*binding, status["sync"]["revision"]]
     for name in ("litellm", "open-webui"):
         dep = kube("get", "deployment", name)
         spec = dep["spec"]
@@ -253,7 +265,7 @@ with open(os.devnull, 'wb') as sink:
     require(
         serving_topology(worker) == (pod, before), "Chat topology changed during sample"
     )
-    return {"worker": worker, "release": before[:3], "data": response}
+    return {"worker": worker, "release": before[:4], "data": response}
 
 
 def main():
