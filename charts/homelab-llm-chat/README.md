@@ -22,7 +22,7 @@ after any schema, vector usage, upload layout or image change.
 
 ## Interactive admission
 
-`groupedAdmission` is disabled in the release values. A grouped release
+`groupedAdmission` is enabled in the release values and off by default in the chart. A grouped release
 requires the shared interactive queue, non-preempting PriorityClass, the
 `open-webui` ServiceAccount, the retained host admission check, and versions
 of the private gateway and coordinator that acknowledge the parked fence.

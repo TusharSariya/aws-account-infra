@@ -163,7 +163,12 @@ def parked(kube, deployments):
     token = annotations.get(DRAIN, "")
     now = datetime.now(timezone.utc)
     renew = datetime.fromisoformat(lease["spec"]["renewTime"])
-    gateway_pods = kube("get", "pods", "-l", "app=" + GATEWAY)["items"]
+    # Control-plane restarts leave finished gateway Pods behind. They serve nothing.
+    gateway_pods = [
+        p
+        for p in kube("get", "pods", "-l", "app=" + GATEWAY)["items"]
+        if p.get("status", {}).get("phase") not in ("Succeeded", "Failed")
+    ]
     check(
         service["spec"]["selector"] == FENCE
         and not any(
