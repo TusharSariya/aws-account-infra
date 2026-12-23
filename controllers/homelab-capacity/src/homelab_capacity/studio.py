@@ -8,7 +8,15 @@ from .capacity import quantity, requests
 from .config import INVENTORY
 from .effective import RESOURCES
 from .errors import RetryObservation
-from .kueue import FLAVORS, finished, owned, owns_sleep_cordon
+from .kueue import (
+    PROTECTED_FLAVORS,
+    STANDARD_FLAVORS,
+    free_flavor_capacity,
+    interactive_headroom,
+    owns_sleep_cordon,
+    reservation_usage,
+    tolerates_interactive_headroom,
+)
 from .roles import SERVICE_HOST, WAKE_ORDER
 
 GATEWAY = "gemini-gateway"
@@ -124,39 +132,33 @@ def pods(objects, name):
     ]
 
 
-def _fits(host, items, sample, objects):
-    budget = sample.get("quotas", {})
+def _fits(host, items, budget, headroom, usage):
     if not all(r in budget for r in RESOURCES):
         return False
-    available = {r: quantity(budget[r]) for r in RESOURCES}
     templates = [d["spec"]["template"] for d in items.values()]
     if any(
         (len(templates) if r == "pods" else sum(requests(p, r) for p in templates))
-        > available[r]
+        > budget[r]
         for r in RESOURCES
     ):
         return False
-    for w in objects["workloads"]:
-        if not owned(w) or finished(w):
-            continue
-        admission = w["status"]["admission"]
-        for a in admission.get("podSetAssignments", []):
-            for r, flavor in a["flavors"].items():
-                if r in available and FLAVORS.get(flavor) == host:
-                    available[r] -= quantity(
-                        a.get("resourceUsage", {}).get(
-                            r, a.get("count", 1) if r == "pods" else "0"
-                        )
-                    )
-    return all(
-        (1 if r == "pods" else requests(items[WEB]["spec"]["template"], r))
-        <= available[r]
-        for r in RESOURCES
+    standard = next(f for f, worker in STANDARD_FLAVORS.items() if worker == host)
+    web = items[WEB]["spec"]["template"]
+    free = free_flavor_capacity(standard, budget, headroom, usage)
+    return any(
+        (flavor not in PROTECTED_FLAVORS or tolerates_interactive_headroom(web))
+        and all(
+            (1 if r == "pods" else requests(web, r)) <= available[r] for r in RESOURCES
+        )
+        for flavor, available in free.items()
     )
 
 
 def candidates(control, objects, items, workers, observations):
     awake, sleeping = [], []
+    usage = reservation_usage(objects["workloads"])
+    pool = control.config.get("capacity", {}).get("pool", {})
+    headroom = interactive_headroom(pool)
     for host in WAKE_ORDER:
         obs, node = observations.get(host), workers.get(host)
         state = control.states[host]
@@ -186,11 +188,7 @@ def candidates(control, objects, items, workers, observations):
             if obs.power != "off" or not owns_sleep_cordon(node, saved):
                 continue
         sample = control.journal.read(host + "-capacity.json", {})
-        limits = (
-            control.config.get("capacity", {})
-            .get("pool", {})
-            .get("feasibilityProfiles", {})
-        )
+        limits = pool.get("feasibilityProfiles", {})
         bounds = (
             limits.get(node["metadata"]["name"], {}),
             node.get("status", {}).get("allocatable", {}),
@@ -204,7 +202,7 @@ def candidates(control, objects, items, workers, observations):
             )
             for r, value in sample.get("quotas", {}).items()
         }
-        if not _fits(host, items, {"quotas": measured}, objects):
+        if not _fits(host, items, measured, headroom.get(host, {}), usage):
             continue
         if (
             obs.power == "on"

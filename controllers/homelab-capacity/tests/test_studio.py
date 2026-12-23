@@ -289,3 +289,38 @@ def test_owner_request_cancels_partial_drain_before_restarting_roles(tmp_path):
     assert obs["primary"].demand
     assert not studio.deployments(objects)[studio.WEB]["spec"]["replicas"]
     assert control.journal.read(studio.JOURNAL)["generation"] == record["generation"]
+
+
+def test_web_must_fit_one_allowed_flavor_on_the_owner(tmp_path):
+    from homelab_capacity.kueue import PROTECTED_TAINT
+
+    control, objects, observations = fixture(tmp_path, awake=("primary",))
+    control.states["secondary"].paused = True
+    control.config["capacity"] = {
+        "pool": {
+            "interactiveHeadroom": {
+                "flavorsEnabled": True,
+                "byWorker": {
+                    "primary": {
+                        "cpu": "7",
+                        "memory": "12Gi",
+                        "ephemeral-storage": "10Gi",
+                        "pods": "5",
+                    }
+                },
+            }
+        }
+    }
+    with pytest.raises(RetryObservation, match="No eligible Studio worker"):
+        studio.reconcile(control, objects, observations)
+    web = studio.deployments(objects)[studio.WEB]
+    web["spec"]["template"]["spec"]["tolerations"] = [
+        {
+            "key": PROTECTED_TAINT,
+            "operator": "Equal",
+            "value": "true",
+            "effect": "NoSchedule",
+        }
+    ]
+    studio.reconcile(control, objects, observations)
+    assert studio.owner(objects) == "primary"
