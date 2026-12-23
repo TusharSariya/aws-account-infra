@@ -47,7 +47,7 @@ BLOCKED = {
     "real-gateway-and-fencing": "The actual gateway, journal and provider adapters are not deployed in this fixture",
     "physical-wake": "The power simulation does not boot VMs, Talos or hardware",
     "production-provider-idempotency": "The repeat check covers the fixture's in-memory provider only",
-    "aging": "Run the worker-local aging and feasibility fixtures separately before cutover",
+    "production-aging": "The separate aging fixture does not exercise the production producer handoff",
     "producer-toleration-boundary": "The protected toleration is added by this fixture; enforce its producer authorization before enablement",
 }
 

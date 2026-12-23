@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'prototypes/kueue-contention/**'
+      - 'prototypes/kueue-aging/**'
       - '.github/workflows/kueue-contention.yml'
 permissions:
   contents: read
@@ -31,9 +32,13 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Exercise contention with local kind
         run: prototypes/kueue-contention/run.sh > "$RUNNER_TEMP/contention.json"
+      - name: Exercise worker-local aging in a separate kind cluster
+        run: prototypes/kueue-contention/run.sh --aging > "$RUNNER_TEMP/aging.txt"
       - name: Save isolated evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: kueue-contention
-          path: ${{ runner.temp }}/contention.json
+          path: |
+            ${{ runner.temp }}/contention.json
+            ${{ runner.temp }}/aging.txt

@@ -13,13 +13,15 @@ budget and AdmissionCheck functions with simulated worker readiness.
 
 Use Docker, kind v0.31.0, Helm and uv. Pass a candidate checkout that contains
 the protected flavor implementation (#500), grouped Chat producer (#501),
-portable Gemini templates (#506) and native Job admission (#507). Missing
+portable Gemini templates (#506), native Job admission (#507) and the aging
+enforcement fixture (#511). Missing
 contracts stop the run. The checkout can be a separate reviewed integration
 worktree. The script uses its own kubeconfig and loopback API, verifies the
 local kind identity and Kueue manager, and cleans up the cluster it created.
 
 ```sh
 prototypes/kueue-contention/run.sh /path/to/candidate > contention.json
+prototypes/kueue-contention/run.sh --aging /path/to/candidate > aging.txt
 ```
 
 Use `--scenario worker-02-saturated` after the checkout path to run one case.
@@ -55,8 +57,8 @@ The final cleanup checks that Kueue returns to zero reservations.
 
 ## Remaining cutover evidence
 
-Use the separate [aging fixture](../kueue-aging/README.md) for worker-local
-aging and mixed-size backfill. Rehearse actual gateway fencing, coordinator
+The hosted workflow runs the [aging fixture](../kueue-aging/README.md) in a
+separate kind cluster for worker-local aging and mixed-size backfill. Rehearse actual gateway fencing, coordinator
 restart and persisted ownership, service startup and sustained pressure with
 the reviewed workload images and measured worker budgets. Verify the
 protected-toleration authorization with the final producer policy. The fixture
@@ -74,4 +76,6 @@ saturation, the first fake responses arrived 4.5–5.5 seconds after submission.
 The peak reservations on 02 were 3.45 CPU cores, 7.875 GiB memory,
 9.75 GiB scratch and six Pods. The completion and cleanup checks passed.
 Both the cold-demand and scratch-recovery cases requested one simulated wake,
-on worker 02. These measurements reflect the fixture resource envelope.
+on worker 02. The separate #511 replay also passed its UID fence, worker-local
+drain, overflow, protected admission and quota restoration assertions.
+These measurements reflect the fixture resource envelope.
