@@ -21,10 +21,6 @@ STARTUP_ACK = "homelab.tfdraw.dev/chat-startup-ack"
 STARTUP_PREFIX = "startup:"
 PARKED_PREFIX = "parked:"
 PARKED_ACK = "homelab.tfdraw.dev/chat-parked-ack"
-STARTUP_ACK = "homelab.tfdraw.dev/chat-startup-ack"
-STARTUP_PREFIX = "startup:"
-PARKED_PREFIX = "parked:"
-PARKED_ACK = "homelab.tfdraw.dev/chat-parked-ack"
 LEASE = "leases.coordination.k8s.io"
 
 
@@ -105,18 +101,51 @@ def observe(objects, annotations, active, name=GATEWAY):
     return result
 
 
-def set_drain(kube, lease, value):
+# Fields the gateway rewrites every few seconds. Everything else is ownership or a fence.
+HEARTBEAT = {
+    STATUS,
+    STARTUP_ACK,
+    "homelab.tfdraw.dev/active",
+    "homelab.tfdraw.dev/last-activity",
+    "homelab.tfdraw.dev/studio-request",
+}
+
+
+def fence_unchanged(before, after):
+    def stable(lease):
+        meta = lease["metadata"]
+        return (
+            meta.get("deletionTimestamp"),
+            meta.get("labels") or {},
+            {
+                k: v
+                for k, v in (meta.get("annotations") or {}).items()
+                if k not in HEARTBEAT
+            },
+            {k: v for k, v in lease["spec"].items() if k != "renewTime"},
+        )
+
+    return stable(before) == stable(after)
+
+
+def annotate(kube, lease, key, value):
+    """Write one coordinator annotation without losing to the gateway heartbeat."""
     kube.guarded(
         LEASE,
         lease,
         [
             {
                 "op": "add",
-                "path": "/metadata/annotations/homelab.tfdraw.dev~1chat-drain",
+                "path": "/metadata/annotations/" + key.replace("/", "~1"),
                 "value": value,
             }
         ],
+        unchanged=fence_unchanged,
     )
+
+
+def set_drain(kube, lease, value):
+    annotate(kube, lease, DRAIN, value)
 
 
 def drained(kube, objects, last_seen, name=GATEWAY):

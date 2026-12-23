@@ -525,6 +525,8 @@ def test_upstream_pool_reuses_backend_sockets_and_evicts_stale_without_replay():
                 body, buf = buf[:cl], buf[cl:]
                 if method == "POST":
                     posts_received.append((target, body))
+                # Decide before replying: the test may set the event as soon as it reads the reply.
+                closing = close_after_next.is_set()
                 resp_body = f"ok:{target}".encode()
                 conn.sendall(
                     (
@@ -534,7 +536,7 @@ def test_upstream_pool_reuses_backend_sockets_and_evicts_stale_without_replay():
                     ).encode()
                     + resp_body
                 )
-                if close_after_next.is_set():
+                if closing:
                     close_after_next.clear()
                     # Simulate server closing an idle keep-alive socket after responding.
                     time.sleep(0.05)

@@ -54,7 +54,7 @@ def fixture(tmp_path, *, awake=(), paused=()):
             }
         )
 
-    def patch(resource, item, operations):
+    def patch(resource, item, operations, **_):
         assert resource in {"deployments", "nodes", chat.LEASE}
         for op in operations:
             path = [p.replace("~1", "/") for p in op["path"].strip("/").split("/")]
@@ -491,7 +491,7 @@ def test_restart_reuses_timeout_hold_after_ambiguous_lease_write(tmp_path):
     expire_startup(control, objects, obs)
     guarded = control.kube.guarded
 
-    def interrupt(resource, item, operations):
+    def interrupt(resource, item, operations, **_):
         assert resource == chat.LEASE
         raise RetryObservation("Lost Lease write")
 

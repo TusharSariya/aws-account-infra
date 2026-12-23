@@ -390,18 +390,7 @@ def reconcile(control, objects, seen, observations=None):
             and not chat_pods(objects)
         ):
             control.journal.write(INTENT, {})
-            control.kube.guarded(
-                chat.LEASE,
-                lease,
-                [
-                    {
-                        "op": "add",
-                        "path": "/metadata/annotations/"
-                        + chat.PARKED_ACK.replace("/", "~1"),
-                        "value": token,
-                    }
-                ],
-            )
+            chat.annotate(control.kube, lease, chat.PARKED_ACK, token)
         return
     last = float(annotations[ACTIVITY])
     key = chat.NAMESPACE + "/" + chat.GATEWAY

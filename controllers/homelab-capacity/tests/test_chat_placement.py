@@ -77,7 +77,7 @@ def online(objects, host):
 
 
 def controller(tmp_path):
-    def patch(resource, obj, changes):
+    def patch(resource, obj, changes, **_):
         change, *additional = changes
         if resource == "nodes":
             labels = obj["metadata"]["labels"]
