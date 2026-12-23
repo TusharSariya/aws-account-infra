@@ -10,6 +10,7 @@ CANARY = runpy.run_path(str(ROOT / "gemini-physical-storage-canary.py"))
 RUN = "a" * 32
 IMAGE = CANARY["PINNED_IMAGE"]
 WORKERS = CANARY["WORKERS"]
+ENDPOINTS = dict.fromkeys(CANARY["ENDPOINTS"], ["8.8.8.8"])
 
 
 def ready_snapshot(worker):
@@ -34,12 +35,12 @@ def ready_snapshot(worker):
 
 def evidence():
     docs = CANARY["render"](
-        RUN, IMAGE, [], "jobs", {w: ready_snapshot(w) for w in WORKERS}
+        RUN, IMAGE, ENDPOINTS, "jobs", {w: ready_snapshot(w) for w in WORKERS}
     )
     records = {}
     (probe,) = [
         entry
-        for entry in CANARY["render"](RUN, IMAGE, ["8.8.8.8"], "setup")["items"]
+        for entry in CANARY["render"](RUN, IMAGE, ENDPOINTS, "setup")["items"]
         if entry["kind"] == "ConfigMap"
     ]
     for worker, fixture in zip(WORKERS, docs["items"], strict=True):
@@ -80,7 +81,7 @@ def evidence():
 
 
 def test_setup_separates_credentials_from_closed_network_and_job_phase():
-    setup = CANARY["render"](RUN, IMAGE, ["8.8.8.8"], "setup")
+    setup = CANARY["render"](RUN, IMAGE, ENDPOINTS, "setup")
     objects = {item["metadata"]["name"]: item for item in setup["items"]}
     assert {item["kind"] for item in setup["items"]} == {
         "Namespace",
@@ -92,12 +93,15 @@ def test_setup_separates_credentials_from_closed_network_and_job_phase():
         "podSelector": {},
         "policyTypes": ["Ingress", "Egress"],
     }
-    assert objects["canary-egress"]["spec"]["egress"][1]["to"] == [
-        {"ipBlock": {"cidr": "8.8.8.8/32"}}
+    assert objects["canary-egress"]["spec"]["egress"] == [
+        {"to": [{"ipBlock": {"cidr": "8.8.8.8/32"}}],
+         "ports": [{"protocol": "TCP", "port": 443}]},
     ]
     for row in evidence().values():
         pod = row["pod"]["spec"]
         assert not pod["automountServiceAccountToken"]
+        assert pod["hostAliases"] == [{"ip": "8.8.8.8", "hostnames": list(ENDPOINTS)}]
+        assert pod["containers"][0]["imagePullPolicy"] == "Always"
         assert {v["secret"]["secretName"] for v in pod["volumes"] if "secret" in v} == {
             "gemini-active-objects"
         }
@@ -107,15 +111,15 @@ def test_setup_separates_credentials_from_closed_network_and_job_phase():
 
 def test_preflight_refuses_wrong_worker_and_unbounded_network():
     with pytest.raises(ValueError):
-        CANARY["render"](RUN, IMAGE, ["0.0.0.0/0"], "setup")
+        CANARY["render"](RUN, IMAGE, dict.fromkeys(ENDPOINTS, ["0.0.0.0/0"]), "setup")
     with pytest.raises(ValueError):
-        CANARY["render"](RUN, IMAGE, ["10.0.0.1"], "setup")
+        CANARY["render"](RUN, IMAGE, dict.fromkeys(ENDPOINTS, ["10.0.0.1"]), "setup")
     with pytest.raises(ValueError):
-        CANARY["render"](RUN, IMAGE, [], "jobs")
+        CANARY["render"](RUN, IMAGE, ENDPOINTS, "jobs")
     nodes = {worker: ready_snapshot(worker) for worker in WORKERS}
     nodes["talos-worker-02"]["metadata"]["uid"] = "replacement"
     with pytest.raises(ValueError, match="worker identity"):
-        CANARY["render"](RUN, IMAGE, [], "jobs", nodes)
+        CANARY["render"](RUN, IMAGE, ENDPOINTS, "jobs", nodes)
 
 
 @pytest.mark.parametrize(
@@ -157,7 +161,7 @@ def test_preflight_refuses_wrong_worker_and_unbounded_network():
 )
 def test_verifier_requires_both_exact_jobs_and_scoped_results(change, message):
     packets = evidence()
-    assert CANARY["verify"](RUN, IMAGE, packets)["verifiedWorkerCount"] == 2
+    assert CANARY["verify"](RUN, IMAGE, packets, ENDPOINTS)["verifiedWorkerCount"] == 2
     change(packets)
     with pytest.raises(ValueError, match=message):
-        CANARY["verify"](RUN, IMAGE, packets)
+        CANARY["verify"](RUN, IMAGE, packets, ENDPOINTS)

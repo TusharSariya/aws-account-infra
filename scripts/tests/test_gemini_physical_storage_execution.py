@@ -1,6 +1,8 @@
 import base64
 from datetime import UTC, datetime
+import hashlib
 import json
+import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import shutil
 from threading import Thread
@@ -18,7 +20,8 @@ FIXTURES = runpy.run_path(
 )
 RUN = FIXTURES["RUN"]
 NS = EXECUTION["CANARY"]["inputs"](RUN, FIXTURES["IMAGE"])
-REV = "a" * 40
+REV = "c" * 40
+ENDPOINTS = FIXTURES["ENDPOINTS"]
 
 
 def cert_bundle(tmp_path, cn):
@@ -112,7 +115,7 @@ def web_fixture():
 
 def review(kube, ips=None):
     return EXECUTION["review"](
-        kube, RUN, ips or ["8.8.8.8"], web_fixture(), "b" * 64, REV
+        kube, RUN, dict.fromkeys(ENDPOINTS, ips) if ips else ENDPOINTS, web_fixture(), "b" * 64, REV
     )
 
 
@@ -122,6 +125,17 @@ def test_review_is_read_only_and_binds_inputs_without_secret_material():
     assert review(kube)[1] == digest
     assert review(kube, ["1.1.1.1"])[1] != digest
     assert "fixture private data" not in json.dumps(plan)
+    summary = EXECUTION["plan_summary"](plan, digest)
+    assert summary == {
+        "digest": digest,
+        "image": FIXTURES["IMAGE"],
+        "approvedWorkers": sorted(FIXTURES["WORKERS"]),
+        "jobCount": 2,
+        "endpointAddressCount": 1,
+        "reviewedTlsEndpointsPinned": True,
+        "registryPullVerified": True,
+    }
+    assert all(value not in json.dumps(summary) for value in (RUN, NS, REV, "b" * 64, "8.8.8.8"))
     assert web_fixture()["data"]["tls.key"] not in json.dumps(plan)
     assert kube.writes == []
     with pytest.raises(ValueError, match="reuse"):
@@ -256,3 +270,135 @@ def test_kubectl_transmits_cleanup_preconditions_to_disposable_loopback(tmp_path
         finally:
             server.shutdown()
             worker.join()
+
+
+def test_dns_snapshot_is_exact_and_refuses_missing_or_private_addresses():
+    calls = []
+
+    def resolve(hostname, port, family, socktype):
+        calls.append((hostname, port, family, socktype))
+        addresses = ["1.1.1.1", "8.8.8.8", "1.1.1.1"]
+        return [(family, socktype, 6, "", (ip, port)) for ip in addresses]
+
+    assert EXECUTION["resolve_endpoints"](resolve) == dict.fromkeys(
+        ENDPOINTS, ["1.1.1.1", "8.8.8.8"]
+    )
+    assert [call[0] for call in calls] == list(ENDPOINTS)
+    assert all(call[1] == 443 for call in calls)
+    with pytest.raises(ValueError, match="public IPv4"):
+        EXECUTION["resolve_endpoints"](lambda *_: [])
+    with pytest.raises(ValueError, match="exact canary endpoint"):
+        EXECUTION["CANARY"]["endpoint_aliases"]({"unexpected.example": ["1.1.1.1"]})
+
+
+def test_dns_rotation_changes_plan_and_prevents_cluster_write():
+    kube = KubeFixture()
+    _, reviewed = review(kube, ["1.1.1.1", "8.8.8.8"])
+    assert reviewed == review(kube, ["8.8.8.8", "1.1.1.1"])[1]
+    plan, digest = review(kube, ["1.1.1.2", "8.8.8.8"])
+    with pytest.raises(ValueError, match="Exact reviewed"):
+        EXECUTION["execute"](kube, plan, digest, reviewed, web_fixture(), {})
+    assert kube.writes == []
+
+
+@pytest.mark.parametrize("fallback_needed", (False, True))
+def test_registry_only_distributes_scoped_reusable_password(monkeypatch, fallback_needed):
+    media = EXECUTION["MANIFEST_TYPES"][0]
+    manifest = json.dumps(
+        {"schemaVersion": 2, "mediaType": media, "config": {}, "layers": []}
+    ).encode()
+    image_digest = "sha256:" + hashlib.sha256(manifest).hexdigest()
+    monkeypatch.setitem(EXECUTION["CANARY"], "PINNED_IMAGE", "example@" + image_digest)
+    primary = ("job-user", "job-password")
+    fallback = ("approved-user", "approved-password")
+    username = (fallback if fallback_needed else primary)[0]
+    calls = []
+
+    def exchange(path, headers):
+        calls.append((path, headers))
+        if path.startswith("/v2/"):
+            assert path.endswith("/manifests/" + image_digest)
+            assert media in headers["Accept"]
+            assert headers["Authorization"] in ("Bearer scoped", "Bearer kubelet-pull")
+            return manifest
+        assert path == EXECUTION["TOKEN_PATH"]
+        _, auth = headers["Authorization"].split()
+        login = base64.b64decode(auth).decode()
+        if fallback_needed and login == "job-user:job-password":
+            raise EXECUTION["RegistryDenied"]("synthetic denial")
+        if login == username + ":scoped":
+            return b'{"token":"kubelet-pull"}'
+        assert login == (":".join(fallback if fallback_needed else primary))
+        return b'{"token":"scoped","expires_in":300}'
+
+    secret = EXECUTION["registry_preflight"](NS, primary, fallback, exchange)
+    config = json.loads(base64.b64decode(secret["data"][".dockerconfigjson"]))
+    assert base64.b64decode(config["auths"]["ghcr.io"]["auth"]).decode() == username + ":scoped"
+    assert len(calls) == (5 if fallback_needed else 4)
+
+
+@pytest.mark.parametrize(
+    "lifetime, reusable, wrong_digest, error",
+    [
+        (60, True, False, "bounded temporary"),
+        (None, True, False, "bounded temporary"),
+        (300, False, False, "synthetic denial"),
+        (300, True, True, "pinned image manifest"),
+    ],
+)
+def test_registry_fails_closed_for_unusable_scope(
+    monkeypatch, lifetime, reusable, wrong_digest, error
+):
+    manifest = json.dumps(
+        {"schemaVersion": 2, "mediaType": EXECUTION["MANIFEST_TYPES"][0],
+         "config": {}, "layers": []}
+    ).encode()
+    image_digest = "sha256:" + hashlib.sha256(manifest).hexdigest()
+    monkeypatch.setitem(EXECUTION["CANARY"], "PINNED_IMAGE", "example@" + image_digest)
+    calls = []
+
+    def exchange(path, headers):
+        calls.append(path)
+        if path.startswith("/v2/"):
+            return b"bad" if wrong_digest else manifest
+        if len(calls) > 1 and not reusable:
+            raise EXECUTION["RegistryDenied"]("synthetic denial")
+        return json.dumps({"token": "scoped", "expires_in": lifetime}).encode()
+
+    with pytest.raises(ValueError, match=error):
+        EXECUTION["registry_preflight"](
+            NS, ("job-user", "job-password"), ("approved-user", "approved-password"),
+            exchange,
+        )
+    assert len(calls) <= 3
+
+
+def test_cli_registry_failure_prevents_all_cluster_writes(monkeypatch, capsys):
+    kube = KubeFixture()
+    _, reviewed = review(kube)
+    main = EXECUTION["main"]
+    monkeypatch.setattr("sys.argv", [
+        "canary", "apply", "--run", RUN, "--revision", REV,
+        "--kubeconfig", "/fixture/config", "--kubectl", "/fixture/kubectl",
+        "--expected-digest", reviewed,
+    ])
+    monkeypatch.setenv("STUDIO_CANARY_CREDENTIAL_BUNDLE", "{}")
+    monkeypatch.setenv("GHCR_READ_TOKEN", "synthetic-protected-value")
+    monkeypatch.setitem(main.__globals__, "Kube", lambda *_: kube)
+    monkeypatch.setitem(main.__globals__, "resolve_endpoints", lambda: ENDPOINTS)
+    monkeypatch.setitem(
+        main.__globals__, "canary_secret", lambda *_: (web_fixture(), "b" * 64)
+    )
+
+    def denied(*_):
+        assert "GHCR_READ_TOKEN" not in os.environ
+        assert not kube.writes
+        raise EXECUTION["RegistryDenied"]("private synthetic failure")
+
+    monkeypatch.setitem(main.__globals__, "registry_preflight", denied)
+    assert main() == 1
+    assert not kube.writes
+    output = capsys.readouterr().out
+    assert "Protected registry preflight" in output
+    assert "private synthetic failure" not in output
+    assert "synthetic-protected-value" not in output

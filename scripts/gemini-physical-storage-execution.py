@@ -5,19 +5,129 @@ import argparse
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import runpy
+import socket
 import subprocess
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parent
 CANARY = runpy.run_path(str(ROOT / "gemini-physical-storage-canary.py"))
 DELIVERY = runpy.run_path(str(ROOT / "gemini-credential-delivery.py"))
 RUN_LABEL = "homelab.tfdraw.dev/canary-run"
 CREDENTIAL_NAMES = {"gemini-active-objects", "gemini-ghcr"}
+REGISTRY = "ghcr.io"
+REPOSITORY = "tusharsariya/gemini-studio"
+MANIFEST_TYPES = (
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+)
+TOKEN_PATH = "/token?" + urlencode(
+    {"service": REGISTRY, "scope": f"repository:{REPOSITORY}:pull"}
+)
+
+
+class RegistryPreflightError(ValueError):
+    pass
+
+
+class RegistryDenied(RegistryPreflightError):
+    pass
+
+
+def registry_get(path, headers):
+    connection = http.client.HTTPSConnection(REGISTRY, timeout=8)
+    try:
+        connection.request("GET", path, headers=headers)
+        with connection.getresponse() as response:
+            if response.status in (401, 403):
+                raise RegistryDenied("Registry authentication denied")
+            if response.status != 200:
+                raise RegistryPreflightError("Registry preflight request failed")
+            body = response.read(1024 * 1024 + 1)
+            if len(body) > 1024 * 1024:
+                raise RegistryPreflightError("Registry preflight response too large")
+            return body
+    finally:
+        connection.close()
+
+
+def basic_auth(username, token):
+    if (
+        not re.fullmatch(r"[A-Za-z0-9_\-\[\]]{1,64}", username)
+        or not re.fullmatch(r"[!-~]{1,8192}", token)
+    ):
+        raise RegistryPreflightError("Invalid protected registry credential")
+    return base64.b64encode(f"{username}:{token}".encode()).decode()
+
+
+def registry_token(get, username, token):
+    auth = basic_auth(username, token)
+    response = json.loads(get(TOKEN_PATH, {"Authorization": "Basic " + auth}))
+    candidate = response.get("token") or response.get("access_token")
+    if not isinstance(candidate, str) or not re.fullmatch(r"[!-~]{1,8192}", candidate):
+        raise RegistryPreflightError("Registry did not issue a usable pull token")
+    return candidate, response.get("expires_in")
+
+
+def verify_manifest(get, token):
+    digest = CANARY["PINNED_IMAGE"].rsplit("@", 1)[1]
+    body = get(
+        f"/v2/{REPOSITORY}/manifests/{digest}",
+        {"Authorization": "Bearer " + token, "Accept": ", ".join(MANIFEST_TYPES)},
+    )
+    if "sha256:" + hashlib.sha256(body).hexdigest() != digest:
+        raise RegistryPreflightError("Registry response did not match pinned image manifest")
+    document = json.loads(body)
+    if (
+        document.get("schemaVersion") != 2
+        or document.get("mediaType") not in MANIFEST_TYPES
+        or not isinstance(document.get("config"), dict)
+        or not isinstance(document.get("layers"), list)
+    ):
+        raise RegistryPreflightError("Registry did not return a platform image manifest")
+
+
+def registry_preflight(namespace, primary, fallback, get=registry_get):
+    # Only an access denial on the job credential permits the protected fallback.
+    for identity in (primary, fallback):
+        if not all(identity):
+            continue
+        username, credential = identity
+        try:
+            scoped, lifetime = registry_token(get, username, credential)
+            verify_manifest(get, scoped)
+        except RegistryDenied:
+            continue
+        if (
+            scoped in {primary[1], fallback[1]}
+            or type(lifetime) is not int
+            or not 240 <= lifetime <= 3600
+        ):
+            raise RegistryPreflightError("Registry did not issue a bounded temporary pull credential")
+        # Kubernetes parses dockerconfig auth as Basic. Prove the issued token
+        # works as the password on that same challenge path before using it.
+        pull_access, _ = registry_token(get, username, scoped)
+        verify_manifest(get, pull_access)
+        return pull_secret(namespace, username, scoped)
+    raise RegistryDenied("Neither approved identity could access the pinned manifest")
+
+
+def resolve_endpoints(resolve=socket.getaddrinfo):
+    endpoints = {
+        hostname: sorted({
+            row[4][0]
+            for row in resolve(hostname, 443, socket.AF_INET, socket.SOCK_STREAM)
+        })
+        for hostname in CANARY["ENDPOINTS"]
+    }
+    CANARY["endpoint_aliases"](endpoints)
+    return endpoints
 
 
 def canonical(obj):
@@ -51,13 +161,7 @@ def canary_secret(run, namespace, bundle, now):
 
 
 def pull_secret(namespace, username, token):
-    if (
-        not re.fullmatch(r"[A-Za-z0-9_\-\[\]]{1,64}", username)
-        or not token
-        or len(token) > 8192
-    ):
-        raise ValueError("Missing protected job-scoped GHCR identity")
-    auth = base64.b64encode(f"{username}:{token}".encode()).decode()
+    auth = basic_auth(username, token)
     data = base64.b64encode(canonical({"auths": {"ghcr.io": {"auth": auth}}})).decode()
     return {
         "apiVersion": "v1",
@@ -74,22 +178,24 @@ def labeled(document, run):
     return document
 
 
-def review(kube, run, ips, web, fingerprint, revision):
+def review(kube, run, endpoints, web, fingerprint, revision):
     image = CANARY["PINNED_IMAGE"]
     namespace = CANARY["inputs"](run, image)
     if not re.fullmatch(r"[a-f0-9]{40}", revision):
         raise ValueError("A reviewed immutable infrastructure revision is required")
     if kube.get("namespace", namespace, ignore=True):
         raise ValueError("Refusing to reuse an existing canary namespace")
+    endpoints = {host: sorted(set(addresses)) for host, addresses in endpoints.items()}
     nodes = {worker: kube.get("node", worker) for worker in CANARY["WORKERS"]}
-    setup = CANARY["render"](run, image, ips, "setup")["items"]
-    jobs = CANARY["render"](run, image, [], "jobs", nodes)["items"]
+    setup = CANARY["render"](run, image, endpoints, "setup")["items"]
+    jobs = CANARY["render"](run, image, endpoints, "jobs", nodes)["items"]
     # Never place a private key, pull credential or Secret data in evidence.
     plan = {
         "revision": revision,
         "run": run,
         "namespace": namespace,
         "image": image,
+        "endpoints": endpoints,
         "leafFingerprint": fingerprint,
         "rolesAnywhereConfigSha256": hashlib.sha256(
             base64.b64decode(web["data"]["config"])
@@ -99,6 +205,18 @@ def review(kube, run, ips, web, fingerprint, revision):
         "jobs": [labeled(entry, run) for entry in jobs],
     }
     return plan, hashlib.sha256(canonical(plan)).hexdigest()
+
+
+def plan_summary(plan, digest):
+    return {
+        "digest": digest,
+        "image": CANARY["PINNED_IMAGE"],
+        "approvedWorkers": sorted(CANARY["WORKERS"]),
+        "jobCount": len(plan["jobs"]),
+        "endpointAddressCount": len(CANARY["endpoint_aliases"](plan["endpoints"])),
+        "reviewedTlsEndpointsPinned": True,
+        "registryPullVerified": True,
+    }
 
 
 class Kube:
@@ -230,7 +348,7 @@ def execute(kube, plan, digest, expected, web, pull):
             kube.create(fixture, dry_run=True)
             kube.create(fixture)
         result = {worker: kube.evidence(plan, worker) for worker in CANARY["WORKERS"]}
-        return CANARY["verify"](run, plan["image"], result)
+        return CANARY["verify"](run, plan["image"], result, plan["endpoints"])
     finally:
         cleanup_failed = False
         for name, uid, version in reversed(staged):
@@ -248,11 +366,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("plan", "apply"))
     parser.add_argument("--run", required=True)
-    parser.add_argument(
-        "--endpoint-ips",
-        required=True,
-        help="Comma-separated reviewed public addresses",
-    )
     parser.add_argument("--revision", required=True)
     parser.add_argument("--expected-digest", default="")
     parser.add_argument("--kubeconfig", required=True)
@@ -262,29 +375,39 @@ def main():
         image = CANARY["PINNED_IMAGE"]
         namespace = CANARY["inputs"](args.run, image)
         bundle = json.loads(os.environ.pop("STUDIO_CANARY_CREDENTIAL_BUNDLE", ""))
-        pull_token = os.environ.pop("CANARY_PULL_TOKEN", "")
+        primary = (
+            os.environ.pop("CANARY_PULL_USER", ""),
+            os.environ.pop("CANARY_PULL_TOKEN", ""),
+        )
+        fallback = (
+            os.environ.pop("GHCR_READ_USER", ""),
+            os.environ.pop("GHCR_READ_TOKEN", ""),
+        )
         web, fingerprint = canary_secret(args.run, namespace, bundle, datetime.now(UTC))
         kube = Kube(args.kubectl, args.kubeconfig)
         plan, digest = review(
             kube,
             args.run,
-            args.endpoint_ips.split(","),
+            resolve_endpoints(),
             web,
             fingerprint,
             args.revision,
         )
+        pull = registry_preflight(namespace, primary, fallback)
         if args.operation == "plan":
-            print(json.dumps({"digest": digest, "plan": plan}, indent=2))
+            print(json.dumps(plan_summary(plan, digest), indent=2))
         else:
-            pull = pull_secret(
-                namespace, os.environ.get("CANARY_PULL_USER", ""), pull_token
-            )
             print(
                 json.dumps(execute(kube, plan, digest, args.expected_digest, web, pull))
             )
+    except RegistryPreflightError:
+        print("Protected registry preflight could not verify a temporary pull credential.")
+        return 1
     except (
         ValueError,
         RuntimeError,
+        AttributeError,
+        http.client.HTTPException,
         KeyError,
         TypeError,
         OSError,

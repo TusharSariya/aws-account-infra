@@ -12,10 +12,6 @@ on:
         description: Fresh lowercase hexadecimal run identifier (32 characters)
         required: true
         type: string
-      endpoint_ips:
-        description: Reviewed individual AWS endpoint IPs, comma-separated
-        required: true
-        type: string
       reviewed_digest:
         description: Exact SHA-256 digest from the protected plan, required for apply
         required: false
@@ -60,11 +56,12 @@ jobs:
         env:
           TALOS_SECRETS_B64: ${{ secrets.TALOS_SECRETS_B64 }}
           STUDIO_CANARY_CREDENTIAL_BUNDLE: ${{ secrets.GEMINI_CANARY_WEB_CREDENTIAL_BUNDLE }}
-          CANARY_PULL_TOKEN: ${{ inputs.operation == 'apply' && github.token || '' }}
+          CANARY_PULL_TOKEN: ${{ github.token }}
           CANARY_PULL_USER: ${{ github.actor }}
           OPERATION: ${{ inputs.operation }}
           RUN_ID: ${{ inputs.run_id }}
-          ENDPOINT_IPS: ${{ inputs.endpoint_ips }}
+          GHCR_READ_USER: ${{ secrets.GHCR_READ_USER }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
           EXPECTED_DIGEST: ${{ inputs.reviewed_digest }}
         run: |
           set -euo pipefail
@@ -75,14 +72,17 @@ jobs:
           fi
           bundle=$STUDIO_CANARY_CREDENTIAL_BUNDLE
           pull=$CANARY_PULL_TOKEN
-          unset STUDIO_CANARY_CREDENTIAL_BUNDLE CANARY_PULL_TOKEN
+          fallback_user=$GHCR_READ_USER
+          fallback_token=$GHCR_READ_TOKEN
+          unset STUDIO_CANARY_CREDENTIAL_BUNDLE CANARY_PULL_TOKEN GHCR_READ_USER GHCR_READ_TOKEN
           private=$(mktemp -d "$RUNNER_TEMP/gemini-storage-canary.XXXXXXXX")
           trap 'rm -rf -- "$private"' EXIT
           uv run scripts/talos-ci.py prepare --private "$private"
           unset TALOS_SECRETS_B64
           uv run scripts/talos-ci.py connect --private "$private"
           STUDIO_CANARY_CREDENTIAL_BUNDLE="$bundle" CANARY_PULL_TOKEN="$pull" \
+            GHCR_READ_USER="$fallback_user" GHCR_READ_TOKEN="$fallback_token" \
             python3 scripts/gemini-physical-storage-execution.py "$OPERATION" \
-            --run "$RUN_ID" --endpoint-ips "$ENDPOINT_IPS" --expected-digest "$EXPECTED_DIGEST" \
+            --run "$RUN_ID" --expected-digest "$EXPECTED_DIGEST" \
             --revision "$GITHUB_SHA" --kubeconfig "$private/kubeconfig" \
             --kubectl "$HOME/.cache/aws-account-infra/talos/kubectl-v1.36.3"

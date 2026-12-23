@@ -22,6 +22,11 @@ PINNED_IMAGE = (
 RUN = re.compile(r"[a-f0-9]{32}")
 APP = "gemini-storage-canary"
 SECRET = "gemini-active-objects"
+ENDPOINTS = (
+    "rolesanywhere.us-east-1.amazonaws.com",
+    "s3.us-east-1.amazonaws.com",
+    "homelab-gemini-active-992382747916-us-east-1-an.s3.us-east-1.amazonaws.com",
+)
 RESULT_FLAGS = (
     "exactVersion",
     "integrity",
@@ -39,13 +44,19 @@ def inputs(run, image):
     return f"{APP}-{run[:16]}"
 
 
-def egress_ips(ips):
-    addresses = {ipaddress.ip_address(ip) for ip in ips}
-    if not 1 <= len(addresses) <= 32 or any(
-        not ip.is_global or ip.is_multicast for ip in addresses
-    ):
-        raise ValueError("Supply reviewed individual public endpoint IPs")
-    return sorted(f"{ip}/{ip.max_prefixlen}" for ip in addresses)
+def endpoint_aliases(endpoints):
+    if set(endpoints) != set(ENDPOINTS):
+        raise ValueError("All and only the exact canary endpoint names are required")
+    aliases = {}
+    for host in ENDPOINTS:
+        addresses = {ipaddress.IPv4Address(ip) for ip in endpoints[host]}
+        if not 1 <= len(addresses) <= 16 or any(
+            not ip.is_global or ip.is_multicast for ip in addresses
+        ):
+            raise ValueError("Canary endpoint requires individual public IPv4 records")
+        for ip in addresses:
+            aliases.setdefault(str(ip), []).append(host)
+    return [{"ip": ip, "hostnames": aliases[ip]} for ip in sorted(aliases)]
 
 
 def obj(api, kind, name, namespace=None, **fields):
@@ -59,10 +70,11 @@ def job_name(worker):
     return APP + "-" + worker.rsplit("-", 1)[-1]
 
 
-def job(namespace, run, image, worker):
+def job(namespace, run, image, worker, aliases):
     selector = {"app": APP, "canary-run": run}
     pod = {
         "serviceAccountName": APP,
+        "hostAliases": aliases,
         "automountServiceAccountToken": False,
         "restartPolicy": "Never",
         "nodeSelector": {
@@ -83,6 +95,7 @@ def job(namespace, run, image, worker):
             {
                 "name": "canary",
                 "image": image,
+                "imagePullPolicy": "Always",
                 "command": ["node", "/canary/gemini-physical-storage-probe.cjs"],
                 "resources": {
                     "requests": {
@@ -160,8 +173,9 @@ def job(namespace, run, image, worker):
     )
 
 
-def render(run, image, ips, phase, nodes=None):
+def render(run, image, endpoints, phase, nodes=None):
     namespace = inputs(run, image)
+    aliases = endpoint_aliases(endpoints)
     if phase == "jobs":
         if not nodes or set(nodes) != set(WORKERS):
             raise ValueError("Preflight requires both worker snapshots")
@@ -170,9 +184,8 @@ def render(run, image, ips, phase, nodes=None):
         return {
             "apiVersion": "v1",
             "kind": "List",
-            "items": [job(namespace, run, image, worker) for worker in WORKERS],
+            "items": [job(namespace, run, image, worker, aliases) for worker in WORKERS],
         }
-    addresses = egress_ips(ips)
     ns = obj("v1", "Namespace", namespace)
     ns["metadata"]["labels"] = {"pod-security.kubernetes.io/enforce": "restricted"}
     deny = obj(
@@ -196,22 +209,8 @@ def render(run, image, ips, phase, nodes=None):
             "egress": [
                 {
                     "to": [
-                        {
-                            "namespaceSelector": {
-                                "matchLabels": {
-                                    "kubernetes.io/metadata.name": "kube-system"
-                                }
-                            },
-                            "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
-                        }
+                        {"ipBlock": {"cidr": alias["ip"] + "/32"}} for alias in aliases
                     ],
-                    "ports": [
-                        {"protocol": protocol, "port": 53}
-                        for protocol in ("UDP", "TCP")
-                    ],
-                },
-                {
-                    "to": [{"ipBlock": {"cidr": address}} for address in addresses],
                     "ports": [{"protocol": "TCP", "port": 443}],
                 },
             ],
@@ -260,10 +259,11 @@ def verify_node(worker, node):
         raise ValueError("Retained worker identity or readiness did not verify")
 
 
-def verify(run, image, evidence):
+def verify(run, image, evidence, endpoints):
     namespace = inputs(run, image)
     if set(evidence) != set(WORKERS):
         raise ValueError("Evidence requires both retained workers")
+    aliases = endpoint_aliases(endpoints)
     digest = image.split("@", 1)[1]
     for worker in WORKERS:
         packet = evidence[worker]
@@ -273,7 +273,7 @@ def verify(run, image, evidence):
         verify_node(worker, node)
         metadata, owner = pod["metadata"], fixture["metadata"]
         actual_job = fixture["spec"]["template"]
-        expected_job = job(namespace, run, image, worker)["spec"]["template"]
+        expected_job = job(namespace, run, image, worker, aliases)["spec"]["template"]
         mounted_probe = packet["probe"]
         if (
             mounted_probe["metadata"]["name"] != APP
@@ -288,7 +288,7 @@ def verify(run, image, evidence):
         for container in (job_container, pod_container):
             if any(
                 container.get(field) != expected_container[field]
-                for field in ("name", "image", "command", "env", "volumeMounts")
+                for field in ("name", "image", "imagePullPolicy", "command", "env", "volumeMounts")
             ):
                 raise ValueError(
                     "Protected fixture command or credentials did not verify"
@@ -305,6 +305,8 @@ def verify(run, image, evidence):
             <= set(actual_job["metadata"]["labels"].items())
             or actual_job["spec"]["nodeSelector"]
             != expected_job["spec"]["nodeSelector"]
+            or actual_job["spec"].get("hostAliases") != aliases
+            or pod["spec"].get("hostAliases") != aliases
             or actual_job["spec"]["serviceAccountName"] != APP
             or metadata["namespace"] != namespace
             or not any(
@@ -349,24 +351,25 @@ def main():
         p = sub.add_parser(name)
         p.add_argument("--run", required=True)
         p.add_argument("--image", required=True)
+        p.add_argument("--endpoints", required=True, type=Path)
     sub.choices["render"].add_argument(
         "--phase", choices=("setup", "jobs"), required=True
     )
-    sub.choices["render"].add_argument("--endpoint-ip", action="append", default=[])
     sub.choices["render"].add_argument("--workers", type=Path)
     sub.choices["verify"].add_argument("--evidence", type=Path, required=True)
     args = parser.parse_args()
     try:
+        endpoints = json.loads(args.endpoints.read_text())
         if args.command == "render":
             result = render(
                 args.run,
                 args.image,
-                args.endpoint_ip,
+                endpoints,
                 args.phase,
                 json.loads(args.workers.read_text()) if args.workers else None,
             )
         else:
-            result = verify(args.run, args.image, json.loads(args.evidence.read_text()))
+            result = verify(args.run, args.image, json.loads(args.evidence.read_text()), endpoints)
     except (ValueError, AttributeError, TypeError, OSError, KeyError, IndexError):
         print("Invalid or incomplete physical storage canary input.", file=sys.stderr)
         return 1
