@@ -37,6 +37,41 @@ Each submission uses a stable `gemini-compression-` or `gemini-sync-` Job name, 
 
 To pause submissions or roll back the producer, disable the dispatcher and set `geminiJobs.enabled: false` through the protected management release. Kueue can finish or release existing reservations while the gate is closed. Keep the Job integration enabled until outstanding work has drained.
 
+## Staged interactive headroom
+
+The queue chart's `interactiveHeadroom.flavorsEnabled` and the coordinator's
+`interactiveHeadroom.byWorker` settings default to disabled and empty.
+Protected flavors use the same host selectors and admission check as the
+standard flavors. The configured headroom divides each worker's existing
+effective CPU, memory, ephemeral storage and pod slots. It changes neither
+worker placement eligibility nor disk ownership.
+
+Wake planning applies the same partition after clamping each worker to its
+reviewed eligibility, current allocatable values and measured budget. An
+interactive PodSet can use protected capacity when its queue, priority and
+toleration match. Standard work uses the remaining flavor and can still
+prefer an awake worker when it fits there.
+
+Deploy the alias-aware coordinator before introducing the closed protected
+flavors. Keep the per-worker profiles empty until the installed producer
+policy authorizes the protected toleration, including wildcard restrictions
+and direct binding controls. Before assigning measured profiles, verify
+the actual startup requests and peaks, class-aware wake and feasibility,
+large waiting work, and allowed overflow on worker 01. The initial sizing
+and fixture evidence are tracked in #459 and #492.
+
+The coordinator waits for Kueue to observe a quota reduction before
+transferring available quota to the other flavor. It considers current
+reservations even when a flavor's quota has already dropped. If existing
+reservations exceed effective host capacity, both flavors close to new
+reservations. The existing physical capacity check still applies before
+workload admission.
+
+For rollback, stop new protected producer submissions and remove the
+per-worker profiles while leaving the flavors installed. Wait for protected
+reservations to finish and confirm standard quotas recover. Then remove
+the protected aliases and producer opt-in.
+
 ## Automatic platform recovery
 
 The existing control plane runs on the Ubuntu laptop under `main-control-plane.service`. Both Proxmox workers have `on_boot=true`; retired source VM 100 remains stopped with autostart disabled. Worker 01 has 112 GiB of RAM. Its 31.25-CPU / 84-GiB compute pool plus 6.5-CPU / 24-GiB platform reserve fits the observed allocatable memory, which is checked before admission deployment. The laptop coordinator restores its saved platform journal before releasing admission. ARC listeners and other submission controllers stay on the laptop. The configurable idle threshold is currently five minutes; automatic shutdown is still in acceptance. See `docs/runbooks/automatic-server-power.md`.
@@ -110,8 +145,11 @@ Kueue's host-readiness check runs after quota reservation.
 It cannot prevent a competitor from taking the last available quota. Keep
 `strategy: StrictFIFO` in the pool values for rollback.
 
-The offline planner records first continuous eligibility in the private
-coordinator journal. It selects a compatible, dependency-ready worker after 10
+The planner records first continuous eligibility in the private coordinator
+journal. For an observation-only trial, `capacity.pool.batchAging.observe`
+opts the coordinator into durable eligibility tracking and logging missed
+targets. It skips incomplete observations. The optional `thresholdsSeconds`
+mapping accepts `select`, `protect` and `alert`. It selects a compatible, dependency-ready worker after 10
 minutes and plans protection for the request there after 20 minutes. Free batch
 capacity above the protected amount and all capacity on other eligible workers
 remain available for backfill. At 30 minutes it records the blocking resources

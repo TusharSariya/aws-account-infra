@@ -131,3 +131,121 @@ def test_legacy_255_profile_cannot_protect_the_preferred_service_worker(tmp_path
     assert plan_protection(journal, [legacy], budgets, {}, set(), now=0) is None
     assert plan_protection(journal, [legacy], budgets, {}, set(), now=1800) is None
     assert journal.read(JOURNAL)["firstEligible"] == {}
+
+
+def test_observe_aging_uses_current_batch_budget_and_preserves_deadline(
+    tmp_path, monkeypatch
+):
+    from homelab_capacity.aging import observe_batch_protection
+    from homelab_capacity.config import INVENTORY
+    from homelab_capacity.kueue import FLAVORS
+    from homelab_capacity.roles import SERVICE_HOST
+
+    host = SERVICE_HOST
+    node_name = INVENTORY[host]["node"]
+    standard = next(
+        f for f, h in FLAVORS.items() if h == host and not f.endswith("-protected")
+    )
+    protected = f"{standard}-protected"
+    monkeypatch.setitem(FLAVORS, protected, host)
+
+    def pending(uid, cpu, *, namespace="homelab-jobs", queue="argo", priority=0):
+        return {
+            "metadata": {
+                "uid": uid,
+                "namespace": namespace,
+                "creationTimestamp": "2026-01-01T00:00:00Z",
+            },
+            "spec": {
+                "queueName": queue,
+                "priority": priority,
+                "podSets": [
+                    {
+                        "count": 1,
+                        "template": {
+                            "spec": {
+                                "containers": [
+                                    {"resources": {"requests": {"cpu": str(cpu)}}}
+                                ]
+                            }
+                        },
+                    }
+                ],
+            },
+        }
+
+    def reserved(uid, flavor, cpu):
+        workload = pending(uid, cpu)
+        workload["status"] = {
+            "admission": {
+                "clusterQueue": "homelab-compute",
+                "podSetAssignments": [
+                    {
+                        "flavors": {"cpu": flavor, "pods": flavor},
+                        "resourceUsage": {"cpu": str(cpu), "pods": "1"},
+                    }
+                ],
+            }
+        }
+        return workload
+
+    large = pending("eligible", 24)
+    residents = (reserved("runner", standard, 8), reserved("protected", protected, 4))
+    gated = pending("gated", 20)
+    gated["metadata"]["annotations"] = {
+        "kueue.x-k8s.io/admission-gated-by": "pending-external-dependency"
+    }
+    objects = {
+        "nodes": [{"metadata": {"name": node_name}}],
+        "workloads": [
+            large,
+            *residents,
+            gated,
+            pending("too-large-for-standard", 27),
+            pending("needs-registry", 1, namespace="arc-runners", queue="ci"),
+            pending(
+                "interactive",
+                1,
+                namespace="homelab-services",
+                queue="homelab-interactive",
+                priority=1000,
+            ),
+        ],
+    }
+    budget = {host: resources(30, "80Gi", "90Gi", 100)}
+    headroom = {host: resources(2, "6Gi", "4Gi", 4)}
+    thresholds = Thresholds(select=1, protect=2, alert=3)
+
+    def observe(at, *, budgets=budget):
+        return observe_batch_protection(
+            Journal(tmp_path),
+            objects,
+            budgets,
+            registry_ready=False,
+            headroom=headroom,
+            now=at,
+            thresholds=thresholds,
+        )
+
+    assert observe(0) is None
+    journal = Journal(tmp_path)
+    assert journal.read(JOURNAL)["firstEligible"] == {"eligible": 0}
+    selected = observe(3)
+    assert (selected.uid, selected.worker, selected.protected) == (
+        "eligible",
+        host,
+        True,
+    )
+    assert selected.blocking_resources == ("cpu",)
+    assert selected.batch_free[host]["cpu"] == 0
+    assert selected.missed_target
+
+    # The quota claim replaces the hold while both flavor reservations count.
+    objects["workloads"][0] = reserved("eligible", standard, 24)
+    assert observe(4) is None
+    assert journal.read(JOURNAL)["firstEligible"] == {}
+    objects["workloads"][0] = large
+    assert observe(5, budgets={}) is None
+    assert journal.read(JOURNAL)["firstEligible"] == {}
+    assert observe(6) is None
+    assert journal.read(JOURNAL)["firstEligible"] == {"eligible": 6}

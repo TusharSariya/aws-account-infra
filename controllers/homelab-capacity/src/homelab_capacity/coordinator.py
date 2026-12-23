@@ -21,6 +21,7 @@ from .kueue import (
     CONTROLLER,
     admission_patch,
     assigned_hosts,
+    interactive_headroom,
     pending_hosts,
     unreserved_demand,
 )
@@ -496,12 +497,14 @@ class Coordinator:
             h: self.journal.read(h + "-capacity.json", {}).get("quotas", {})
             for h in INVENTORY.keys() - unavailable
         }
+        pool = self.config.get("capacity", {}).get("pool", {})
         return host in unreserved_demand(
             objects,
             potential,
             unavailable=unavailable,
             awake={host},
-            profiles=self.config.get("capacity", {}).get("pool", {}).get("feasibilityProfiles"),
+            profiles=pool.get("feasibilityProfiles"),
+            headroom=interactive_headroom(pool),
             sleep_records={host: self.journal.read(host + "-platform.json", {})},
         )
 
@@ -685,13 +688,15 @@ class Coordinator:
         self.persist(host)
 
     def tick(self):
+        pool = self.config.get("capacity", {}).get("pool", {})
+        headroom = interactive_headroom(pool)
         for host, state in self.states.items():
             recovery_expired(state, time.monotonic())
             self.persist(host)
         try:
             objects = self.kube.inventory()
         except Exception:
-            if self.config.get("capacity", {}).get("pool", {}).get("dynamic") and any(
+            if pool.get("dynamic") and any(
                 mode != "observe" for mode in self.config["modes"].values()
             ):
                 from .kueue import reconcile_quotas
@@ -771,6 +776,10 @@ class Coordinator:
                     chat.enabled(gateway)
                     and lease["metadata"].get("annotations", {}).get(chat.DRAIN)
                     and self.states[target].phase not in {"draining", "stopping"}
+                    and not chat.parked(lease)
+                    and not (
+                        gateway["name"] == chat.GATEWAY and placement.startup_fenced(self)
+                    )
                 ):
                     chat.set_drain(self.kube, lease, "")
                 activity = float(
@@ -848,7 +857,8 @@ class Coordinator:
             unavailable=INVENTORY.keys() - awake - recovering - sleeping,
             awake=awake,
             recovering=recovering,
-            profiles=self.config.get("capacity", {}).get("pool", {}).get("feasibilityProfiles"),
+            profiles=pool.get("feasibilityProfiles"),
+            headroom=headroom,
             sleep_records={
                 h: self.journal.read(h + "-platform.json", {})
                 for h in sleeping | recovering
@@ -937,7 +947,7 @@ class Coordinator:
             except Exception as exc:  # noqa: BLE001 - fail closed at external-effect boundaries
                 ready.discard(host)
                 self.observation_failed(host, exc)
-        if self.config.get("capacity", {}).get("pool", {}).get("dynamic") and any(
+        if pool.get("dynamic") and any(
             mode != "observe" for mode in self.config["modes"].values()
         ):
             from .kueue import reconcile_quotas
@@ -968,7 +978,7 @@ class Coordinator:
                 budgets[host] = (
                     sample.get("quotas", {}) if fresh or retained_reservation else {}
                 )
-            reconcile_quotas(self.kube, budgets)
+            reconcile_quotas(self.kube, budgets, headroom=headroom)
         # Nexus must be healthy before the service host counts as a CI dependency.
         nexus = next(
             (
@@ -1018,7 +1028,7 @@ class Coordinator:
                                     ).timestamp(),
                                 )
         allowed = None
-        if self.config.get("capacity", {}).get("pool", {}).get("dynamic"):
+        if pool.get("dynamic"):
             from .kueue import admission_budget
 
             samples = {
@@ -1028,6 +1038,47 @@ class Coordinator:
             allowed = admission_budget(
                 objects["workloads"], samples, ready, registry_ready=registry_ready
             )
+            pool = self.config["capacity"]["pool"]
+            aging = pool.get("batchAging", {})
+            complete_observations = observations.keys() == INVENTORY.keys() and all(
+                obs.complete for obs in observations.values()
+            )
+            if aging.get("observe") and complete_observations:
+                from .aging import JOURNAL, Thresholds, observe_batch_protection
+
+                partition = pool.get("interactiveHeadroom", {})
+                try:
+                    previous = self.journal.read(JOURNAL, {}).get("lastMissedTarget")
+                    observe_batch_protection(
+                        self.journal,
+                        objects,
+                        samples,
+                        registry_ready=registry_ready,
+                        headroom=partition.get("byWorker", {})
+                        if partition.get("flavorsEnabled")
+                        else {},
+                        now=time.time(),
+                        profiles=pool.get("feasibilityProfiles"),
+                        thresholds=Thresholds(**aging.get("thresholdsSeconds", {})),
+                    )
+                    missed = self.journal.read(JOURNAL, {}).get("lastMissedTarget")
+                    if missed and missed != previous:
+                        print(
+                            json.dumps(
+                                {
+                                    "event": "kueue-aging-target-missed",
+                                    "worker": missed["worker"],
+                                    "blockingResources": missed["blockingResources"],
+                                }
+                            ),
+                            flush=True,
+                        )
+                except (KeyError, OSError, TypeError, ValueError):
+                    # Shadow policy errors cannot block the current release.
+                    print(
+                        json.dumps({"event": "kueue-aging-observation-skipped"}),
+                        flush=True,
+                    )
         if any(mode != "observe" for mode in self.config["modes"].values()):
             check = self.kube.get("admissionchecks.kueue.x-k8s.io", CHECK)
             if check["spec"]["controllerName"] != CONTROLLER:

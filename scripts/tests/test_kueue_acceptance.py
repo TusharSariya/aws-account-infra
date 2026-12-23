@@ -1,5 +1,6 @@
 import importlib.util
 import json
+from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
 import sys
@@ -93,6 +94,24 @@ class KueueAcceptanceTests(unittest.TestCase):
             acceptance.worker_quota(queue, flavors, "talos-worker-02")
         queue["spec"]["cohort"] = "shared"
         with self.assertRaisesRegex(ValueError, "without cohort borrowing"):
+            acceptance.worker_quota(queue, flavors, "talos-worker-02")
+
+    def test_only_valid_protected_aliases_are_excluded_from_standard_quota(self):
+        queue, flavors = fixture()
+        quotas = queue["spec"]["resourceGroups"][0]["flavors"]
+        protected = deepcopy(flavors[1])
+        protected["metadata"]["name"] += "-protected"
+        protected["spec"]["nodeTaints"] = [acceptance.PROTECTED_TAINT]
+        alias_quota = deepcopy(quotas[1])
+        alias_quota["name"] = protected["metadata"]["name"]
+        alias_quota["resources"][0]["nominalQuota"] = "0"
+        flavors.insert(0, protected)
+        quotas.insert(0, alias_quota)
+        chosen, budget = acceptance.worker_quota(queue, flavors, "talos-worker-02")
+        self.assertEqual(chosen, "homelab-secondary")
+        self.assertEqual(budget["cpu"], Decimal("28.003"))
+        protected["spec"]["tolerations"] = [{"operator": "Exists"}]
+        with self.assertRaisesRegex(ValueError, "Unexpected protected flavor"):
             acceptance.worker_quota(queue, flavors, "talos-worker-02")
 
     def test_admission_must_use_the_worker_flavor(self):
