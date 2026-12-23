@@ -33,6 +33,7 @@ BRIDGE_IDLE_SECONDS = 1800
 STARTUP_PREFIX = "startup:"
 PARKED_PREFIX = "parked:"
 STARTUP_ACK = "homelab.tfdraw.dev/chat-startup-ack"
+STUDIO_REQUEST = "homelab.tfdraw.dev/studio-request"
 DEFAULT_WAKE_MESSAGE = "Starting the application server. Retry in 10 seconds. Your request has not been replayed."
 
 DEFAULT_MAX_CONNECTIONS = 256
@@ -197,6 +198,7 @@ class Activity:
         self._cond = threading.Condition(self.lock)
         self.active = 0
         self.last_activity = 0.0
+        self.last_request = 0.0
         self.healthy = False
         self.published_active = 0
         self.published_last_activity = 0.0
@@ -230,7 +232,7 @@ class Activity:
             except OSError:
                 pass
 
-    def _patch_lease(self, active, last_activity):
+    def _patch_lease(self, active, last_activity, last_request):
         payload = json.dumps(
             {
                 "metadata": {
@@ -243,6 +245,11 @@ class Activity:
                                 else "",
                             }
                             if self.chat_backend
+                            else {}
+                        ),
+                        **(
+                            {STUDIO_REQUEST: str(last_request)}
+                            if self.portable_studio
                             else {}
                         ),
                         "homelab.tfdraw.dev/active": str(active),
@@ -304,8 +311,9 @@ class Activity:
         with self._cond:
             snapshot_active = self.active
             snapshot_last = self.last_activity
+            snapshot_request = self.last_request
         try:
-            self._patch_lease(snapshot_active, snapshot_last)
+            self._patch_lease(snapshot_active, snapshot_last, snapshot_request)
         except Exception as exc:
             with self._cond:
                 self.healthy = False
@@ -348,7 +356,7 @@ class Activity:
         with self._cond:
             if self.healthy and self.published_active > 0:
                 self.active += 1
-                self.last_activity = time.time()
+                self.last_activity = self.last_request = time.time()
                 self._flush_deadline = None
                 return True
             return False
@@ -356,7 +364,7 @@ class Activity:
     def begin(self):
         with self._cond:
             self.active += 1
-            self.last_activity = time.time()
+            self.last_activity = self.last_request = time.time()
             self._flush_deadline = None
             if self.healthy and self.published_active > 0:
                 return
@@ -389,7 +397,7 @@ class Activity:
     def finish(self):
         with self._cond:
             self.active -= 1
-            self.last_activity = time.time()
+            self.last_activity = max(self.last_request, time.time())
             if self.active == 0:
                 self._flush_deadline = time.monotonic() + self.idle_flush_seconds
                 self._cond.notify_all()
@@ -1757,7 +1765,7 @@ def main():
     server.chat_policy = bool(policy)
     if server.chat_policy:
         # A restarted gateway closes proxy admission until it reads its Lease.
-        if policy == "open-webui":
+        if policy in {"open-webui", "gemini-studio-portable"}:
             activity.chat_drain = STARTUP_PREFIX
         activity.chat_backend = server.backend
         if policy in {"gemini-studio", "gemini-studio-portable"}:

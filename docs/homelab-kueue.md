@@ -61,6 +61,21 @@ activity, the coordinator retires the pending startup, records the consumed
 activity and releases the temporary startup fence. Changing an
 existing Chat owner still requires confirmed isolation.
 
+After a 20-minute startup timeout or a selected worker shutdown request,
+portable Studio stops requesting that startup and keeps the generation
+and predecessor in its placement journal. A new gateway request can
+retry the same pair even if the first web process committed ownership
+before becoming ready. A different owner still requires verified physical
+isolation and retirement of the former Pods. Gateway completions and
+drain telemetry do not count as a new request.
+
+When Studio retires an interrupted start on a powered worker, it waits
+for the current generation and active roles to acknowledge drain before
+scaling them down. It releases its own temporary gateway drain after
+Kubernetes observes the scale-down and the associated Pods and Kueue
+reservations retire. Keep the journal and existing maintenance holds
+while investigating an unavailable drain acknowledgement.
+
 Deploy the alias-aware coordinator before introducing the closed protected
 flavors. The flavor opt-in installs admission policies for Pod and producer
 templates, including native Jobs and ARC runner templates. A trusted release
