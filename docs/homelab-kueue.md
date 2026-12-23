@@ -341,3 +341,20 @@ reservation path.
 Roll back the profile-based admission change through the protected Helm release
 and coordinator workflow. Profile policy removal does not require recreating a
 worker or modifying an admitted workload.
+
+## Queue wait telemetry
+
+The Main platform dashboard shows current workload count and oldest observed age by priority, producer role and queue phase. Use it alongside the queue visibility command when investigating saturation.
+
+| Phase | Clock |
+| --- | --- |
+| Unreserved | Workload creation. Includes infeasible, dependency-blocked and inactive-capacity waits where still queued. |
+| Eligible and unreserved | Continuously eligible time recorded by the #464 planner on its current scoped workload set. Absent when the coordinator lacks complete eligibility data. |
+| Reserved, awaiting admission | Kueue's current `QuotaReserved` transition. Includes host and dependency checks. |
+| Admitted, awaiting startup | Kueue's current `Admitted` transition until an owner-linked Pod reports a regular container start. Covers Pod and native Job owners. |
+
+These are current oldest ages, not historical latency percentiles or app readiness measurements. GitHub dispatch time, durable Gemini backlog before submission, time to a first response, and per-role completion throughput require their own producer observations. Compare an unreserved wait with the reviewed worker feasibility profile and the current reservations before diagnosing starvation.
+
+`RetainedQueueAgingTargetMissed` applies the configured #464 alert threshold, 30 minutes by default, only to fresh eligibility samples. `RetainedQueueTelemetryStale` reports a discovered scrape that is unavailable or more than 90 seconds old. Investigate the coordinator and its aging observation before using missing series as evidence. An empty successful snapshot emits its observation timestamp and no waiting series.
+
+Ship and pin a coordinator image containing the exporter before enabling `coordinator.queueMetrics` in the protected Helm release. The default is disabled. With the flag enabled, only the private Prometheus Pod can scrape the Service. The exporter adds no Kubernetes API calls and exposes aggregate class and role labels without workload identifiers. Check scrape freshness and class series with isolated requests before using the dashboard for rollout acceptance.
