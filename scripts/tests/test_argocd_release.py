@@ -1692,11 +1692,12 @@ def test_failed_studio_recreate_sync_keeps_the_fence(monkeypatch, tmp_path):
     assert calls == ["hold", "pods", "fence", "apply", "hold", "drained", "sync"]
 
 
-def test_studio_recreate_refuses_orphaned_or_duplicate_sync_pods():
+def test_studio_recreate_requires_exact_role_counts_and_sync_ownership():
     studio = ar.legacy_studio
     roles = {
         name: {
-            "replicas": 1, "strategy": "Recreate", "uid": name + "-deployment",
+            "replicas": 2 if name == "gemini-compression" else 1,
+            "strategy": "Recreate", "uid": name + "-deployment",
             "node": "service-host", "images": {name: "pinned-image"},
         }
         for name in studio.NAMES
@@ -1728,12 +1729,17 @@ def test_studio_recreate_refuses_orphaned_or_duplicate_sync_pods():
             "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]},
         }
         items = [replica] * (2 if name == "gemini-sync" and problem == "duplicate" else 1)
+        if name == "gemini-compression" and problem != "missing compression":
+            items.append({
+                **replica,
+                "metadata": {**replica["metadata"], "name": uid + "-second", "uid": uid + "-second"},
+            })
         if name == "gemini-sync":
             items += [terminal_studio_pod("old-sync")]
         return {"items": items}
 
     studio.verify_pods(kube, roles)
-    for problem in ("duplicate", "orphan"):
+    for problem in ("duplicate", "orphan", "missing compression"):
         with pytest.raises(ValueError, match="ownership"):
             studio.verify_pods(kube, roles)
 

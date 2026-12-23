@@ -3,7 +3,7 @@ import base64
 import importlib.util
 import hashlib
 from copy import deepcopy
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 import re
 import sqlite3
@@ -151,12 +151,22 @@ class GuardTests(unittest.TestCase):
             run.assert_not_called()
 
     def test_capacity_and_proxy_class_required_for_tofu_change_or_pending_sync(self):
-        for actions, pending in ((['no-op'], []), (['update'], []), (['no-op'], ['sync'])):
-            with self.subTest(actions=actions, pending=pending), tempfile.TemporaryDirectory() as directory:
+        cases = [(['no-op'], [], False), (['update'], [], False),
+                 (['no-op'], ['sync'], False), (['no-op'], ['sync'], True)]
+        for actions, pending, interrupted in cases:
+            with self.subTest(actions=actions, pending=pending, interrupted=interrupted), tempfile.TemporaryDirectory() as directory:
                 private = Path(directory)
                 (private / 'apps.tfplan').write_bytes(b'verified-plan')
                 (private / 'apps-plan.sha256').write_text(hashlib.sha256(b'verified-plan').hexdigest())
                 data = json.dumps(self.plan(actions)).encode()
+                marker = private / 'release-in-progress'
+
+                def finish_release(*_args):
+                    self.assertEqual(marker.exists(), bool(pending))
+                    if interrupted:
+                        raise ValueError('Synthetic fenced release interruption')
+
+                outcome = self.assertRaisesRegex(ValueError, 'fenced release interruption') if interrupted else nullcontext()
                 with patch.dict(apps.os.environ, {'GITHUB_ACTIONS': 'true'}), \
                      patch.object(apps, 'run', return_value=data) as run, \
                      patch.object(apps, 'guard_images'), patch.object(apps, 'credentials'), \
@@ -164,13 +174,13 @@ class GuardTests(unittest.TestCase):
                      patch.object(apps, 'reconcile_credential_object'), \
                      patch('main_cluster_guard.require_primary_ready'), \
                      patch('argocd_release.prepare', return_value=pending) as prepare, \
-                     patch('argocd_release.finish') as finish, \
-                     patch('postgres_preflight.verify') as verify:
+                     patch('argocd_release.finish', side_effect=finish_release) as finish, \
+                     patch('postgres_preflight.verify') as verify, outcome:
                     apps.execute('apply', private)
                 prepare.assert_called_once()
                 finish.assert_called_once()
                 self.assertEqual(finish.call_args.args[0], pending)
-                self.assertFalse((private / 'release-in-progress').exists())
+                self.assertEqual(marker.exists(), interrupted)
                 rollout = actions != ['no-op'] or bool(pending)
                 self.assertEqual(verify.call_count, int(rollout))
                 writes = [call for call in run.call_args_list if '-f' in call.args[0]]
