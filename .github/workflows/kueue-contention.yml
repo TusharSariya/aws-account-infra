@@ -1,0 +1,39 @@
+name: kueue-contention
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'prototypes/kueue-contention/**'
+      - '.github/workflows/kueue-contention.yml'
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.1'
+          cache: false
+      - uses: azure/setup-helm@v4.3.1
+        with:
+          version: v3.19.0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Install kind
+        run: |
+          go install sigs.k8s.io/kind@v0.31.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Exercise contention with local kind
+        run: prototypes/kueue-contention/run.sh > "$RUNNER_TEMP/contention.json"
+      - name: Save isolated evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kueue-contention
+          path: ${{ runner.temp }}/contention.json
