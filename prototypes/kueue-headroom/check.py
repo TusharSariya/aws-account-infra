@@ -87,10 +87,12 @@ class Fixture:
         }
         return pod
 
-    def observation(self, pod):
+    def observation(self, pod, priority):
         workloads = self.get("workloads", "-n", NAMESPACE)["items"]
         for workload in workloads:
             if any(ref["name"] == pod for ref in workload["metadata"].get("ownerReferences", [])):
+                if priority is not None and workload["spec"].get("priority") != priority:
+                    raise RuntimeError(f"{pod} did not get workload priority {priority}")
                 status = workload["status"]
                 admission = status.get("admission")
                 if admission:
@@ -103,12 +105,12 @@ class Fixture:
                     return {}
         return None
 
-    def expect(self, pod, flavor):
+    def expect(self, pod, flavor, *, priority=None):
         deadline = time.monotonic() + 30
         expected = dict.fromkeys(RESOURCES, flavor) if flavor else {}
         observed = None
         while time.monotonic() < deadline:
-            observed = self.observation(pod)
+            observed = self.observation(pod, priority)
             if observed == expected:
                 return
             time.sleep(0.5)
@@ -159,9 +161,9 @@ class Fixture:
                        dict(apiVersion=API, kind="WorkloadPriorityClass",
                             metadata={"name": name}, value=priority))
         self.apply(self.pod("control-standard", "small", ("6", "12Gi", "12Gi")))
-        self.expect("control-standard", "small")
+        self.expect("control-standard", "small", priority=0)
         self.apply(self.pod("control-interactive", "small", ("2", "4Gi", "4Gi"), interactive=True))
-        self.expect("control-interactive", None)
+        self.expect("control-interactive", None, priority=1000)
         self.expect("control-standard", "small")
         print("Control: priority alone leaves interactive work pending at standard saturation.", flush=True)
         self.delete_pods()

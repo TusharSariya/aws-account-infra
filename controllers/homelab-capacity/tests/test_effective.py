@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from homelab_capacity.effective import commitments, effective
 from homelab_capacity.kueue import (
+    PROTECTED_TAINT,
     admission_budget,
     admission_patch,
     unreserved_demand,
@@ -391,23 +392,108 @@ def test_pending_priority_uses_awake_capacity_with_overflow_and_cancellation():
 
 
 @pytest.mark.parametrize(
-    "awake,paused,cordon,expected",
+    "namespace,queue", [("homelab-jobs", "argo"), ("homelab-services", "homelab-background")]
+)
+def test_standard_demand_uses_reviewed_worker_capacity_after_headroom(namespace, queue):
+    first, objects, _ = fixture()
+    second = deepcopy(first)
+    second["metadata"]["name"] = "talos-worker-02"
+    objects["nodes"].append(second)
+    batch = pending("standard", cpu="5")
+    batch["metadata"]["namespace"] = namespace
+    batch["spec"]["queueName"] = queue
+    objects["workloads"] = [batch]
+    sample = {"memory": "16Gi", "ephemeral-storage": "64Gi", "pods": "10"}
+    budgets = {"primary": sample | {"cpu": "6"}, "secondary": sample | {"cpu": "8"}}
+    reserve = {"cpu": "2", "memory": "4Gi", "ephemeral-storage": "10Gi", "pods": "1"}
+    headroom = dict.fromkeys(budgets, reserve)
+
+    assert unreserved_demand(objects, budgets, awake={"primary"}) == {"primary"}
+    assert unreserved_demand(objects, budgets, awake={"primary"}, headroom=headroom) == {
+        "secondary"
+    }
+    assert unreserved_demand(
+        objects, budgets, headroom=headroom, unavailable={"secondary"},
+    ) == set()
+    profiles = {"talos-worker-02": sample | {"cpu": "6"}}
+    assert unreserved_demand(
+        objects, budgets, headroom=headroom, profiles=profiles,
+    ) == set()
+
+
+def test_only_marked_interactive_podsets_wake_into_unoccupied_protected_capacity():
+    node, objects, _ = fixture()
+    existing = workload("standard-reservation", cpu="6")
+    chat = interactive(pending("chat", hostname="talos-worker-01"))
+    chat["metadata"]["namespace"] = "homelab-services"
+    chat["spec"]["queueName"] = "homelab-interactive"
+    spec = chat["spec"]["podSets"][0]["template"]["spec"]
+    objects["workloads"] = [existing, chat]
+    budgets = {"primary": {"cpu": "8", "memory": "16Gi", "ephemeral-storage": "64Gi", "pods": "10"}}
+    headroom = {"primary": {"cpu": "2", "memory": "4Gi", "ephemeral-storage": "10Gi", "pods": "1"}}
+
+    assert unreserved_demand(objects, budgets, headroom=headroom) == set()
+    spec["tolerations"] = [{"operator": "Exists"}]
+    assert unreserved_demand(objects, budgets, headroom=headroom) == set()
+    spec["tolerations"] = [{"key": PROTECTED_TAINT, "value": "true", "effect": "NoSchedule"}]
+    assert unreserved_demand(objects, budgets, headroom=headroom) == {"primary"}
+    chat["spec"]["queueName"] = "homelab-background"
+    assert unreserved_demand(objects, budgets, headroom=headroom) == set()
+    chat["spec"]["queueName"] = "homelab-interactive"
+
+    # Older standard reservations can remain above the new standard cap.
+    assignment = existing["status"]["admission"]["podSetAssignments"][0]
+    assignment["resourceUsage"]["cpu"] = "7"
+    assert unreserved_demand(objects, budgets, headroom=headroom) == set()
+    spec["containers"][0]["resources"]["requests"]["cpu"] = "1"
+    assert unreserved_demand(objects, budgets, headroom=headroom) == {"primary"}
+
+    from homelab_capacity.roles import SERVICE_HOST
+
+    node["spec"] = {"unschedulable": True}
+    node["metadata"]["uid"] = "worker-01"
+    node["metadata"]["annotations"] = {
+        "homelab.tfdraw.dev/power-intent": "sleep",
+        "homelab.tfdraw.dev/power-operation": "owned-sleep",
+    }
+    sleep_records = {
+        "primary": {
+            "phase": "quiesced",
+            "service_host": SERVICE_HOST,
+            "id": "owned-sleep",
+            "node": {"metadata": {"uid": "worker-01"}},
+        }
+    }
+    assert unreserved_demand(objects, budgets, headroom=headroom) == set()
+    assert unreserved_demand(
+        objects, budgets, headroom=headroom, sleep_records=sleep_records
+    ) == {"primary"}
+    node["metadata"]["annotations"]["homelab.tfdraw.dev/power-operation"] = "stale"
+    assert unreserved_demand(
+        objects, budgets, headroom=headroom, sleep_records=sleep_records
+    ) == set()
+
+
+@pytest.mark.parametrize(
+    "awake,paused,cordon,expected,reserve_secondary",
     [
-        ({"primary"}, set(), "owned", []),
-        ({"secondary"}, set(), "owned", []),
-        (set(), set(), "owned", ["secondary"]),
-        (set(), {"secondary"}, "owned", ["primary"]),
-        (set(), {"primary", "secondary"}, "owned", []),
-        (set(), set(), "uncordoned", ["secondary"]),
-        (set(), set(), "operator", []),
-        (set(), set(), "missing-record", []),
-        (set(), set(), "wrong-operation", []),
-        (set(), set(), "wrong-node", []),
-        (set(), set(), "completed-record", []),
+        ({"primary"}, set(), "owned", [], False),
+        ({"secondary"}, set(), "owned", [], False),
+        (set(), set(), "owned", ["secondary"], False),
+        (set(), {"secondary"}, "owned", ["primary"], False),
+        (set(), {"primary", "secondary"}, "owned", [], False),
+        (set(), set(), "uncordoned", ["secondary"], False),
+        (set(), set(), "operator", [], False),
+        (set(), set(), "missing-record", [], False),
+        (set(), set(), "wrong-operation", [], False),
+        (set(), set(), "wrong-node", [], False),
+        (set(), set(), "completed-record", [], False),
+        ({"primary"}, set(), "owned", [], True),
+        ({"primary"}, {"secondary"}, "owned", [], True),
     ],
 )
 def test_coordinator_restarts_with_measured_budgets_and_wakes_only_when_needed(
-    tmp_path, monkeypatch, awake, paused, cordon, expected
+    tmp_path, monkeypatch, awake, paused, cordon, expected, reserve_secondary
 ):
     from time import time
     from types import SimpleNamespace
@@ -423,6 +509,13 @@ def test_coordinator_restarts_with_measured_budgets_and_wakes_only_when_needed(
     second["metadata"]["name"] = "talos-worker-02"
     objects["nodes"].append(second)
     objects.update(leases=[], workloads=[interactive(pending("chat"))])
+    if reserve_secondary:
+        reserved = workload("protected")
+        assignment = reserved["status"]["admission"]["podSetAssignments"][0]
+        assignment["flavors"] = dict.fromkeys(
+            assignment["flavors"], "homelab-secondary-protected"
+        )
+        objects["workloads"].append(reserved)
     journal = Journal(str(tmp_path))
     quota = dict(first["status"]["allocatable"])
     for host, node in zip(("primary", "secondary"), (first, second), strict=True):
@@ -452,6 +545,7 @@ def test_coordinator_restarts_with_measured_budgets_and_wakes_only_when_needed(
             "spec": {"controllerName": kueue.CONTROLLER},
             "status": {"conditions": [{"type": "Active", "status": "True"}]},
         },
+        patch=lambda *_, **_kwargs: None,
     )
     controller = Coordinator(
         {
@@ -475,11 +569,16 @@ def test_coordinator_restarts_with_measured_budgets_and_wakes_only_when_needed(
     effects, advertised = [], {}
     monkeypatch.setattr(controller, "effect", lambda host, *_: effects.append(host))
     monkeypatch.setattr(
-        kueue, "reconcile_quotas", lambda _, budgets: advertised.update(budgets)
+        kueue, "reconcile_quotas", lambda _, budgets, **_kwargs: advertised.update(budgets)
     )
     controller.tick()
     assert effects == expected
-    assert advertised == {host: quota if host in awake else {} for host in advertised}
+    expected_advertised = {
+        host: quota if host in awake else {} for host in ("primary", "secondary")
+    }
+    if reserve_secondary and "secondary" not in paused:
+        expected_advertised["secondary"] = quota
+    assert advertised == expected_advertised
 
 
 def test_unavailable_nexus_blocks_arc_without_blocking_other_reservations():
