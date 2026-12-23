@@ -33,7 +33,9 @@ spec:
       expression: >-
         {{- if $kind.template }}
         {{- if ne $kind.name "pod" }}
-        (request.operation == 'CREATE' || object.spec.template != oldObject.spec.template) &&
+        (request.operation == 'CREATE' || object.spec.template != oldObject.spec.template ||
+          has(object.metadata.labels) != has(oldObject.metadata.labels) ||
+          (has(object.metadata.labels) && object.metadata.labels != oldObject.metadata.labels)) &&
         {{- end }}
         ({{ range $index, $queue := $.Values.queues }}{{ if $index }} || {{ end }}
           (request.namespace == {{ $queue.namespace | quote }} && (
@@ -45,7 +47,7 @@ spec:
               object.metadata.labels['kueue.x-k8s.io/queue-name'] == {{ $queue.name | quote }})
             {{- end }})){{ end }})
         {{- else }}
-        has(object.spec.queueName) &&
+        has(object.spec.queueName) && (!has(object.spec.active) || object.spec.active) &&
         (request.operation == 'CREATE' || object.spec != oldObject.spec) &&
         ({{ range $index, $queue := $.Values.queues }}{{ if $index }} || {{ end }}(request.namespace == {{ $queue.namespace | quote }} && object.spec.queueName == {{ $queue.name | quote }}){{ end }})
         {{- end }}

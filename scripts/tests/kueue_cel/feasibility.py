@@ -40,7 +40,7 @@ def generate():
 
     def case(kind, name, obj, allowed, **kwargs):
         cases[kind].append(dict(
-            name=name, object=obj, allowed=allowed, request=req, **kwargs
+            name=name, object=obj, allowed=allowed, request=kwargs.pop("request", req), **kwargs
         ))
 
     case("pod", "ordinary Pod", pod(), True)
@@ -87,6 +87,13 @@ def generate():
         case(kind, "ordinary template", {"metadata": {}, "spec": {"template": pod()}}, True)
         case(kind, "reject before creating a Pod", {"metadata": {}, "spec": {"template": pod("48")}}, False)
 
+    old_deployment = {"metadata": {}, "spec": {"template": no_label}}
+    queued_deployment = copy.deepcopy(old_deployment)
+    queued_deployment["metadata"] = pod()["metadata"]
+    update = req | {"operation": "UPDATE"}
+    case("deployment", "adding a top-level queue label triggers feasibility review",
+         queued_deployment, False, request=update, oldObject=old_deployment)
+
     def workload(*sets):
         return {"spec": {"queueName": "argo", "podSets": list(sets)}}
 
@@ -107,6 +114,11 @@ def generate():
     case("workload", "whole-group demand exceeds both workers combined", workload(
         *({"name": f"podset-{index}", "template": pod("26"), "count": 1} for index in range(3))
     ), False)
+    old_workload = workload({"name": "main", "template": pod("48"), "count": 1})
+    inactive = copy.deepcopy(old_workload)
+    inactive["spec"]["active"] = False
+    case("workload", "an old infeasible workload can still be stopped", inactive, True,
+         request=update, oldObject=old_workload, skipped=True)
     return [dict(policies[kind], cases=cases[kind]) for kind in cases]
 
 
