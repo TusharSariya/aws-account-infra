@@ -264,14 +264,88 @@ allocation or reconcile the ledger against exact versions in the new
 bucket. A receipt issued by the historical destination cannot establish
 that a chunk exists in the dedicated bucket.
 
-An enabled web process admits traffic only after its awake marker is stored.
+An enabled web process normally admits writes after its awake marker is stored.
+See below for what happens when it cannot be stored.
 The active timer runs at startup and after 12 hours. It fences web and codec
 admission, waits for admitted writers, checkpoints SQLite and captures the
 two durable roots. A coordinator drain remains pending through that capture
 and until the quiesced marker confirms the exact completed generation. If
 sleep is canceled, Studio stores a new awake marker before it resumes writes.
-Sustained capture failures remain visible and block coordinated sleep. Check
+Images from before the fail-open change also block coordinated sleep while
+capture keeps failing. Newer images fall back to the catalog backup, and only
+its failure or an unreachable sync service holds the drain. Check
 upload time and idle maintenance impact against the measured byte budget.
+
+### When full protection is unavailable
+
+Studio images built with the fail-open change keep serving when full backup
+cannot run. An expired, unstarted or exhausted allocation, or a missing,
+damaged or mismatched ledger, opens the database at once. An unreachable sync
+service or a failing marker upload delays writes by 30 seconds first. Studio
+then records that it is unprotected and keeps the daily catalog backup running.
+Only images from before that change answer 503 once the allocation has expired.
+Check the running web digest before assuming either behavior.
+
+### Backup status alerts
+
+Prometheus scrapes `/metrics` from the web telemetry port through the
+`metrics` port of the `gemini-studio` Service. The Service port, the web
+ingress rule and the monitoring scrape exist only with `fullBackup.enabled`.
+The same pod listener serves `/activity`, and NetworkPolicy cannot filter by
+path, so Prometheus can reach both. `/activity` accepts a drain token. Keep
+the scrape on `/metrics`.
+
+Studio sleeps with its worker. The alerts read values that Prometheus carries
+forward from the last scrape, so an alert can describe the state before sleep.
+Wake Studio to refresh it, including after a renewal.
+
+| Alert | Meaning | Action |
+| --- | --- | --- |
+| `GeminiStudioBackupUnprotected` | The last scrape reported no full backup protection: an unconfirmed awake marker, a failed capture or an unusable allocation. New work may have no full recovery point. | Wake Studio. Check the sync service, the backup identity, S3 and the ledger allocation. It clears after a scrape reports protection restored. |
+| `GeminiStudioBackupAllocationEnding` | The allocation ends within 24 hours. | Renew it as below. |
+| `GeminiStudioBackupAllocationEnded` | The last known allocation end has passed. No further full capture is possible until renewal. | Renew, wake Studio and confirm a new full completion. |
+| `GeminiStudioBackupStatusNotScraped` | The backup monitor reports, but Prometheus has no Studio status target. The three alerts above are blind. | Install the rendered monitoring manifests, restart Prometheus and check the Service `metrics` port. |
+
+`GeminiFullBackupUnhealthy` and `GeminiBackupMonitorUnavailable` are
+independent and still apply. These alerts have known gaps. A scrape that
+fails while the web Pod runs looks like sleep. A failure during the drain can
+happen between the last 30 second scrape and power off, and then appears at
+the next wake. Held values are lost with the Prometheus data, or after
+monitoring is down for 47 hours, until Studio wakes again. Alertmanager only
+has its private UI, so someone has to look at it.
+
+### Renewing an allocation
+
+The allocation is finite and never renews itself. Write a private plan for the
+new work only, following `cluster/full-recovery.md` in the private checkout.
+Keep `generationBytes` equal to `fullBackup.maxBytes` and keep the incremental
+mode. Include everything the ledger already reserved in `retainedBytes` and
+`usedAndReservedPutClass`. Wake Studio and hold the service worker. Run the
+dry run against the ledger on the active claim first.
+
+```sh
+node --import tsx cluster/recovery-budget.ts renew "$private_plan" "$ledger_path" --dry-run
+node --import tsx cluster/recovery-budget.ts renew "$private_plan" "$ledger_path"
+```
+
+Run both inside the web container, where `ledger_path` is
+`/recovery-budget/ledger.sqlite` and `private_plan` is a temporary private copy
+under `/tmp`. Review the dry run's totals before the second command. A rejected
+dry run changes nothing. Never delete or recreate the ledger. A running writer
+picks up the new plan. Keep the Pod awake for at least a minute so that
+Prometheus records the new end. This command needs the same images as the
+fail-open change.
+
+### Installing the monitoring change
+
+Argo CD does not manage monitoring. Regenerate and validate the manifests with
+`monitoring/render.py` and `validate.py` under `kubernetes/platform/main`, then
+use the gated `install.py monitoring` release described in that directory's
+README. Prometheus has no reload endpoint and a ConfigMap change does not roll
+the Deployment, so restart `deployment/prometheus` in `monitoring` afterwards
+and confirm the loaded rules and targets. Changing `fullBackup.enabled` changes
+the rendered monitoring manifests, so regenerate them in the same pull request
+and install them again.
 
 ### Backup credentials
 
@@ -356,8 +430,8 @@ identity and the age private key on separate recovery infrastructure.
    image in a disposable Pod confined to `gemini-catalog`'s
    `recovery-budget` subpath to initialize the ledger
    at `recovery-budget/ledger.sqlite` under UID and GID 1000. The disabled
-   web pod does not mount that subpath. The enabled process requires the
-   existing ledger at startup. Verify the exact active claim, mode and
+   web pod does not mount that subpath. The enabled process needs the
+   existing ledger for full backup, and older images need it to start. Verify the exact active claim, mode and
    ownership. Keep the historical claim out of the Pod and avoid mounting
    the catalog or chat tree. Remove the disposable Pod before activation.
    If the ledger already exists or initialization was interrupted, reconcile

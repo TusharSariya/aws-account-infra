@@ -10,8 +10,8 @@ compressionReplicas: 2
 fullBackup:
   enabled: false
   incremental: false
-sourceRevision: bf3c3c630bcd3c6beba4419d542c288884fd9ffc
+sourceRevision: 8ea88dea3f17ff441afa37abe425d9636397ac29
 images:
-  web: ghcr.io/tusharsariya/gemini-studio@sha256:3f56148eb8d3e8856322d177c1e537d00a407aa59403498e14bb0e19e8578d90
-  compression: ghcr.io/tusharsariya/gemini-studio@sha256:62d3a2a94f469801f299fd7c586a42b6f7a6ca1d9adf8990751bbf88106d24dd
-  sync: ghcr.io/tusharsariya/gemini-studio@sha256:a2abb05f4b8dca62ddda23e2a612477337f4d0379db5517a517898fa230dbbcf
+  web: ghcr.io/tusharsariya/gemini-studio@sha256:9b0aaca6b03673226a5f1066ae8081bb58a7cd993810368e3c3b6299eab825c9
+  compression: ghcr.io/tusharsariya/gemini-studio@sha256:f156e76d3e4be7faa73104b4f0520bc239cf9788b9d75d63269106ce2afa0682
+  sync: ghcr.io/tusharsariya/gemini-studio@sha256:af176b19d4b49ed9626e72293a8d12bc767817e9e1343203c1aaf06f639a44e1

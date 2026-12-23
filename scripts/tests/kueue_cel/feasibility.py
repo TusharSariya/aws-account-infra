@@ -150,7 +150,7 @@ def generate(*, with_reserve=False):
             node=primary, **{"ephemeral-storage": str(306828856017 - 9 * 2**30)}
         ), True)
         case("pod", "raw memory fits, post-reserve memory does not", pod(
-            node=secondary, memory=str(98278088 * 1024 - 11 * 2**30 + 1)
+            node=secondary, memory=str(98201600 * 1024 - 11 * 2**30 + 1)
         ), False)
         for kind in ("deployment", "job", "runner"):
             obj = {"metadata": {}, "spec": {"template": pod("37")}}

@@ -117,6 +117,7 @@
     "validation/kubernetes/**",
     "platform/main-control-plane/**",
     "kubernetes/platform/main/**",
+    "config/environments/kubernetes/homelab/gemini-values.yaml",
     "scripts/main_cluster_guard.py",
     "scripts/tests/test_main_cluster_iac.py",
     ".github/workflows/offline-validation.yml",
@@ -129,6 +130,7 @@
     "catalog/**",
     "platform/main-control-plane/**",
     "kubernetes/platform/main/**",
+    "config/environments/kubernetes/homelab/gemini-values.yaml",
     "scripts/main_cluster_guard.py",
     "scripts/tests/test_main_cluster_iac.py"
   ],

@@ -1,9 +1,13 @@
 """Deterministic main-cluster manifests. No host identities or credentials."""
 
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+GEMINI_VALUES = (
+    ROOT.parents[3] / "config/environments/kubernetes/homelab/gemini-values.yaml"
+)
 NS = "monitoring"
 LAPTOP = {"prometheus", "alertmanager", "grafana"}
 NODE = "talos-cp-01"
@@ -30,7 +34,21 @@ BUDGETS = {
 }
 
 
-def render():
+def full_backup_enabled():
+    # Standard library only: this renderer runs under the system Python.
+    match = re.search(
+        r"^fullBackup:\n(?:  .*\n)*?  enabled: (true|false)$",
+        GEMINI_VALUES.read_text(),
+        re.MULTILINE,
+    )
+    if not match:
+        raise ValueError("Cannot read fullBackup.enabled from the Gemini values")
+    return match[1] == "true"
+
+
+def render(full_backup=None):
+    if full_backup is None:
+        full_backup = full_backup_enabled()
     images = json.loads((ROOT / "images.json").read_text())
     objects = []
 
@@ -90,12 +108,14 @@ def render():
         "grafana": ["datasources.yml", "dashboards.yml", "dashboard.json"],
     }
     for name, size in SIZES.items():
+        data = {f: (ROOT / "config" / f).read_text() for f in files[name]}
+        if name == "prometheus" and full_backup:
+            # scrape_configs is the last key of prometheus.yml.
+            data["prometheus.yml"] += (
+                ROOT / "config/gemini-studio-backup-scrape.yml"
+            ).read_text()
         add("ServiceAccount", name, automountServiceAccountToken=False)
-        add(
-            "ConfigMap",
-            name,
-            data={f: (ROOT / "config" / f).read_text() for f in files[name]},
-        )
+        add("ConfigMap", name, data=data)
         laptop = name in LAPTOP
         claim = "laptop-" + name if laptop else name
         volume = "monitoring-" + name
@@ -316,7 +336,8 @@ def render():
             {
                 "apiGroups": [""],
                 "resources": ["services"],
-                "resourceNames": ["gemini-backup-monitor", "retained-queue-metrics"],
+                "resourceNames": ["gemini-backup-monitor", "retained-queue-metrics"]
+                + (["gemini-studio"] if full_backup else []),
                 "verbs": ["list", "watch"],
             },
         ],
@@ -373,6 +394,15 @@ def render():
             ],
         },
     )
+    studio_egress = (
+        (
+            # The pod port behind the Service's metrics port.
+            "gemini-studio-backup-metrics-egress",
+            "homelab-services",
+            "gemini-studio",
+            3001,
+        ),
+    )
     for policy, namespace, app, port in (
         (
             "gemini-backup-metrics-egress",
@@ -386,6 +416,7 @@ def render():
             "retained-host-coordinator",
             9095,
         ),
+        *(studio_egress if full_backup else ()),
     ):
         add(
             "NetworkPolicy",

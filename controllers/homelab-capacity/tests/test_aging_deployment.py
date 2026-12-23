@@ -151,8 +151,8 @@ def test_pinned_ai_runtime_requires_measured_capacity_after_reserve(
         "secondary": budget("28.730", "76813115392", "1112881587537", "92"),
     }
     raw = {
-        "primary": budget("37950m", "114793124Ki", "306828856017", "110"),
-        "secondary": budget("37950m", "98278088Ki", "1157142799697", "110"),
+        "primary": budget("37950m", "114688000Ki", "306828856017", "110"),
+        "secondary": budget("37950m", "98201600Ki", "1157142799697", "110"),
     }
     profiles = {entry["node"]: raw[host] for host, entry in INVENTORY.items()}
     objects["nodes"] = [
