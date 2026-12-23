@@ -635,6 +635,69 @@ def test_grouped_start_is_fenced_and_retires_failed_pod(tmp_path, host, times_ou
     assert legacy["spec"]["replicas"] == 0
 
 
+def cold_grouped_start(control, objects, monkeypatch):
+    """Submit the grouped Pod for a sleeping worker and return a movable clock."""
+    clock = [time.time()]
+    observations = grouped_fixture(control, objects)
+    workers, _ = p.registered(objects)
+    workers["secondary"]["metadata"]["labels"][p.OWNER] = "true"
+    control.states["primary"].paused = True
+    seen = {chat.NAMESPACE + "/" + chat.GATEWAY: clock[0] - 1}
+    annotations = objects["leases"][0]["metadata"]["annotations"]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+
+    def step(seconds=0):
+        clock[0] += seconds
+        # The gateway keeps renewing its Lease while the worker boots.
+        objects["leases"][0]["spec"]["renewTime"] = datetime.fromtimestamp(
+            clock[0] - 1, UTC
+        ).isoformat()
+        p.reconcile(control, objects, seen, observations)
+
+    step()
+    step()
+    annotations[chat.STARTUP_ACK] = annotations[chat.DRAIN]
+    step()
+    assert objects["deployments"][0]["spec"]["replicas"] == 1
+    control.states["secondary"].phase = "waking"
+    return step
+
+
+def test_grouped_startup_limit_begins_after_a_slow_cold_boot(tmp_path, monkeypatch):
+    objects = inventory()
+    control = controller(tmp_path)
+    step = cold_grouped_start(control, objects, monkeypatch)
+    web = objects["deployments"][0]
+
+    step(490)
+    assert web["spec"]["replicas"] == 1 and p.startup_fenced(control)
+
+    online(objects, "secondary")
+    # Kubelet readiness alone does not end the boot while platform restore runs.
+    control.states["secondary"].phase = "restoring"
+    step(60)
+    step(p.STARTUP_SECONDS)
+    assert web["spec"]["replicas"] == 1
+
+    control.states["secondary"].phase = "ready"
+    step()
+    step(p.STARTUP_SECONDS - 1)
+    assert web["spec"]["replicas"] == 1
+    step(2)
+    assert web["spec"]["replicas"] == 0
+
+
+def test_grouped_startup_gives_up_when_the_worker_never_boots(tmp_path, monkeypatch):
+    objects = inventory()
+    control = controller(tmp_path)
+    step = cold_grouped_start(control, objects, monkeypatch)
+    web = objects["deployments"][0]
+    step(p.BOOT_SECONDS + p.STARTUP_SECONDS - 1)
+    assert web["spec"]["replicas"] == 1
+    step(2)
+    assert web["spec"]["replicas"] == 0
+
+
 def test_grouped_mode_rejects_running_legacy_proxy():
     objects = inventory()
     web, legacy = objects["deployments"]

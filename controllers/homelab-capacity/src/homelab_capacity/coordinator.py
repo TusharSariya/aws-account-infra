@@ -295,8 +295,15 @@ class Coordinator:
                     and 0 <= time.time() - sources[name].get("at", 0) <= 15
                     for name in ["ollama", "odysseus"]
                 )
+        record = self.journal.read(host + "-platform.json", {})
         demand, blockers = classify(
-            host, objects, verified_ai_idle=ai_idle, portable_studio_off=power == "off"
+            host,
+            objects,
+            verified_ai_idle=ai_idle,
+            portable_studio_off=power == "off",
+            retiring_chat=frozenset(record.get("chat_pods", []))
+            if record.get("phase") in {"captured", "quiesced"}
+            else frozenset(),
         )
 
         chat_activity = None
@@ -393,7 +400,6 @@ class Coordinator:
                 # expire protection while its external infrastructure apply runs.
                 demand = True
                 blockers.append("Durable CI hold: " + meta["name"])
-        record = self.journal.read(host + "-platform.json", {})
         quiesced = record.get("phase") == "quiesced"
         obs = Observation(
             power=power,
