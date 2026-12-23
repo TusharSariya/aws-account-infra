@@ -589,6 +589,39 @@ Protected secrets in `prod`: `GEMINI_STUDIO_RELEASE_RECEIPT` (the build's
 `studio-release.json`), `GEMINI_CUTOVER_PUBLICATION`, and, only for a late
 rollback, `GEMINI_CUTOVER_ROLLBACK_EXPORT`.
 
+### Full claim backup during the cutover
+
+Full backup is a legacy feature, and the chart refuses it in portable mode.
+The portable values must set `fullBackup.enabled: false` and
+`fullBackup.incremental: false`; preflight fails if they do not. The mode to
+restore is read from the live legacy Deployment at the freeze.
+
+- With legacy full backup on, the freeze drain may run a capture. It gets the
+  same bounds as an ordinary release: 180 seconds, extended to at most 15
+  minutes while the gateway keeps reporting fresh background work and no
+  foreground work. A stalled capture stops the freeze with the fence in place.
+  The final drain of a rollback allows the same for the restored Studio.
+- After the drain, the freeze stops the legacy writers and then
+  `gemini-backup-monitor`. It records the monitor's replicas and template and
+  the identity of all four retained objects: ConfigMap `gemini-full-backup` and
+  the monitor Deployment, Service and NetworkPolicy. A changed, missing or
+  foreign object stops the cutover.
+- The portable sync does not render the four objects. They are marked
+  `IgnoreExtraneous` and `Prune=false,Delete=false`, and Argo CD lists them as
+  requiring pruning. Never prune or delete them, the backup ledger or the
+  claims.
+- A rollback starts Studio web first and the monitor afterwards. Its legacy
+  sync ignores the monitor replicas, then restores the recorded Application.
+- If full backup had been turned off earlier and the four objects were kept,
+  the monitor stays stopped, and after a rollback from a synced state they stay
+  marked as above.
+
+No recovery point of the portable database or objects is made by this backup.
+The last legacy capture does not contain anything written after the switch. The
+monitoring rules still expect the legacy monitor, so
+`GeminiBackupMonitorUnavailable` and the Studio backup status alerts should be
+expected to fire or go blind while Studio is portable.
+
 ### Before the window
 
 1. Merge `portableRelease.sourceRevision` and the four image digests into
@@ -608,14 +641,16 @@ rollback, `GEMINI_CUTOVER_ROLLBACK_EXPORT`.
 ### In the window
 
 Merge the reviewed portable values (`portable: true`; `migration`, `compact`,
-`expose`, `syncEnabled` and `megaCmd` false). While the switch is on, ordinary
-application releases skip Studio. Do not run a management apply until asked.
-Times are estimates that no live run has measured. The publication approval
+`expose`, `syncEnabled`, `megaCmd`, `fullBackup.enabled` and
+`fullBackup.incremental` false). Switch with no queued compressions: one that is
+queued at the switch and then rolled back can create a second MEGA copy. While
+the switch is on, ordinary application releases skip Studio. Do not run a
+management apply until asked. Times are estimates that no live run has measured. The publication approval
 expires one hour after review, so have the staged objects ready first.
 
 | Step | Who | Expected | Studio users see | AI Chat |
 | --- | --- | --- | --- | --- |
-| `freeze`: hold, wake both workers, preflight, fence, drain, stop writers | workflow | 5-15 min | Unavailable from the fence on: first a "starting" 503, then an ingress error | Unaffected; both workers are held awake |
+| `freeze`: hold, wake both workers, preflight, fence, drain (and any capture), stop writers and backup monitor | workflow | 5-30 min | Unavailable from the fence on: first a "starting" 503, then an ingress error | Unaffected; both workers are held awake |
 | Publish the final catalog with the printed `writerFenceDigest`, set `mega_ownership.handoff_initialized = true`, store the publication record | operator | 15-60 min | Unavailable | Unaffected |
 | `activate`: verify receipt, sync stopped portable manifests | workflow | 2-15 min | Unavailable | Wake and sleep decisions pause until the next step |
 | Merge `portableGateway: true`, dispatch the management apply | operator | 5-15 min | Unavailable | Decisions resume |
@@ -634,7 +669,7 @@ observation that the database was empty at the freeze.
 | Stage | State | To abort |
 | --- | --- | --- |
 | `holding` | Nothing fenced | `rollback`; the same id can be reused |
-| `fencing`, `drained` | Legacy stopping behind a fence | `rollback` restarts legacy; no token needed |
+| `fencing`, `drained` | Legacy stopping behind a fence | `rollback` restarts legacy. It needs the release-ci token if the monitor already stopped; the workflow supplies it |
 | `frozen`, `publication-verified` | No writer anywhere | `rollback`; reset `handoff_initialized` when asked |
 | `syncing`, `synced` | Portable objects stopped | `rollback`, then `portableGateway: false` and a management apply when asked, then `rollback` again |
 | `web-starting`, `web-ready`, `verified`, `background-ready` | Portable running, ingress closed | Same. Background results derived from the frozen files are discarded |
@@ -652,5 +687,23 @@ The export manifest is JSON with exactly: `version` (1), `cutoverId`,
 `sinceCatalogGeneration` (the publication's `catalogChanges`),
 `throughCatalogGeneration`, `jobs`, `jobEvents`, `generationRequests` (current
 database counts after `quiesce`), `exportSha256`, `reviewedAt` (Unix seconds, at
-most one day old), `reviewer`, and `legacyWillNotContainLaterWrites: true`. No
-exporter exists yet, so a rollback after reopening is not currently possible.
+most one day old), `reviewer`, and `legacyWillNotContainLaterWrites: true`.
+
+The exporter is in the private application repository. Confirm that the revision
+in use contains `cluster/migration-rollback.ts` before the window. After
+`quiesce`:
+
+```sh
+node --import tsx cluster/migration-rollback.ts export <env> <run> <export-dir> <cutover-id> <approval> [digest]
+node --import tsx cluster/migration-rollback.ts verify <export-dir>
+node --import tsx cluster/migration-rollback.ts convert <export-dir> <new-directory>
+```
+
+`<env>` is `production` or `sandbox`, `<run>` is the migration run directory and
+`<approval>` the object approval file. Run `export` without a digest to see what
+it would read, then again with the reviewed approval digest. The export leaves
+`reviewer` and `reviewedAt` empty in `manifest.json`; the operator fills them
+after review and stores that file as `GEMINI_CUTOVER_ROLLBACK_EXPORT`.
+`convert` writes the later items in the old file layout. No tool merges the
+converted files into the old Studio data yet, so a rollback after reopening
+serves legacy without the later writes until someone merges them by hand.
