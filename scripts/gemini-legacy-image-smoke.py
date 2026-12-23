@@ -311,7 +311,6 @@ def main():
                 "source": SOURCE,
                 "images": IMAGES,
                 "placements": NODE_ROLES,
-                "pullSecretReference": CANARY["PULL_SECRET"],
             }
         print(json.dumps(result))
     except (

@@ -9,9 +9,9 @@ The web manifest for the monitor also matches the two-worker storage canary.
    workers are normally available and held through execution. The workflow
    neither wakes nor stops the hosts.
 2. Dispatch `plan` on `main`. Review the five placements, exact manifests,
-   production namespace and existing `gemini-ghcr` reference. The plan digest
-   covers both physical workers, the control-plane node identity, the
-   disposable manifests, the infrastructure commit, and the private publication.
+   infrastructure commit, and private publication. Review the production
+   namespace and existing `gemini-ghcr` reference in the checked-in fixture.
+   The plan digest binds the rendered fixture and all three node identities.
 3. Dispatch `apply` with the same run ID and reviewed digest at the same
    infrastructure revision. The workflow uses an unused ServiceAccount, an
    ingress and egress deny policy, and existing kubelet pull credentials by

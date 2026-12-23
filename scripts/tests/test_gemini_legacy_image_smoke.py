@@ -1,4 +1,5 @@
 import copy
+import json
 import runpy
 from pathlib import Path
 
@@ -229,6 +230,38 @@ def test_unexpected_selector_and_replacement_uid_fail_closed():
     with pytest.raises(ValueError, match="ownership changed"):
         SMOKE["clean_resource"](kube, RUN, "Pod", pod["metadata"]["name"], "old-uid")
     assert not kube.deleted
+
+
+def test_plan_summary_excludes_pull_secret_and_node_identifiers(monkeypatch, capsys):
+    monkeypatch.setitem(SMOKE["STORAGE"], "Kube", lambda *_: Kube())
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "smoke",
+            "plan",
+            "--run",
+            RUN,
+            "--revision",
+            REVISION,
+            "--kubectl",
+            "/kubectl",
+            "--kubeconfig",
+            "/kubeconfig",
+        ],
+    )
+
+    assert SMOKE["main"]() == 0
+    output = capsys.readouterr().out
+    assert set(json.loads(output)) == {
+        "digest",
+        "revision",
+        "publication",
+        "source",
+        "images",
+        "placements",
+    }
+    assert "gemini-ghcr" not in output
+    assert "control-plane-uid" not in output
 
 
 def test_workflow_uses_only_protected_operator_inputs():
