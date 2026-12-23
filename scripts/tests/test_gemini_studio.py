@@ -293,7 +293,7 @@ def test_full_backup_uses_legacy_claim_and_independent_read_only_monitor():
     assert "gemini-recovery-monitor" not in str(web)
     assert monitor["nodeSelector"] == {"node-role.kubernetes.io/control-plane": ""}
     assert not monitor["automountServiceAccountToken"]
-    assert [v["secret"]["secretName"] for v in monitor["volumes"]] == ["gemini-recovery-monitor"]
+    assert [v["secret"]["secretName"] for v in monitor["volumes"] if "secret" in v] == ["gemini-recovery-monitor"]
     sync = docs["Deployment", "gemini-sync"]["spec"]["template"]["spec"]
     assert {v["secret"]["secretName"] for v in sync["volumes"] if "secret" in v} == {
         "gemini-remote", "gemini-backup-writer"
@@ -555,7 +555,7 @@ def test_reviewed_incremental_activation_pins_configuration_and_monitor_identity
     assert pod["volumes"] == [{
         "name": "identity",
         "secret": {"secretName": "gemini-recovery-monitor", "defaultMode": 0o440},
-    }]
+    }, {"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}}]
     policy = docs["NetworkPolicy", "gemini-backup-monitor"]["spec"]
     assert policy["ingress"] == [{
         "from": [{
