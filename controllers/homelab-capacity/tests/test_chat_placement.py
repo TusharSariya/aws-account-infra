@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from homelab_capacity import chat
+from homelab_capacity import chat, kueue
 from homelab_capacity import placement as p
 from homelab_capacity.config import INVENTORY
 from homelab_capacity.errors import RetryObservation
@@ -307,17 +307,234 @@ def test_capture_moves_only_the_chat_pair(tmp_path):
     assert captured("secondary") == set(p.NAMES)
 
 
+def grouped_fixture(control, objects, *, awake=()):
+    web = objects["deployments"][0]
+    labels = {p.QUEUE: p.INTERACTIVE}
+    web["metadata"]["labels"] = labels
+    template = web["spec"]["template"]
+    template["metadata"] = {"labels": labels}
+    template["spec"]["containers"] = [
+        {
+            "name": name,
+            "resources": {
+                "requests": {
+                    "cpu": "500m",
+                    "memory": "512Mi",
+                    "ephemeral-storage": "1Gi",
+                },
+            },
+        }
+        for name in p.NAMES
+    ]
+    observations = {}
+    for host in INVENTORY:
+        if host in awake:
+            online(objects, host)
+            control.states[host].phase = "ready"
+        observations[host] = Observation(
+            power="on" if host in awake else "off",
+            identity_ok=True,
+            complete=True,
+            ready=host in awake,
+        )
+        control.journal.write(
+            host + "-capacity.json",
+            {
+                "observed_at": time.time(),
+                "quotas": {
+                    "cpu": "2",
+                    "memory": "4Gi",
+                    "ephemeral-storage": "8Gi",
+                    "pods": "4",
+                },
+            },
+        )
+    return observations
+
+
+@pytest.mark.parametrize("tolerates_reserved", [False, True])
+def test_grouped_chat_chooses_by_available_flavor_before_pinning(
+    tmp_path, monkeypatch, tolerates_reserved
+):
+    monkeypatch.setattr(kueue, "WAKE_ORDER", ("secondary", "primary"))
+    objects = inventory()
+    control = controller(tmp_path)
+    observations = grouped_fixture(control, objects, awake=INVENTORY)
+    reserved = {"cpu": "1", "memory": "1Gi", "ephemeral-storage": "2Gi", "pods": "1"}
+    control.config["capacity"] = {
+        "pool": {
+            "interactiveHeadroom": {
+                "flavorsEnabled": True,
+                "byWorker": dict.fromkeys(INVENTORY, reserved),
+            },
+        }
+    }
+    objects["workloads"] = [
+        {
+            "metadata": {"namespace": "arc-runners"},
+            "status": {
+                "admission": {
+                    "clusterQueue": "homelab-compute",
+                    "podSetAssignments": [
+                        {
+                            "flavors": dict.fromkeys(reserved, "homelab-secondary"),
+                            "resourceUsage": {
+                                "cpu": "500m",
+                                "memory": "1Gi",
+                                "ephemeral-storage": "6Gi",
+                                "pods": "1",
+                            },
+                        }
+                    ],
+                }
+            },
+        }
+    ]
+    template = objects["deployments"][0]["spec"]["template"]["spec"]
+    if tolerates_reserved:
+        template["tolerations"] = [
+            {
+                "key": kueue.PROTECTED_TAINT,
+                "operator": "Equal",
+                "value": "true",
+                "effect": "NoSchedule",
+            }
+        ]
+    expected = "secondary" if tolerates_reserved else "primary"
+    p.reconcile(control, objects, {}, observations)
+    assert p.owner(objects) == expected
+    assert control.journal.read(p.INTENT)["target"] == expected
+    assert not any(state.wake_requested for state in control.states.values())
+
+
+@pytest.mark.parametrize("fault", ["scratch", "stale", "paused", "cordon", "hold"])
+def test_grouped_chat_preserves_intent_without_pin_or_wake_until_fit(tmp_path, fault):
+    objects = inventory()
+    control = controller(tmp_path)
+    observations = grouped_fixture(control, objects, awake=INVENTORY)
+    workers, _ = p.registered(objects)
+    for host in INVENTORY:
+        sample = control.journal.read(host + "-capacity.json")
+        if fault == "scratch":
+            sample["quotas"]["ephemeral-storage"] = "1Gi"
+        elif fault == "stale":
+            sample["observed_at"] = 0
+        elif fault == "paused":
+            control.states[host].paused = True
+        elif fault == "cordon":
+            workers[host]["spec"]["unschedulable"] = True
+        else:
+            observations[host].maintenance = True
+        control.journal.write(host + "-capacity.json", sample)
+
+    with pytest.raises(
+        RetryObservation, match="No eligible Chat worker with verified capacity"
+    ):
+        p.reconcile(control, objects, {}, observations)
+    assert "target" not in control.journal.read(p.INTENT)
+    assert p.owner(objects) is None
+    assert all(state.wake_requested is False for state in control.states.values())
+
+    # A later observation can satisfy the retained intent after the user request ends.
+    workers["primary"]["spec"].pop("unschedulable", None)
+    control.states["primary"].paused = False
+    observations["primary"].maintenance = False
+    control.journal.write(
+        "primary-capacity.json",
+        {
+            "observed_at": time.time(),
+            "quotas": {
+                "cpu": "2",
+                "memory": "4Gi",
+                "ephemeral-storage": "8Gi",
+                "pods": "4",
+            },
+        },
+    )
+    control.journal = Journal(tmp_path)
+    seen = {chat.NAMESPACE + "/" + chat.GATEWAY: time.time()}
+    p.reconcile(control, objects, seen, observations)
+    assert p.owner(objects) == "primary"
+    assert not control.states["primary"].wake_requested
+
+
+def test_grouped_capacity_wait_expires_and_clears_only_its_fence(tmp_path):
+    objects = inventory()
+    control = controller(tmp_path)
+    observations = grouped_fixture(control, objects, awake=("secondary",))
+    control.states["primary"].paused = True
+    key = chat.NAMESPACE + "/" + chat.GATEWAY
+    annotations = objects["leases"][0]["metadata"]["annotations"]
+    seen = {}
+
+    p.reconcile(control, objects, seen, observations)
+    p.reconcile(control, objects, seen, observations)
+    token = annotations[chat.DRAIN]
+    assert token.startswith(chat.STARTUP_PREFIX)
+    sample = control.journal.read("secondary-capacity.json")
+    sample["quotas"]["ephemeral-storage"] = "1Gi"
+    control.journal.write("secondary-capacity.json", sample)
+
+    record = control.journal.read(p.INTENT)
+    record["capacity_deadline"] = time.time() - 1
+    control.journal.write(p.INTENT, record)
+    p.reconcile(control, objects, seen, observations)
+    assert annotations[chat.DRAIN] == ""
+    assert not control.journal.read(p.INTENT)
+    assert p.owner(objects) == "secondary"
+    assert seen[key] == float(annotations[p.ACTIVITY])
+
+    control.journal = Journal(tmp_path)
+    sample["quotas"]["ephemeral-storage"] = "8Gi"
+    control.journal.write("secondary-capacity.json", sample)
+    seen = control.journal.read(p.ACTIVITY_JOURNAL)
+    p.reconcile(control, objects, seen, observations)
+    assert not control.journal.read(p.INTENT)
+    assert objects["deployments"][0]["spec"]["replicas"] == 0
+    assert not any(state.wake_requested for state in control.states.values())
+
+
+def test_grouped_chat_keeps_owner_until_isolated_when_only_peer_fits(tmp_path):
+    objects = inventory()
+    control = controller(tmp_path)
+    observations = grouped_fixture(control, objects, awake=INVENTORY)
+    workers, _ = p.registered(objects)
+    old = workers["secondary"]
+    old["metadata"]["labels"][p.OWNER] = "true"
+    sample = control.journal.read("secondary-capacity.json")
+    sample["quotas"]["ephemeral-storage"] = "1Gi"
+    control.journal.write("secondary-capacity.json", sample)
+
+    with pytest.raises(
+        RetryObservation, match="No eligible Chat worker with verified capacity"
+    ):
+        p.reconcile(control, objects, {}, observations)
+    assert p.owner(objects) == "secondary"
+    assert not any(state.wake_requested for state in control.states.values())
+
+    old["status"]["conditions"] = []
+    control.states["secondary"].phase = "off"
+    observations["secondary"].ready = False
+    observations["secondary"].power = "unknown"
+    p.reconcile(control, objects, {}, observations)
+    assert p.owner(objects) == "secondary"
+
+    observations["secondary"].power = "off"
+    p.reconcile(control, objects, {}, observations)
+    assert p.owner(objects) is None
+    p.reconcile(control, objects, {}, observations)
+    assert p.owner(objects) == "primary"
+    assert not any(state.wake_requested for state in control.states.values())
+
+
 @pytest.mark.parametrize("host", ["primary", "secondary"])
 @pytest.mark.parametrize("times_out", [True, False])
 def test_grouped_start_is_fenced_and_retires_failed_pod(tmp_path, host, times_out):
     objects = inventory()
     control = controller(tmp_path)
+    observations = grouped_fixture(control, objects)
     web, legacy = objects["deployments"]
-    labels = {p.QUEUE: p.INTERACTIVE}
-    web["metadata"]["labels"] = labels
     template = web["spec"]["template"]
-    template["metadata"] = {"labels": labels}
-    template["spec"]["containers"] = [{"name": name} for name in p.NAMES]
     workers, _ = p.registered(objects)
     workers[host]["metadata"]["labels"][p.OWNER] = "true"
     for other in set(workers) - {host}:
@@ -325,18 +542,35 @@ def test_grouped_start_is_fenced_and_retires_failed_pod(tmp_path, host, times_ou
     seen = {chat.NAMESPACE + "/" + chat.GATEWAY: time.time() - 1}
     annotations = objects["leases"][0]["metadata"]["annotations"]
 
-    p.reconcile(control, objects, seen)
+    p.reconcile(control, objects, seen, observations)
     token = annotations[chat.DRAIN]
     assert token.startswith(chat.STARTUP_PREFIX)
-    p.reconcile(control, objects, seen)
+    p.reconcile(control, objects, seen, observations)
     assert web["spec"]["replicas"] == 0
     annotations[chat.STARTUP_ACK] = token
-    p.reconcile(control, objects, seen)
+    p.reconcile(control, objects, seen, observations)
     assert web["spec"]["replicas"] == 1
     assert legacy["spec"]["replicas"] == 0
     assert template["spec"]["nodeSelector"][p.HOSTNAME] == INVENTORY[host]["node"]
     assert not any(state.wake_requested for state in control.states.values())
     assert p.startup_fenced(control)
+    pending = {
+        "metadata": {"namespace": chat.NAMESPACE, "uid": "group"},
+        "spec": {
+            "queueName": p.INTERACTIVE,
+            "priority": 1000,
+            "priorityClassRef": {
+                "name": p.INTERACTIVE,
+                "kind": "WorkloadPriorityClass",
+                "group": "kueue.x-k8s.io",
+            },
+            "podSets": [{"count": 1, "template": template}],
+        },
+    }
+    sample = control.journal.read(host + "-capacity.json")["quotas"]
+    assert kueue.unreserved_demand(
+        objects | {"workloads": [pending]}, {host: sample}
+    ) == {host}
 
     pod = {
         "metadata": {
@@ -354,9 +588,9 @@ def test_grouped_start_is_fenced_and_retires_failed_pod(tmp_path, host, times_ou
         record = control.journal.read(p.INTENT)
         record["startup_deadline"] = time.time() - 1
         control.journal.write(p.INTENT, record)
-        p.reconcile(control, objects, seen)
+        p.reconcile(control, objects, seen, observations)
         assert web["spec"]["replicas"] == 0
-        p.reconcile(control, objects, seen)
+        p.reconcile(control, objects, seen, observations)
         assert p.startup_fenced(control)
         objects["pods"].pop()
         objects["workloads"] = [
@@ -365,17 +599,17 @@ def test_grouped_start_is_fenced_and_retires_failed_pod(tmp_path, host, times_ou
                 "status": {"admission": {"clusterQueue": "homelab-compute"}},
             }
         ]
-        p.reconcile(control, objects, seen)
+        p.reconcile(control, objects, seen, observations)
         assert p.startup_fenced(control)
         objects["workloads"].clear()
-        p.reconcile(control, objects, seen)
+        p.reconcile(control, objects, seen, observations)
         assert web["spec"]["replicas"] == 0
     else:
         web["status"] = {"readyReplicas": 1}
-        p.reconcile(control, objects, seen)
+        p.reconcile(control, objects, seen, observations)
         assert p.startup_fenced(control)
         pod["status"] = {"conditions": [{"type": "Ready", "status": "True"}]}
-        p.reconcile(control, objects, seen)
+        p.reconcile(control, objects, seen, observations)
         assert p.startup_fenced(control)
         flavors = {"primary": "homelab-worker", "secondary": "homelab-secondary"}
         other = next(h for h in flavors if h != host)
@@ -392,10 +626,10 @@ def test_grouped_start_is_fenced_and_retires_failed_pod(tmp_path, host, times_ou
                 },
             }
         ]
-        p.reconcile(control, objects, seen)
+        p.reconcile(control, objects, seen, observations)
         assert p.startup_fenced(control)
         assignment["flavors"]["cpu"] = flavors[host]
-        p.reconcile(control, objects, seen)
+        p.reconcile(control, objects, seen, observations)
         assert web["spec"]["replicas"] == 1
     assert not p.startup_fenced(control)
     assert legacy["spec"]["replicas"] == 0

@@ -94,6 +94,13 @@ spec:
       imagePullSecrets: [{name: gemini-ghcr}]
       {{- if not $remote }}
       priorityClassName: homelab-nonpreempting
+      {{- if $.Values.interactiveHeadroom }}
+      tolerations:
+        - key: homelab.tfdraw.dev/interactive-headroom
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      {{- end }}
       {{- end }}
       nodeSelector:
         homelab.tfdraw.dev/stateless-compute: "true"

@@ -77,3 +77,6 @@ portable: false
 
 # Requires the reviewed shared Kueue policy and a drained portable release.
 groupedAdmission: false
+
+# Enable only after the protected flavors and producer admission policies are active.
+interactiveHeadroom: false

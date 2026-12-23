@@ -49,7 +49,7 @@ BLOCKED = {
     "physical-wake": "The power simulation does not boot VMs, Talos or hardware",
     "production-provider-idempotency": "The repeat check covers the fixture's in-memory provider only",
     "production-aging": "The separate aging fixture does not exercise the production producer handoff",
-    "production-producer-tolerations": "The fixture applies the exact toleration to the candidate producer templates locally",
+    "production-producer-activation": "The interactive producer flags are enabled only by this isolated run",
 }
 
 
@@ -113,6 +113,7 @@ def safe_template(template, host=None, service=None):
         "priorityClassName",
         "serviceAccountName",
         "schedulingGates",
+        "tolerations",
     )
     spec = {key: original[key] for key in keys if key in original}
     selector = dict(spec.get("nodeSelector", {}))
@@ -146,14 +147,18 @@ def safe_template(template, host=None, service=None):
         for c in original["containers"]
     ]
     if service:
-        spec["tolerations"] = [
-            {
-                "key": PROTECTED,
-                "operator": "Equal",
-                "value": "true",
-                "effect": "NoSchedule",
-            }
-        ]
+        require(
+            spec.get("tolerations")
+            == [
+                {
+                    "key": PROTECTED,
+                    "operator": "Equal",
+                    "value": "true",
+                    "effect": "NoSchedule",
+                }
+            ],
+            f"{service} did not render its protected toleration",
+        )
     if "initContainers" in original:
         spec["initContainers"] = [
             {**startup_container(c), "command": ["python3", "-B", "-c", "pass"]}
@@ -304,7 +309,7 @@ class Fixture:
             "homelab-llm-chat",
             config / "homelab/llm-chat-values.yaml",
             "--set",
-            "portable=true,groupedAdmission=true",
+            "portable=true,groupedAdmission=true,interactiveHeadroom=true",
         )
         deployment = chat[("Deployment", "open-webui")]
         require(
@@ -325,7 +330,7 @@ class Fixture:
             "--set",
             ",".join(
                 (
-                    "enabled=true,portable=true,migration=false,compact=false",
+                    "enabled=true,portable=true,migration=false,compact=false,interactiveHeadroom=true",
                     "expose=false,syncEnabled=false,megaCmd=false",
                     "portableRelease.sourceRevision=" + "1" * 40,
                     *pins,
