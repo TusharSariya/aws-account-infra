@@ -251,3 +251,68 @@ def test_portable_render_rejects_unpinned_or_incomplete_release(problem):
         release["sourceRevision"] = "main"
     with pytest.raises(subprocess.CalledProcessError):
         render(**options)
+
+def test_full_backup_uses_legacy_claim_and_independent_read_only_monitor():
+    full = {
+        "enabled": True,
+        "recipient": "age1" + "a" * 58,
+        "maxBytes": "10485760",
+        "sourceRevision": "1" * 40,
+        "infrastructureRevision": "2" * 40,
+        "configRevision": "3" * 64,
+    }
+    options = dict(enabled=True, migration=False, compact=True, syncEnabled=True)
+    assert ("Deployment", "gemini-backup-monitor") not in render(**options)
+    docs = render(**options, fullBackup=full)
+    web = docs["Deployment", "gemini-studio"]["spec"]["template"]["spec"]
+    monitor = docs["Deployment", "gemini-backup-monitor"]["spec"]["template"]["spec"]
+    assert {"name": "recovery-config", "configMap": {"name": "gemini-full-backup"}} in web["volumes"]
+    assert {"name": "data", "mountPath": "/recovery-budget", "subPath": "recovery-budget"} in web["containers"][0]["volumeMounts"]
+    assert docs["Service", "gemini-backup-monitor"]["spec"]["ports"] == [
+        {"name": "metrics", "port": 8080}
+    ]
+    assert docs["NetworkPolicy", "gemini-backup-monitor"]["spec"]["ingress"] == [
+        {
+            "from": [{
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}},
+                "podSelector": {"matchLabels": {"app": "prometheus"}},
+            }],
+            "ports": [{"port": 8080, "protocol": "TCP"}],
+        }
+    ]
+    assert "gemini-recovery-monitor" not in str(web)
+    assert monitor["nodeSelector"] == {"node-role.kubernetes.io/control-plane": ""}
+    assert not monitor["automountServiceAccountToken"]
+    assert [v["secret"]["secretName"] for v in monitor["volumes"]] == ["gemini-recovery-monitor"]
+    assert json.loads(docs["ConfigMap", "gemini-full-backup"]["data"]["recovery-config.json"]) == {
+        "source_revision": full["sourceRevision"],
+        "infrastructure_revision": full["infrastructureRevision"],
+        "config_revision": full["configRevision"],
+    }
+    for flag in ("migration", "portable"):
+        with pytest.raises(subprocess.CalledProcessError):
+            render(**{**options, flag: True}, fullBackup=full)
+    with pytest.raises(subprocess.CalledProcessError):
+        render(**{**options, "syncEnabled": False}, fullBackup=full)
+    with pytest.raises(subprocess.CalledProcessError):
+        render(**options, fullBackup={**full, "recipient": "invalid"})
+
+
+
+def test_incremental_configuration_fences_legacy_backup_and_sync():
+    with pytest.raises(subprocess.CalledProcessError):
+        render(fullBackup={"enabled": False, "incremental": True})
+    docs = render(enabled=True, migration=False, syncEnabled=True, fullBackup={
+        "enabled": True,
+        "incremental": True,
+        "recipient": "age1" + "a" * 58,
+        "maxBytes": "1400000000",
+        "sourceRevision": "1" * 40,
+        "infrastructureRevision": "2" * 40,
+        "configRevision": "3" * 64,
+    })
+    for name in ("gemini-studio", "gemini-sync"):
+        env = docs["Deployment", name]["spec"]["template"]["spec"]["containers"][0]["env"]
+        assert {"name": "STUDIO_INCREMENTAL_BACKUP", "value": "1"} in env
+    compression = docs["Deployment", "gemini-compression"]["spec"]["template"]["spec"]
+    assert "STUDIO_INCREMENTAL_BACKUP" not in str(compression)

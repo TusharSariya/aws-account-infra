@@ -115,9 +115,84 @@ Approve representative archive retrieval separately. Keep production and
 historical claims fenced from rehearsal. Record sanitized evidence in
 [#443](https://github.com/TusharSariya/aws-account-infra/issues/443).
 
-An isolated fixture rehearsal verifies tooling. A scheduled full protection
-point, independent freshness alert and off-site restore remain separate
-acceptance checks for the 24-hour objective.
+### Scheduled protection
+
+Stage a verified private web and sync release containing full-generation
+support. Leave `fullBackup.enabled` disabled until the active inventory,
+write barrier, budget and restore rehearsal are reviewed. Set the public age
+recipient, maximum input and encrypted output bytes, and the three immutable
+recovery configuration revisions. Keep the recovery private key off the
+cluster. The worker uses its existing conditional catalog writer. Verify
+bucket versioning and inventory all current and noncurrent Standard versions,
+including earlier attempts and fallback generations. Current-version
+expiration does not retire noncurrent storage. Keep both claims throughout
+rollout.
+
+Preflight the finite allocation in the private procedure before enabling the
+chart. Estimate the maximum raw and ciphertext bytes per generation and
+reserve separate capacity for scheduled and pre-sleep attempts, including
+failures. Include the existing shared usage and monitor LIST requests within
+the bounds in [the durable storage decision](../plans/gemini-durable-storage.md).
+The active thumbnails alone are about 1.04 GB. Sixty unchanged full captures
+would write about 62.4 GB of thumbnail input before SQLite, chats or drains.
+Use `fullBackup.incremental` only with the reviewed incremental release
+and trial plan. It encrypts bounded chunks separately and reuses an exact
+version only after the sync role confirms its length, checksum, storage
+class and age. Replacements leave older versions available. Estimate the
+first complete capture and the largest changed set from two fenced,
+representative fixtures. A failed size, request, timing or restore gate
+keeps automation disabled. Preserve retained objects.
+
+A synthetic fixture with 1.04 GB of thumbnail input and about 137 MB of chat
+files produced 235 encrypted chunks totaling 1.148 GB. One metadata edit
+reused 234 exact versions and added one 7.30 MB chunk. The local disk-backed
+versioned restore took 4.4 seconds. The modeled trial reserved 1.617 GB.
+Use measured operator captures and real S3 restore timing before activation.
+
+With the legacy app fenced, initialize the reviewed allocation once under
+`recovery-budget/ledger.sqlite` on the active claim, outside the application
+roots. An incremental trial reserves the generation attempt before version
+checks and the worst-case sizes of all new chunks before the first upload.
+A full capture reserves the complete generation. Both paths reserve each
+state marker before upload. Ambiguous or failed attempts keep the reservation. Backup-specific S3 calls make
+one SDK attempt. A fresh app process opens the existing ledger. Preserve it
+independently across rollbacks and never recreate it to extend a trial.
+
+An enabled web process admits traffic only after its awake marker is stored.
+The active timer runs at startup and after 12 hours. It fences web and codec
+admission, waits for admitted writers, checkpoints SQLite and captures the
+two durable roots. A coordinator drain remains pending through that capture
+and until the quiesced marker confirms the exact completed generation. If
+sleep is canceled, Studio stores a new awake marker before it resumes writes.
+Sustained capture failures remain visible and block coordinated sleep. Check
+upload time and idle maintenance impact against the measured byte budget.
+
+Provide the control-plane monitor with the dedicated `gemini-recovery-monitor`
+Secret containing `bucket`, a Roles Anywhere `config`, and its credential
+material. Its read-only identity requires `s3:ListBucket` restricted to
+`v1/catalog/full-`, plus `s3:GetObject` restricted to completion and state
+records and `s3:GetObjectVersion` for exact completion and encrypted
+chunk versions under `v1/catalog/full-*` and `v1/catalog/chunk-*`.
+For incremental capture, provision the separately reviewed
+`gemini_archive.verify_incremental_chunks` policy switch. It gives the
+existing sync identity exact-version reads only for incremental ciphertext. The monitor uses HEAD for encrypted chunks.
+It does not need decryption material. Its AWS config uses a
+`[default]` profile and the installed signing helper with explicit
+read-only certificate and key paths under `/recovery-identity`.
+Install the reviewed Prometheus discovery policy and confirm
+`GeminiFullBackupUnhealthy` and `GeminiBackupMonitorUnavailable` in the
+private Alertmanager UI. The monitor polls every 30 minutes with at most two
+S3 LIST pages per poll. Account for exact-version HEAD checks as GET-class
+requests. The monitor checks newly referenced chunks and repeats the check
+after six hours, with a maximum of 384 chunks per manifest. Prometheus
+separately detects a broken scrape or a stopped poll. The monitor reports a verified quiesced generation as unchanged
+during sleep and alerts before current-version retention expires. Alertmanager
+in this environment has local UI routing.
+
+An isolated fixture rehearsal verifies tooling. A live run still needs to
+verify the real writer barrier, planned drain and freshness transitions, and
+restore the exact completion version with a separate recovery operator.
+Record evidence in #443 before accepting the 24-hour objective.
 
 ### Catalog-only recovery
 
