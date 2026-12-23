@@ -146,3 +146,29 @@ reply. Record the active request or run, its return to zero, and the updated
 last-activity time. Correlate the UTC timestamps with the worker, pod
 readiness, Argo revision and outcome. Keep response text, browser traffic
 captures and credentials out of the evidence.
+
+### Isolated streaming rehearsal
+
+Run the pinned WebUI and its activity adapter with a disposable account and
+synthetic provider. This uses no production credentials, data or provider
+account. The container has only loopback networking and stores its database
+in tmpfs. Run from the repository root on a Docker host with amd64 support.
+
+```sh
+docker run --rm --network none --log-driver none --platform linux/amd64 \
+  --read-only --tmpfs /tmp:rw,size=256m --tmpfs /app/backend/data:rw,size=256m \
+  -v "$PWD/charts/homelab-llm-chat/chat_activity.py:/opt/chat-activity/chat_activity.py:ro" \
+  -v "$PWD/apps/platform/llm-chat:/rehearsal:ro" \
+  -e HOME=/tmp -e PYTHONPATH=/app/backend -e OFFLINE_MODE=true \
+  -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -e ENABLE_OLLAMA_API=false \
+  -e ENABLE_SIGNUP=true -e ENABLE_PERSISTENT_CONFIG=false \
+  -e ENABLE_VERSION_UPDATE_CHECK=false -e RAG_EMBEDDING_ENGINE=openai \
+  --entrypoint python3 \
+  ghcr.io/open-webui/open-webui@sha256:60a7f8f23f1bbc06771a55c304d2144c0839ecd0733dd19c564e80867ee00e40 \
+  /rehearsal/rehearse_stream.py
+```
+
+The rehearsal checks anonymous access denial, an authenticated completion
+with delayed text frames, work counted during generation and a return to idle.
+Use the live steps above to verify the ingress, LiteLLM, browser, and worker
+placement.
