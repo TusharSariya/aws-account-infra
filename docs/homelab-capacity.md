@@ -66,6 +66,8 @@ Every filesystem space/inode, project usage and physical data/metadata measureme
 
 At 80 percent the policy warns. At 90 percent, or with invalid telemetry, it blocks startup/new work and requests graceful drain. A pressure latch clears after five continuous minutes below 80 percent. Interrupted measurement continuity or controller recovery resets that interval. Clearing capacity pressure does not start AI. The lifecycle controller persists a pressure drain as desired off and exposes the blocking reason and warning separately; policy-unit tests alone do not establish live drain behavior.
 
+The CI Nexus storage preflight checks that each XFS cache project reports a valid usage sample and the configured hard quota. Cache project usage at 80 percent or higher does not block CI. The operational Nexus monitor still warns at 80 percent. The CI preflight requires filesystem byte and inode usage and physical thin-pool data and metadata usage below 80 percent. It also checks that retained volumes, the cache allocation and physical headroom fit.
+
 There is no automatic deletion or force-termination path. Overcommit cannot guarantee enough physical capacity for every admitted operation between measurements. Application emptyDir and ephemeral-storage limits are separate kubelet eviction controls, not synchronous project quota enforcement. Memory-backed emptyDir consumption counts against memory, so any such use needs a separate memory budget.
 
 ## Verification and evidence

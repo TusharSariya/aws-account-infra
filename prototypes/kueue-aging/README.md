@@ -15,24 +15,30 @@ protected reservation, including while standard reservations exceed their
 revised borrowing limit. Other worker limits are unaffected. The protected
 queue has no borrowing ability on the other worker.
 
-The interactive ClusterQueue has non-lendable nominal capacity and zero
-borrowing. Kueue can admit its interactive priority-1000 workloads with the
-standard worker limit saturated. The protected batch request keeps priority
-zero. All fixture ClusterQueues disable preemption.
+The shared standard ClusterQueue also retains one interactive alias per
+worker from the #500 layout. Kueue admits authorized interactive priority-1000
+work using the Kueue-only taint, non-lendable nominal quota and zero alias
+borrowing. The standard worker limit can remain saturated. If the interactive
+alias is full, interactive requests can still compete for the same capped
+standard budget. The protected batch request keeps priority zero. Both
+ClusterQueues disable preemption.
 
 A scoped Kubernetes admission policy binds eligibility for the protected
-LocalQueue to the selected Pod UID. The controller can first move the selected
-Pod's queue label while its Kueue admission gate is still present. It observes
+LocalQueue to the selected Pod UID and the coordinator service account. The coordinator can
+first move the selected Pod's queue label while its Kueue admission gate is
+still present. It observes
 the resulting Workload in the protected LocalQueue with its gate intact before
 removing the producer gate. The API rejects the same move for an equal-sized
-peer. An ordinary AdmissionCheck occurs after quota reservation and cannot
+peer. It also denies a second identity with the same Pod patch permission from
+routing the selected UID or releasing its gate. An ordinary AdmissionCheck occurs after quota reservation and cannot
 enforce the separation.
 
 The trial starts with 12 CPUs available on the service flavor. The standard
 queue admits 4, 2, 1 and 2 CPU jobs while the 24-CPU producer is waiting. After
-reducing the service flavor's standard borrowing limit, four ordinary
-competitors remain pending there and four overflow jobs reserve on the other
-flavor. Both flavors have asymmetric quotas. The protected Workload then
+reducing the service flavor's standard borrowing limit, the harness introduces
+12 ordinary competitors and 12 overflow jobs in three batches. Each standard
+arrival waits on Worker 02 while the matching overflow job reserves and
+completes on Worker 01. The worker budgets are asymmetric. The protected Workload then
 reserves 24 CPUs as old reservations finish. It remains reserved through
 restoration of the standard borrowing limit. The same Cohort continues to
 enforce overall quota, so ordinary work only claims newly released capacity
@@ -80,9 +86,8 @@ borrowing limit change, including when the limit is restored with protected
 work still admitted. The trade-off is a larger migration. The rollout would
 add a Cohort, dedicated queues and producer authorization for queue
 transitions, with additional rules for startup, rollback and maintenance.
-Interactive quota here is a non-lendable nominal partition. It has no
-automatic fallback into unused batch capacity, which the single-queue
-headroom design supports.
+This trial keeps the same interactive flavors in the shared ClusterQueue.
+Only the standard worker flavor moves into shared Cohort accounting.
 
 Both designs need a producer-bound protection grant before quota reservation.
 The Cohort proof does not select a production design or satisfy the
@@ -99,18 +104,17 @@ The Cohort proof does not select a production design or satisfy the
 - Authorize protected queue transitions and gate removal for the coordinator
   identity at each producer API. Deny protected routing via direct Workload
   writes to producer identities, queue-label inheritance and a replacement
-  producer with the same name. The fixture policy covers only Pod UID
-  membership and assumes trusted fixture administration. Production needs
-  both identity and UID controls.
+  producer with the same name. The fixture proves identity and UID
+  restrictions for a Pod producer. Production needs the corresponding rules
+  for each participating producer API and RBAC for its queue authority.
 - Persist the selected producer UID, Workload UID, worker and phase. Pre-create
   one closed lane per worker and fail closed on an incomplete eligibility
   snapshot. If dependency readiness, eligibility or maintenance changes after
   gate release, stop new protected reservations before reusing the lane.
   Verify races between the lane's stop policy, stale Kueue observations and
   prior reservations without evicting admitted work.
-- Adapt the #459 quota accounting to reserve the interactive nominal once,
-  then share the standard remainder through the Cohort. The production
-  prototype uses Kueue-only protected flavor aliases in one ClusterQueue.
-  This fixture uses a separate interactive ClusterQueue with non-lendable
-  quota. Review that migration, the single quota writer, capacity gates and
-  normal deployment and rollback plans before changing any Helm configuration.
+- Adapt the #500 quota writer to put the standard remainder in the Cohort
+  while keeping interactive aliases in the shared queue. This trial uses
+  fixed synthetic budgets. Review that migration, the single quota writer,
+  capacity gates and normal deployment and rollback plans before changing
+  any Helm configuration.
