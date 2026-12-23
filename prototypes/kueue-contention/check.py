@@ -42,6 +42,7 @@ SCENARIOS = (
     "both-awake-overflow",
     "both-asleep",
     "scratch-pressure",
+    "bounded-image-burst",
 )
 BLOCKED = {
     "production-sizing": "Synthetic budgets and providers do not measure startup or workload peaks of the production images",
@@ -725,8 +726,8 @@ class Fixture:
                 values[r] += Decimal(self.requests(pod, r))
         return values
 
-    def budgets_for(self, standard, active_headroom):
-        reserve = dict(zip(RESOURCES, ("2", "4Gi", "6Gi", "4"), strict=True))
+    def budgets_for(self, standard, active_headroom, *, reserve=None):
+        reserve = reserve or dict(zip(RESOURCES, ("2", "4Gi", "6Gi", "4"), strict=True))
         for host, jobs in standard.items():
             totals = self.totals(jobs)
             self.budgets[host] = {
@@ -1085,6 +1086,7 @@ class Fixture:
         self.events, self.owners, self.pressure, self.usage = {}, {}, {}, {}
         self.eligible, self.ready, self.recovering = set(), set(), set()
         self.budgets, self.headroom, self.wakes = {}, {}, []
+        burst = None
         try:
             if name == "priority-only":
                 self.run_saturation(False, False)
@@ -1096,6 +1098,10 @@ class Fixture:
                 self.run_primary()
             elif name == "both-asleep":
                 self.run_asleep()
+            elif name == "bounded-image-burst":
+                from burst import run_burst
+
+                burst = run_burst(self)
             else:
                 self.run_scratch_pressure()
         finally:
@@ -1107,6 +1113,7 @@ class Fixture:
             "peak_reserved": self.pressure,
             "sampled_runtime_max": self.usage,
             "simulated_wakes": self.wakes,
+            **({"burst": burst} if burst else {}),
         }
 
 
