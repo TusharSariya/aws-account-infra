@@ -33,7 +33,8 @@ jobs:
         with:
           enable-cache: false
       - run: uv run --no-project --python 3.13 --with 'psycopg[binary]==3.3.3' python platform/databases/test_runtime.py
-  database:
+  configure:
+    name: Protected database check
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: rehearse
     runs-on: ubuntu-latest
