@@ -274,6 +274,8 @@ def test_full_backup_uses_legacy_claim_and_independent_read_only_monitor():
     docs = render(**options, fullBackup=full)
     web = docs["Deployment", "gemini-studio"]["spec"]["template"]["spec"]
     monitor = docs["Deployment", "gemini-backup-monitor"]["spec"]["template"]["spec"]
+    assert {"name": "tmp", "mountPath": "/tmp"} in monitor["containers"][0]["volumeMounts"]
+    assert {"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}} in monitor["volumes"]
     assert {"name": "recovery-config", "configMap": {"name": "gemini-full-backup"}} in web["volumes"]
     assert {"name": "data", "mountPath": "/recovery-budget", "subPath": "recovery-budget"} in web["containers"][0]["volumeMounts"]
     assert docs["Service", "gemini-backup-monitor"]["spec"]["ports"] == [

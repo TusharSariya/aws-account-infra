@@ -57,6 +57,8 @@ spec:
           ports: [{name: metrics, containerPort: 8080}]
           volumeMounts:
             - {name: identity, mountPath: /recovery-identity, readOnly: true}
+            # The TypeScript loader needs a writable cache on the read-only root.
+            - {name: tmp, mountPath: /tmp}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -67,6 +69,8 @@ spec:
       volumes:
         - name: identity
           secret: {secretName: gemini-recovery-monitor, defaultMode: 0440}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
 ---
 apiVersion: v1
 kind: Service
