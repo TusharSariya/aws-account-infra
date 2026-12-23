@@ -1,6 +1,9 @@
-"""Fence legacy Studio admission during the protected Recreate image release."""
+"""Fence legacy Studio admission during protected Recreate releases."""
 
+import copy
+import hashlib
 import json
+import re
 import math
 import sys
 import time
@@ -17,12 +20,23 @@ DRAIN = "homelab.tfdraw.dev/chat-drain"
 STATUS = "homelab.tfdraw.dev/chat-status"
 ACK = "homelab.tfdraw.dev/chat-startup-ack"
 ACTIVE = "homelab.tfdraw.dev/active"
+# Annotations the gateway rewrites with its five second renewal. All other
+# annotations and spec fields are ownership or a fence.
+HEARTBEAT = frozenset({
+    STATUS, ACK, ACTIVE,
+    "homelab.tfdraw.dev/last-activity",
+    "homelab.tfdraw.dev/studio-request",
+})
+LEASE_ATTEMPTS = 6
+TOKEN_PREFIX = "parked:gemini-release:"
+STANDARD_DRAIN_SECONDS = 180
+FIRST_CAPTURE_SECONDS = 900
 PHASES = frozenset({
     "tofu-apply", "state-validation", "application-release", "prior-application",
     "workload-snapshot", "power-hold", "workload-ownership", "gateway-observation",
     "gateway-claim", "gateway-drain", "gateway-route-close",
     "gateway-route-closed", "argo-apply", "argo-sync-request", "argo-sync-wait",
-    "post-sync-snapshot", "gateway-release",
+    "post-sync-snapshot", "revision-ack", "gateway-release",
 })
 
 
@@ -54,10 +68,31 @@ def template_images(spec):
     return {c["name"]: c["image"] for c in spec["template"]["spec"]["containers"]}
 
 
+def template_fingerprint(template):
+    comparable = copy.deepcopy(template)
+    meta = comparable.get("metadata", {})
+    meta.pop("creationTimestamp", None)
+    meta.get("labels", {}).pop("pod-template-hash", None)
+    return hashlib.sha256(
+        json.dumps(comparable, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def backup_mode(spec):
+    web = next((c for c in spec["template"]["spec"]["containers"] if c["name"] == "web"), {})
+    env = {e["name"]: e.get("value") for e in web.get("env", [])}
+    if not env.get("STUDIO_FULL_BACKUP_RECIPIENT"):
+        expect(not env.get("STUDIO_INCREMENTAL_BACKUP"), "Incremental backup has no FullBackup identity")
+        return "disabled"
+    return "incremental" if env.get("STUDIO_INCREMENTAL_BACKUP") == "1" else "full"
+
+
 def role_snapshot(deployment, desired, *, after):
     spec, meta = deployment["spec"], deployment["metadata"]
     actual, target = template_images(spec), template_images(desired["spec"])
-    if actual != target:
+    template = template_fingerprint(spec["template"])
+    target_template = template_fingerprint(desired["spec"]["template"])
+    if template != target_template:
         expect(
             desired["spec"]["strategy"]["type"] == "Recreate"
             and desired["spec"]["replicas"] == spec["replicas"]
@@ -66,7 +101,12 @@ def role_snapshot(deployment, desired, *, after):
             "Studio release must preserve the legacy Recreate strategy, placement and replica counts",
         )
     if after:
-        expect(actual == target, "Studio Recreate image pins did not converge")
+        expect(template == target_template, "Studio Recreate pod templates did not converge")
+        expect(
+            deployment["status"].get("observedGeneration") == meta.get("generation")
+            and meta.get("generation"),
+            "Studio Deployment controller has not observed the reviewed template generation",
+        )
     return {
         "uid": meta["uid"],
         "replicas": spec["replicas"],
@@ -74,6 +114,10 @@ def role_snapshot(deployment, desired, *, after):
         "node": spec["template"]["spec"]["nodeSelector"]["kubernetes.io/hostname"],
         "images": actual,
         "target": target,
+        "template": template,
+        "targetTemplate": target_template,
+        "backupMode": backup_mode(spec),
+        "targetBackupMode": backup_mode(desired["spec"]),
     }
 
 
@@ -99,6 +143,7 @@ def controlled_by(obj, kind, uid):
 def verify_pods(kube, roles):
     """Prove the serving pods come from the same three reviewed Deployments."""
     require_recreate(roles)
+    identities = {}
     for name, role in roles.items():
         selector = ("-l", "app=" + name)
         pods = nonterminal_pods(kube("get", "pods", *selector)["items"])
@@ -106,6 +151,7 @@ def verify_pods(kube, roles):
             rs["metadata"]["uid"]
             for rs in kube("get", "replicasets", *selector)["items"]
             if controlled_by(rs, "Deployment", role["uid"])
+            and template_fingerprint(rs["spec"]["template"]) == role["template"]
         }
         expect(
             len(pods) == role["replicas"]
@@ -123,6 +169,7 @@ def verify_pods(kube, roles):
             ),
             "Studio image release found ambiguous or non-ready workload ownership",
         )
+        identities[name] = sorted(pod_identity(pod["metadata"]) for pod in pods)
         if name != "gemini-compression":
             expect(
                 kube("get", "service", name)["spec"]["selector"] == {"app": name}
@@ -130,6 +177,7 @@ def verify_pods(kube, roles):
                 == [pod_identity(pods[0]["metadata"])],
                 "Studio backend Service has an ambiguous endpoint",
             )
+    return identities
 
 
 def ready(obj):
@@ -287,6 +335,32 @@ def guarded_patch(kube, kind, obj, ops):
     return kube("patch", kind, GATEWAY, "--type=json", "-p", json.dumps(patch))
 
 
+def lease_fence(lease):
+    meta = lease["metadata"]
+    return (
+        meta["uid"],
+        meta.get("deletionTimestamp"),
+        meta.get("labels") or {},
+        {k: v for k, v in (meta.get("annotations") or {}).items() if k not in HEARTBEAT},
+        {k: v for k, v in lease["spec"].items() if k != "renewTime"},
+    )
+
+
+def patch_lease(kube, observed, ops, rejected=None):
+    """Compare-and-swap on the newest heartbeat of an otherwise unchanged Lease."""
+    lease = kube("get", "lease", GATEWAY)
+    expect(
+        lease_fence(lease) == lease_fence(observed)
+        and lease["metadata"]["resourceVersion"] != rejected,
+        "Studio gateway Lease changed beyond its heartbeat; fence retained",
+    )
+    try:
+        guarded_patch(kube, "lease", lease, ops)
+    except LeaseVersionConflict as error:
+        error.version = lease["metadata"]["resourceVersion"]
+        raise
+
+
 def change_selector(kube, service, previous, target):
     guarded_patch(
         kube,
@@ -299,8 +373,28 @@ def change_selector(kube, service, previous, target):
     )
 
 
-def wait_drained(kube, fence, selector, *, after=None, timeout=180):
-    deadline = time.monotonic() + timeout
+def capture_pending(lease, token, after, now):
+    try:
+        annotations = lease["metadata"]["annotations"]
+        sample = json.loads(annotations[STATUS])
+        at = sample["at"]
+        renew = renewed(lease, now)
+        return (
+            annotations.get(ACK) == token and annotations.get(ACTIVE) == "0"
+            and renew is not None and type(at) in (int, float) and math.isfinite(at)
+            and after <= at <= renew and now - at <= 20
+            and sample.get("drained") == ""
+            and type(sample.get("background")) is int and sample["background"] > 0
+            and all(type(sample.get(k)) is int and sample[k] == 0 for k in ("runs", "pending"))
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def wait_drained(kube, fence, selector, *, after=None, timeout=STANDARD_DRAIN_SECONDS, allow_capture=False):
+    started = time.monotonic()
+    deadline = started + (FIRST_CAPTURE_SECONDS if allow_capture else timeout)
+    issued = fence["issued"] if after is None else after
     while time.monotonic() < deadline:
         lease, service, owner = observe(kube)
         expect(
@@ -314,19 +408,25 @@ def wait_drained(kube, fence, selector, *, after=None, timeout=180):
             drained(
                 lease,
                 fence["token"],
-                fence["issued"] if after is None else after,
+                issued,
                 time.time(),
             )
             and serving_endpoints(kube, GATEWAY) == expected_endpoints
         ):
             return lease, service
+        if allow_capture and time.monotonic() >= started + timeout:
+            expect(
+                serving_endpoints(kube, GATEWAY) == expected_endpoints
+                and capture_pending(lease, fence["token"], issued, time.time()),
+                "Studio has no fresh first-capture progress; fence retained",
+            )
         time.sleep(2)
     raise ValueError(
         "Studio gateway did not acknowledge a fresh zero-work drain; fence retained"
     )
 
 
-def begin(kube, receipt, run_id):
+def begin(kube, receipt, run_id, revision, *, allow_capture=False):
     with release_phase("gateway-observation"):
         lease, service, owner = observe(kube)
         annotations = lease["metadata"]["annotations"]
@@ -337,10 +437,12 @@ def begin(kube, receipt, run_id):
             and serving_endpoints(kube, GATEWAY) == [owner],
             "Studio gateway already has a fence or unverified routing",
         )
-    token = f"parked:gemini-release:{run_id}:{uuid.uuid4()}"
+    token = revision_token(run_id, revision)
     fence = {
         "identity": identity(lease, service, owner),
         "token": token,
+        "revision": revision,
+        "run": run_id,
         "issued": time.time(),
     }
     with release_phase("gateway-claim"):
@@ -348,51 +450,75 @@ def begin(kube, receipt, run_id):
             json.dump(fence, stream)
         path = "/metadata/annotations/" + DRAIN.replace("/", "~1")
         rejected_version = None
-        for attempt in range(3):
+        for attempt in range(LEASE_ATTEMPTS):
             lease, service, owner = observe(kube)
             annotations = lease["metadata"]["annotations"]
-            version = lease["metadata"]["resourceVersion"]
             expect(
                 identity(lease, service, owner) == fence["identity"]
                 and (DRAIN in annotations, annotations.get(DRAIN)) == original_drain
-                and version != rejected_version
                 and service["spec"]["selector"] == OPEN
                 and serving_endpoints(kube, GATEWAY) == [owner],
                 "Studio gateway identity, drain or routing changed before claim",
             )
             try:
-                guarded_patch(kube, "lease", lease, [
+                patch_lease(kube, lease, [
                     {"op": "test", "path": "/spec/holderIdentity", "value": owner[1]},
                     {"op": "add", "path": path, "value": token},
-                ])
-            except LeaseVersionConflict:
-                if attempt == 2:
+                ], rejected_version)
+            except LeaseVersionConflict as error:
+                if attempt == LEASE_ATTEMPTS - 1:
                     raise
-                rejected_version = version
+                rejected_version = error.version
             else:
                 break
     with release_phase("gateway-drain"):
-        _, service = wait_drained(kube, fence, OPEN)
+        _, service = wait_drained(kube, fence, OPEN, allow_capture=allow_capture)
     with release_phase("gateway-route-close"):
         change_selector(kube, service, OPEN, CLOSED)
     with release_phase("gateway-route-closed"):
-        wait_drained(kube, fence, CLOSED)
+        wait_drained(kube, fence, CLOSED, allow_capture=allow_capture)
     return fence
 
 
-def finish(kube, fence, after):
-    # The Service is still fenced if clearing the Lease succeeds but reopening is interrupted.
-    lease, service = wait_drained(kube, fence, CLOSED, after=after)
-    path = "/metadata/annotations/" + DRAIN.replace("/", "~1")
-    guarded_patch(
-        kube,
-        "lease",
-        lease,
-        [
-            {"op": "test", "path": path, "value": fence["token"]},
-            {"op": "replace", "path": path, "value": ""},
-        ],
+def require_unfenced(kube):
+    """A release without a fence must not report success over an abandoned one."""
+    lease = kube("get", "lease", GATEWAY)
+    service = kube("get", "service", GATEWAY)
+    expect(
+        service["spec"]["selector"] == OPEN
+        and not (lease["metadata"].get("annotations") or {}).get(DRAIN, "").startswith(TOKEN_PREFIX),
+        "Studio gateway is still fenced by an earlier release; recover it under its retained hold",
     )
+
+
+def revision_token(run_id, revision):
+    expect(re.fullmatch(r"[0-9]+", run_id) and re.fullmatch(r"[a-f0-9]{40}", revision),
+           "Expected a workflow run and exact Studio release revision")
+    return f"{TOKEN_PREFIX}{run_id}:{revision}:{uuid.uuid4()}"
+
+
+def finish(kube, fence, *, after=None, allow_capture=False, ack_check=None, ready_check=None):
+    # Keep the Service fenced through acknowledgement and backend readiness.
+    lease, service = wait_drained(
+        kube, fence, CLOSED, after=after, allow_capture=allow_capture,
+    )
+    if ack_check is not None:
+        ack_check()
+        lease, service = wait_drained(kube, fence, CLOSED, after=after, timeout=10)
+    path = "/metadata/annotations/" + DRAIN.replace("/", "~1")
+    rejected_version = None
+    for attempt in range(LEASE_ATTEMPTS):
+        try:
+            patch_lease(kube, lease, [
+                {"op": "test", "path": path, "value": fence["token"]},
+                {"op": "replace", "path": path, "value": ""},
+            ], rejected_version)
+        except LeaseVersionConflict as error:
+            if attempt == LEASE_ATTEMPTS - 1:
+                raise
+            rejected_version = error.version
+        else:
+            break
     lease, service, owner = observe(kube)
     expect(
         identity(lease, service, owner) == fence["identity"]
@@ -400,6 +526,22 @@ def finish(kube, fence, after):
         and service["spec"]["selector"] == CLOSED,
         "Studio gateway identity changed during cleanup; routing remains closed",
     )
+    if ready_check is not None:
+        deadline = time.monotonic() + STANDARD_DRAIN_SECONDS
+        while time.monotonic() < deadline:
+            if ready_check():
+                break
+            time.sleep(2)
+        else:
+            raise ValueError("Studio backend /ready did not recover; routing and hold retained")
+        lease, service, owner = observe(kube)
+        expect(
+            identity(lease, service, owner) == fence["identity"]
+            and lease["metadata"]["annotations"].get(DRAIN) == ""
+            and service["spec"]["selector"] == CLOSED
+            and not serving_endpoints(kube, GATEWAY),
+            "Studio gateway changed during backend readiness; keep routing closed",
+        )
     change_selector(kube, service, CLOSED, OPEN)
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:

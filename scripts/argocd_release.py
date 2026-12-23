@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import re
+import select
 import socket
 import ssl
 import subprocess
@@ -33,6 +34,7 @@ BACKUP_RESOURCES = studio.BACKUP_RESOURCES
 BACKUP_MARKER = "homelab.tfdraw.dev/full-backup-bootstrap"
 
 TRACKING = "argocd.argoproj.io/tracking-id"
+PROBE_ATTEMPTS = 5
 
 
 def require(condition, message):
@@ -130,10 +132,14 @@ def run(*args, data=None, env=None):
     if result.returncode and args[:7] == (
         "kubectl", "-n", NS, "--request-timeout=30s", "patch", "lease", legacy_studio.GATEWAY,
     ):
-        # Recognize a definite server-side compare-and-swap rejection. A transport
-        # failure or a rejected UID/owner test leaves the hold for investigation.
+        # Recognize a definite server-side rejection. kubectl hides which JSON
+        # Patch test failed behind a generic 422, so the caller must re-read the
+        # Lease and retry only when nothing but its heartbeat moved. A transport
+        # failure leaves the hold for investigation.
         error = result.stderr.decode(errors="replace").strip()
-        if (
+        if error == (
+            "The request is invalid: the server rejected our request due to an error in our request"
+        ) or (
             error.startswith("Error from server (Conflict):")
             and error.endswith("the object has been modified; please apply your changes to the latest version and try again")
         ) or (
@@ -390,14 +396,48 @@ def bootstrap_full_backup(unit, before):
                 "-",
                 obj=backup_bootstrap_object(docs[kind, name], release),
             )
+    created = {}
     for kind, name in BACKUP_RESOURCES:
         if [kind, name] in resources:
-            kube(
+            live = kube(
                 "create",
                 "-f",
                 "-",
                 obj=backup_bootstrap_object(docs[kind, name], release),
             )
+            require(live["metadata"].get("uid"), "Backup bootstrap resource has no identity")
+            created[kind, name] = live["metadata"]["uid"]
+    return created
+
+
+def stopped_backup_inventory(unit):
+    release = application(unit, "0" * 40)["metadata"]["name"]
+    identities = {}
+    for kind, name in BACKUP_RESOURCES:
+        live = kube("get", kind, name, "--ignore-not-found")
+        require(live, f"Retained FullBackup rollback resource missing: {name}")
+        meta = live["metadata"]
+        group = live["apiVersion"].split("/")[0] if "/" in live["apiVersion"] else ""
+        annotations = meta.get("annotations", {})
+        require(
+            meta.get("uid") and not meta.get("ownerReferences") and not meta.get("finalizers")
+            and not meta.get("deletionTimestamp") and not annotations.get("meta.helm.sh/release-name")
+            and not annotations.get("meta.helm.sh/release-namespace")
+            and annotations.get(TRACKING) == f"{release}:{group}/{kind}:{NS}/{name}",
+            f"Ambiguous retained FullBackup ownership: {name}",
+        )
+        fingerprint = hashlib.sha256(json.dumps(
+            {key: live.get(key) for key in ("spec", "data")},
+            sort_keys=True, separators=(",", ":"),
+        ).encode()).hexdigest()
+        identities[kind, name] = (meta["uid"], fingerprint)
+        if kind == "Deployment":
+            require(
+                live["spec"]["replicas"] == 0
+                and not legacy_studio.nonterminal_pods(kube("get", "pods", "-l", "app=" + name)["items"]),
+                "Stop the backup monitor before disabling FullBackup",
+            )
+    return identities
 
 
 def snapshot(unit, adopting, after=False, *, parked_release=False):
@@ -447,6 +487,8 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
     if full_backup:
         evidence["backup_bootstrap"] = []
         evidence["backup_staged"] = []
+        evidence["backup_identities"] = {}
+        evidence["backup_changed"] = False
     for key, obj in docs.items():
         kind, name = key
         backup_resource = full_backup and key in BACKUP_RESOURCES
@@ -468,6 +510,8 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
         group = obj["apiVersion"].split("/")[0] if "/" in obj["apiVersion"] else ""
         tracking = f"{release}:{group}/{kind}:{NS}/{name}"
         if backup_resource:
+            require(meta.get("uid"), f"Missing FullBackup identity: {name}")
+            evidence["backup_identities"][key] = meta["uid"]
             require(
                 not meta.get("finalizers")
                 and not annotations.get("meta.helm.sh/release-name")
@@ -497,6 +541,10 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
                         "Untracked backup monitor must stay stopped",
                     )
                 continue
+            expected = kube("apply", "--dry-run=server", "-f", "-", obj=obj)
+            changed_backup = any(live.get(field) != expected.get(field) for field in ("spec", "data"))
+            require(not after or not changed_backup, f"FullBackup resource did not converge: {name}")
+            evidence["backup_changed"] |= changed_backup
         else:
             require(
                 annotations.get("meta.helm.sh/release-name") == release
@@ -562,8 +610,9 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
             )
         if kind == "Deployment":
             if unit == "gemini" and name in legacy_studio.NAMES:
+                defaulted = kube("apply", "--dry-run=server", "-f", "-", obj=obj)
                 evidence.setdefault("studio_roles", {})[name] = legacy_studio.role_snapshot(
-                    live, obj, after=after
+                    live, defaulted, after=after
                 )
             if parked:
                 require(
@@ -573,6 +622,8 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
                 continue
             pods = kube("get", "pods", "-l", "app=" + name)["items"]
             if unit == "gemini" and name in legacy_studio.NAMES:
+                pods = legacy_studio.nonterminal_pods(pods)
+            if backup_resource:
                 pods = legacy_studio.nonterminal_pods(pods)
             if backup_resource and not after and live["spec"]["replicas"] == 0:
                 require(not pods, "Staged backup monitor must be stopped")
@@ -607,6 +658,8 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
                 ),
                 f"Workload unavailable: {name}",
             )
+            if backup_resource:
+                require_backup_monitor_pod(kube, live, pods)
             evidence["pods"][name] = sorted(p["metadata"]["uid"] for p in pods)
     keys = (
         {
@@ -641,6 +694,70 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
             "Federation unavailable",
         )
     return evidence
+
+
+def require_backup_monitor_pod(query, deployment, pods):
+    matching = {
+        rs["metadata"]["uid"]
+        for rs in query("get", "replicasets", "-l", "app=" + BACKUP_MONITOR)["items"]
+        if legacy_studio.controlled_by(rs, "Deployment", deployment["metadata"]["uid"])
+        and legacy_studio.template_fingerprint(rs["spec"]["template"])
+        == legacy_studio.template_fingerprint(deployment["spec"]["template"])
+    }
+    require(
+        len(pods) == 1 and legacy_studio.active_ready(pods[0])
+        and any(legacy_studio.controlled_by(pods[0], "ReplicaSet", uid) for uid in matching),
+        "Backup monitor is not owned by the exact reviewed Deployment template",
+    )
+
+
+def studio_web_probe(pod, path, *, drain=None):
+    require(
+        re.fullmatch(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?", pod)
+        and ((path in ("/live", "/ready") and drain is None) or (path == "/activity" and drain)),
+        "Invalid Studio web probe",
+    )
+    with subprocess.Popen(
+        ["kubectl", "-n", NS, "port-forward", "--address=127.0.0.1",
+         f"pod/{pod}", ":3001" if drain else ":3000"],
+        env=child_environment(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    ) as tunnel:
+        try:
+            if not select.select([tunnel.stdout], [], [], 5)[0]:
+                return False
+            match = re.search(rb"127\.0\.0\.1:(\d+)", tunnel.stdout.readline())
+            if not match:
+                return False
+            connection = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=5)
+            try:
+                connection.request("GET", path, headers={"X-Drain": drain} if drain else {})
+                response = connection.getresponse()
+                if response.status != 200:
+                    return False
+                if not drain:
+                    return True
+                sample = json.loads(response.read(1025))
+                return (
+                    sample.get("drained") == drain
+                    and all(type(sample.get(key)) is int and sample[key] == 0
+                            for key in ("runs", "pending", "background"))
+                )
+            except (OSError, http.client.HTTPException, ValueError, AttributeError):
+                return False
+            finally:
+                connection.close()
+        finally:
+            tunnel.terminate()
+
+
+def require_studio_probe(message, pod, path, *, drain=None):
+    """One dropped port-forward must not strand an otherwise proven release."""
+    for attempt in range(PROBE_ATTEMPTS):
+        if attempt:
+            time.sleep(2)
+        if studio_web_probe(pod, path, drain=drain):
+            return
+    raise ValueError(message)
 
 
 def backup(unit, directory, data):
@@ -773,6 +890,30 @@ def healthy(app, sha):
     )
 
 
+def healthy_studio(app, sha, *, permitted_drift=(), pruning=False):
+    if healthy(app, sha):
+        return True
+    status = app.get("status", {})
+    sync = status.get("sync", {})
+    operation = status.get("operationState", {})
+    resources = status.get("resources", [])
+    drift = [r for r in resources if r.get("status") != "Synced" or r.get("requiresPruning")]
+    return bool(
+        permitted_drift and drift and not app.get("operation")
+        and sync.get("status") == "OutOfSync" and sync.get("revision") == sha
+        and status.get("health", {}).get("status") == "Healthy"
+        and operation.get("phase") == "Succeeded"
+        and operation.get("syncResult", {}).get("revision") == sha
+        and all(
+            r.get("namespace") == NS
+            and (r.get("kind"), r.get("name")) in permitted_drift
+            and r.get("status") == "OutOfSync"
+            and (r.get("requiresPruning") is True if pruning else not r.get("requiresPruning"))
+            for r in drift
+        )
+    )
+
+
 def api(token, name=None, payload=None):
     """Use an authenticated localhost tunnel. Keep the Argo token out of process arguments."""
     cert = kube("get", "secret", "argocd-secret", ns="argocd")["data"]["tls.crt"]
@@ -794,8 +935,6 @@ def api(token, name=None, payload=None):
         stderr=subprocess.DEVNULL,
     ) as proc:
         try:
-            import select
-
             require(
                 select.select([proc.stdout], [], [], 20)[0],
                 "Argo CD tunnel unavailable",
@@ -880,7 +1019,8 @@ def prepare(private, summary, credentials):
         run("git", "diff", "--name-only", "-z", "HEAD^1", "HEAD").decode().split("\0")
     )
     adopting_any = any(x["actions"] == ["forget"] for x in summary)
-    pods = kube("get", "pods", ns="argocd")["items"]
+    # Control-plane restarts leave finished Argo CD Pods behind. They serve nothing.
+    pods = legacy_studio.nonterminal_pods(kube("get", "pods", ns="argocd")["items"])
     require(
         {p["metadata"]["labels"]["app.kubernetes.io/name"] for p in pods}
         == {
@@ -939,38 +1079,41 @@ def prepare(private, summary, credentials):
                 continue
             if not changed(unit, paths):
                 continue
-        if (
-            current
-            and unit == "gemini"
-            and not yaml.safe_load(gemini_values().read_text())
-            .get("fullBackup", {})
-            .get("enabled")
-        ):
-            if any(
-                r.get("kind") == "Deployment" and r.get("name") == BACKUP_MONITOR
-                for r in current.get("status", {}).get("resources", [])
-            ):
-                monitor = kube("get", "deployment", BACKUP_MONITOR)
-                require(
-                    monitor["spec"]["replicas"] == 0
-                    and not kube("get", "pods", "-l", "app=" + BACKUP_MONITOR)["items"],
-                    "Stop the backup monitor before disabling FullBackup",
-                )
         before = snapshot(unit, adopting)
-        if current and unit == "gemini" and any(
-            role["images"] != role["target"] for role in before.get("studio_roles", {}).values()
-        ):
-            require(
-                healthy(current, previous)
-                and current["metadata"].get("uid")
-                and all(item["actions"] == ["no-op"] for item in summary),
-                "Studio Recreate release requires the healthy previous revision and a no-op infrastructure plan",
+        if current and unit == "gemini":
+            roles = before["studio_roles"]
+            web = roles["gemini-studio"]
+            source, target = web["backupMode"], web["targetBackupMode"]
+            rollback = source != "disabled" and target == "disabled"
+            prior_pruning = source == "disabled" and any(
+                resource.get("requiresPruning")
+                and (resource.get("kind"), resource.get("name")) in BACKUP_RESOURCES
+                for resource in current.get("status", {}).get("resources", [])
             )
-            legacy_studio.require_recreate(before["studio_roles"])
-            before["studio_recreate"] = {
-                "app_uid": current["metadata"]["uid"], "previous": previous, "hold": hold,
-                "run_id": os.environ["GITHUB_RUN_ID"], "receipt": private / "gemini-release-fence.json",
-            }
+            retained = stopped_backup_inventory(unit) if rollback or prior_pruning else {}
+            prior_drift = retained if prior_pruning else {("Deployment", BACKUP_MONITOR)} if rollback else ()
+            retired = retained if target == "disabled" else {}
+            if (
+                any(role["template"] != role["targetTemplate"] for role in roles.values())
+                or source != target or before.get("backup_changed")
+                or before.get("backup_bootstrap") or before.get("backup_staged")
+            ):
+                require(
+                    healthy_studio(current, previous, permitted_drift=prior_drift, pruning=prior_pruning)
+                    and current["metadata"].get("uid")
+                    and all(item["actions"] == ["no-op"] for item in summary),
+                    "Studio Recreate release requires the reviewed previous revision and a no-op infrastructure plan",
+                )
+                legacy_studio.require_recreate(roles)
+                before["studio_recreate"] = {
+                    "app_uid": current["metadata"]["uid"], "previous": previous, "hold": hold,
+                    "run_id": os.environ["GITHUB_RUN_ID"], "receipt": private / "gemini-release-fence.json",
+                    "source_backup": source != "disabled", "target_backup": target != "disabled",
+                    "retired_backup": retired, "prior_backup": retained,
+                    "prior_drift": prior_drift, "prior_pruning": prior_pruning,
+                }
+            else:
+                legacy_studio.require_unfenced(kube)
         if before.get("grouped"):
             desired = application(unit, sha, grouped=True)
         kube("apply", "--dry-run=server", "-f", "-", ns="argocd", obj=desired)
@@ -996,7 +1139,7 @@ def prepare(private, summary, credentials):
         return []
     require(
         len(pending) == 1 or not any(b.get("studio_recreate") for _, _, _, b in pending),
-        "Isolate the Studio Recreate image release",
+        "Isolate the Studio Recreate release",
     )
     require(
         len(pending) == 1 or not any(b.get("parked") for _, _, _, b in pending),
@@ -1026,6 +1169,7 @@ def finish(pending, token):
         name = desired["metadata"]["name"]
         recreate = before.get("studio_recreate")
         fence = None
+        created_backup = {}
         if recreate:
             require(unit == "gemini" and not adopting and len(pending) == 1, "Unsafe Studio image release")
             with release_phase("prior-application"):
@@ -1033,7 +1177,10 @@ def finish(pending, token):
                 require(
                     current["metadata"]["uid"] == recreate["app_uid"]
                     and current["spec"] == application(unit, recreate["previous"])["spec"]
-                    and healthy(current, recreate["previous"]),
+                    and healthy_studio(
+                        current, recreate["previous"],
+                        permitted_drift=recreate["prior_drift"], pruning=recreate["prior_pruning"],
+                    ),
                     "Studio Application changed before release fencing",
                 )
             with release_phase("workload-snapshot"):
@@ -1042,11 +1189,19 @@ def finish(pending, token):
                     fresh == {key: value for key, value in before.items() if key != "studio_recreate"},
                     "Studio workload or storage evidence changed before release fencing",
                 )
+                if recreate["prior_backup"]:
+                    require(
+                        stopped_backup_inventory(unit) == recreate["prior_backup"],
+                        "Retained FullBackup identities changed before fencing",
+                    )
             with release_phase("power-hold"):
                 check_release_hold(recreate["hold"], recreate["run_id"])
             with release_phase("workload-ownership"):
-                legacy_studio.verify_pods(kube, fresh["studio_roles"])
-            fence = legacy_studio.begin(kube, recreate["receipt"], recreate["run_id"])
+                prior_pods = legacy_studio.verify_pods(kube, fresh["studio_roles"])
+            fence = legacy_studio.begin(
+                kube, recreate["receipt"], recreate["run_id"], sha,
+                allow_capture=recreate["source_backup"],
+            )
         if before.get("cutover"):
             require(
                 unit == "llm-chat" and not adopting and len(pending) == 1,
@@ -1055,7 +1210,14 @@ def finish(pending, token):
             cutover.migrate(kube, run, render(unit))
         if "backup_bootstrap" in before:
             fresh = snapshot(unit, adopting)
-            require(fresh == before, "Backup bootstrap evidence changed")
+            require(
+                fresh == {key: value for key, value in before.items() if key != "studio_recreate"},
+                "Backup bootstrap evidence changed",
+            )
+            require(
+                fence or not (before["backup_bootstrap"] or before["backup_staged"]),
+                "FullBackup bootstrap requires a closed Studio release fence",
+            )
         if before.get("parked"):
             fresh = snapshot(unit, adopting)
             require(fresh == before, "Chat maintenance evidence changed before sync")
@@ -1073,9 +1235,11 @@ def finish(pending, token):
             if fence:
                 require(live["metadata"]["uid"] == recreate["app_uid"], "Studio Application identity changed")
                 check_release_hold(recreate["hold"], recreate["run_id"])
-                legacy_studio.wait_drained(kube, fence, legacy_studio.CLOSED)
+                legacy_studio.wait_drained(
+                    kube, fence, legacy_studio.CLOSED, allow_capture=recreate["source_backup"],
+                )
         if before.get("backup_bootstrap"):
-            bootstrap_full_backup(unit, before)
+            created_backup = bootstrap_full_backup(unit, before)
         with release_phase("argo-sync-request", enabled=bool(recreate)):
             api(
                 token,
@@ -1092,7 +1256,10 @@ def finish(pending, token):
             while time.monotonic() < deadline:
                 app = kube("get", "applications.argoproj.io", name, ns="argocd")
                 operation = app.get("status", {}).get("operationState", {})
-                if healthy(app, sha):
+                if (
+                    healthy_studio(app, sha, permitted_drift=recreate["retired_backup"], pruning=True)
+                    if recreate else healthy(app, sha)
+                ):
                     break
                 if not app.get("operation") and operation.get("phase") in {
                     "Failed",
@@ -1123,20 +1290,79 @@ def finish(pending, token):
             if fence:
                 require(
                     app["metadata"]["uid"] == recreate["app_uid"]
+                    and app["spec"] == desired["spec"]
                     and all(
                         after["studio_roles"][role]["uid"] == before["studio_roles"][role]["uid"]
                         and after["studio_roles"][role]["replicas"] == before["studio_roles"][role]["replicas"]
                         and after["studio_roles"][role]["node"] == before["studio_roles"][role]["node"]
-                        and after["studio_roles"][role]["images"] == before["studio_roles"][role]["target"]
+                        and after["studio_roles"][role]["template"] == before["studio_roles"][role]["targetTemplate"]
                         for role in legacy_studio.NAMES
                     ),
-                    "Studio release changed workload ownership, placement, or image intent",
+                    "Studio release changed workload ownership, placement, or pod template intent",
                 )
-                legacy_studio.verify_pods(kube, after["studio_roles"])
+                reviewed_backup = before.get("backup_identities", {}) | created_backup
+                require(
+                    after.get("backup_identities", {}) == reviewed_backup,
+                    "FullBackup resource identities changed during synchronization",
+                )
+                if recreate["retired_backup"]:
+                    require(
+                        stopped_backup_inventory(unit) == recreate["retired_backup"],
+                        "FullBackup resources changed during rollback",
+                    )
+                new_pods = legacy_studio.verify_pods(kube, after["studio_roles"])
+                require(
+                    all(
+                        not set(prior_pods[role]) & set(new_pods[role])
+                        for role in legacy_studio.NAMES
+                        if before["studio_roles"][role]["template"] != before["studio_roles"][role]["targetTemplate"]
+                    ),
+                    "Studio release still serves a pod from the previous template",
+                )
                 check_release_hold(recreate["hold"], recreate["run_id"])
+                with release_phase("revision-ack"):
+                    web_pod = new_pods["gemini-studio"][0]
+                    verify_readiness = recreate["source_backup"] or recreate["target_backup"]
+                    if verify_readiness:
+                        require_studio_probe("New Studio backend /live unavailable", web_pod[0], "/live")
+                    require(fence["revision"] == sha, "Studio drain token is bound to another revision")
+                    # The gateway's activity probe can take two seconds. Demand
+                    # an observation after any request started before ownership
+                    # verification could have finished. Reuse the token so a
+                    # first capture already acknowledged during Argo convergence
+                    # is not repeated against the daily allowance.
+                    acknowledge_after = time.time() + 5
+
+                    def verify_revision():
+                        current = kube("get", "applications.argoproj.io", name, ns="argocd")
+                        require(
+                            current["metadata"]["uid"] == recreate["app_uid"]
+                            and current["spec"] == desired["spec"]
+                            and healthy_studio(current, sha, permitted_drift=recreate["retired_backup"], pruning=True)
+                            and legacy_studio.verify_pods(kube, after["studio_roles"])["gemini-studio"] == [web_pod],
+                            "Reviewed Studio revision or web endpoint changed before reopening",
+                        )
+                        check_release_hold(recreate["hold"], recreate["run_id"])
+
+                    def ack_check():
+                        verify_revision()
+                        if verify_readiness:
+                            require_studio_probe(
+                                "Reviewed Studio backend did not directly acknowledge the release drain",
+                                web_pod[0], "/activity", drain=fence["token"],
+                            )
+
+                    def ready_check():
+                        verify_revision()
+                        return not verify_readiness or studio_web_probe(web_pod[0], "/ready")
                 with release_phase("gateway-release"):
-                    legacy_studio.finish(kube, fence, after=time.time())
-        print(f"{name} Synced and Healthy at {sha}")
+                    legacy_studio.finish(
+                        kube, fence, after=acknowledge_after,
+                        allow_capture=recreate["target_backup"], ack_check=ack_check,
+                        ready_check=ready_check,
+                    )
+        outcome = "Healthy with stopped FullBackup resources retained" if recreate and recreate["retired_backup"] else "Synced and Healthy"
+        print(f"{name} {outcome} at {sha}")
 
 
 if __name__ == "__main__":
