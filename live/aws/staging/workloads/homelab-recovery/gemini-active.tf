@@ -6,24 +6,33 @@ variable "gemini_active_storage" {
     ca_pem        = string
     allowed_names = set(string)
     enabled       = optional(bool, false)
+    prefix        = optional(string)
   }))
   default = null
 
   validation {
     condition = var.gemini_active_storage == null ? true : (
-      toset(keys(var.gemini_active_storage)) == toset(["web", "recovery"]) &&
-      length(distinct([for config in values(var.gemini_active_storage) : replace(config.ca_pem, "/[[:space:]]+/", "")])) == 2 &&
+      length(setsubtract(["web", "recovery"], keys(var.gemini_active_storage))) == 0 &&
+      length(setsubtract(keys(var.gemini_active_storage), ["web", "recovery", "migration"])) == 0 &&
+      length(distinct([for config in values(var.gemini_active_storage) : replace(config.ca_pem, "/[[:space:]]+/", "")])) == length(var.gemini_active_storage) &&
       alltrue([
         for role, config in var.gemini_active_storage :
         can(regex("^-----BEGIN CERTIFICATE-----[[:space:]]+[A-Za-z0-9+/=[:space:]]+[[:space:]]+-----END CERTIFICATE-----$", trimspace(config.ca_pem))) &&
-        length(config.allowed_names) >= 1 && length(config.allowed_names) <= 2 &&
+        length(config.allowed_names) >= 1 &&
+        # The generation Pod holds its own leaf on the web role. Two current and
+        # next subjects each for web and generation keep rotation overlap.
+        length([for name in config.allowed_names : name if !startswith(name, "gemini-active-web-generation-")]) <= 2 &&
+        length([for name in config.allowed_names : name if startswith(name, "gemini-active-web-generation-")]) <= 2 &&
+        (role == "migration"
+          ? config.prefix == "v1/active" || config.prefix == "v1/active/sandbox"
+        : config.prefix == null) &&
         alltrue([
           for name in config.allowed_names :
           can(regex("^gemini-active-${role}-[a-z0-9][a-z0-9-]{0,31}$", name))
         ])
       ])
     )
-    error_message = "Provide separate public issuers for web and recovery with one or two exact, role-specific certificate subjects."
+    error_message = "Provide separate public issuers and exact, role-specific certificate subjects for web, recovery and optional migration. Each takes one or two subjects, plus up to two generation subjects on web. Only migration sets a prefix: v1/active or v1/active/sandbox."
   }
 }
 
@@ -35,6 +44,12 @@ locals {
     "${local.gemini_active_bucket_arn}/v1/active/*",
     "${local.gemini_active_bucket_arn}/v1/pending/*",
   ]
+  # Empty unless the one-time migration identity is configured.
+  gemini_migration_prefixes = [
+    for role, config in local.gemini_active_identities :
+    "${local.gemini_active_bucket_arn}/${config.prefix}" if role == "migration"
+  ]
+  gemini_migration_objects = [for prefix in local.gemini_migration_prefixes : "${prefix}/*"]
 }
 
 resource "aws_s3_bucket" "gemini_active" {
@@ -137,9 +152,13 @@ resource "aws_s3_bucket_policy" "gemini_active" {
         Action    = "s3:PutObject"
         Resource  = "${local.gemini_active_bucket_arn}/*"
         Condition = {
-          ArnNotEquals = jsondecode(var.gemini_catalog_backup == null
+          ArnNotEquals = jsondecode(var.gemini_catalog_backup == null && length(local.gemini_migration_prefixes) == 0
             ? jsonencode({ "aws:PrincipalArn" = aws_iam_role.gemini_active["web"].arn })
-            : jsonencode({ "aws:PrincipalArn" = [aws_iam_role.gemini_active["web"].arn, aws_iam_role.gemini_catalog_backup["writer"].arn] })
+            : jsonencode({ "aws:PrincipalArn" = concat(
+              [aws_iam_role.gemini_active["web"].arn],
+              [for key, role in aws_iam_role.gemini_active : role.arn if key == "migration"],
+              [for key, role in aws_iam_role.gemini_catalog_backup : role.arn if key == "writer"],
+            ) })
           )
         }
       },
@@ -207,7 +226,7 @@ resource "aws_rolesanywhere_trust_anchor" "gemini_active" {
 }
 
 resource "aws_iam_policy" "gemini_active" {
-  # checkov:skip=CKV_AWS_111:Writes are bounded to the two Studio object namespaces
+  # checkov:skip=CKV_AWS_111:Writes are bounded to the two Studio namespaces or one migration prefix
   for_each = local.gemini_active_identities
   name     = "homelab-gemini-active-${each.key}"
   path     = "/homelab/"
@@ -218,7 +237,7 @@ resource "aws_iam_policy" "gemini_active" {
         Sid      = "ReadExactVersion"
         Effect   = "Allow"
         Action   = "s3:GetObjectVersion"
-        Resource = local.gemini_active_objects
+        Resource = each.key == "migration" ? local.gemini_migration_objects : local.gemini_active_objects
       }],
       [for statement in [
         {
@@ -227,13 +246,13 @@ resource "aws_iam_policy" "gemini_active" {
           Sid      = "ResolveCurrentVersion"
           Effect   = "Allow"
           Action   = "s3:GetObject"
-          Resource = local.gemini_active_objects
+          Resource = each.key == "migration" ? local.gemini_migration_objects : local.gemini_active_objects
         },
         {
           Sid      = "WriteNewStandardObject"
           Effect   = "Allow"
           Action   = "s3:PutObject"
-          Resource = local.gemini_active_objects
+          Resource = each.key == "migration" ? local.gemini_migration_objects : local.gemini_active_objects
           Condition = {
             StringEquals = {
               "s3:if-none-match"                = "*"
@@ -242,7 +261,23 @@ resource "aws_iam_policy" "gemini_active" {
             StringEqualsIfExists = { "s3:x-amz-storage-class" = "STANDARD" }
           }
         },
-      ] : statement if each.key == "web"],
+      ] : statement if each.key != "recovery"],
+      [for statement in [
+        {
+          Sid      = "ReadMigrationTargetVersioning"
+          Effect   = "Allow"
+          Action   = "s3:GetBucketVersioning"
+          Resource = local.gemini_active_bucket_arn
+        },
+        {
+          # IAM wildcards cross "/". The stager writes flat keys, so this keeps a
+          # v1/active session out of the sandbox and canary subprefixes.
+          Sid      = "DenyNestedMigrationKeys"
+          Effect   = "Deny"
+          Action   = ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"]
+          Resource = [for prefix in local.gemini_migration_prefixes : "${prefix}/*/*"]
+        },
+      ] : statement if each.key == "migration"],
     )
   })
 }

@@ -99,6 +99,79 @@ class ActiveStorageTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.payload.read_text(), self.input)
 
+    def add_leaf(self, role, suffix, name, issuer=None):
+        pin = self.root / f"{name}.pin"
+        pin.write_text(f"disposable-{name}\n")
+        pin.chmod(0o600)
+        options = ["--issuer-directory", self.root / issuer] if issuer else []
+        issuer_pin = self.root / f"{issuer or role}-issuer.pin"
+        if not issuer:
+            issuer_pin.write_text(f"disposable-{name}-issuer\n")
+            issuer_pin.chmod(0o600)
+        return self.invoke(
+            "issue", "--role", role, "--suffix", suffix, "--directory", self.root / name, *options,
+            "--issuer-pass-file", issuer_pin, "--leaf-pass-file", pin,
+        )
+
+    def test_generation_leaf_reuses_only_the_web_issuer(self):
+        result = self.add_leaf("web", "generation-a", "web-generation", issuer="web")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / "web-generation/issuer.pem").exists())
+        output = self.root / "generation.json"
+        result = self.invoke(
+            "public-input", *self.public_args(), "--web-leaf", self.root / "web-generation/leaf.pem",
+            "--output", output,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(output.read_text())["web"]["allowed_names"],
+                         ["gemini-active-web-fixture", "gemini-active-web-generation-a"])
+        result = self.add_leaf("web", "generation-b", "wrong-issuer", issuer="recovery")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "wrong-issuer").exists())
+
+    def test_migration_is_optional_and_needs_an_approved_prefix(self):
+        self.assertNotIn("migration", json.loads(self.input))
+        result = self.add_leaf("migration", "fixture", "migration")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        leaf = ["--migration-issuer", self.root / "migration/issuer.pem",
+                "--migration-leaf", self.root / "migration/leaf.pem"]
+        for options in (leaf, ["--migration-prefix", "v1/active"], ["--enable-migration"],
+                        [*leaf, "--migration-prefix", "v1/pending"]):
+            output = self.root / "rejected.json"
+            result = self.invoke("public-input", *self.public_args(), *options, "--output", output)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(output.exists())
+
+        output = self.root / "migration.json"
+        result = self.invoke(
+            "public-input", *self.public_args(), *leaf, "--migration-prefix", "v1/active/sandbox", "--output", output,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        configured = json.loads(output.read_text())
+        self.assertEqual(configured["migration"]["prefix"], "v1/active/sandbox")
+        self.assertFalse(configured["migration"]["enabled"])
+        result, calls = self.protected_run(
+            output.read_text(), ["create"], address='aws_iam_role.gemini_active["migration"]',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["init False False", "plan True False", "show True False"])
+
+        for change in (
+            lambda c: c["migration"].update(prefix="v1/active/other"),
+            lambda c: c["migration"].pop("prefix"),
+            lambda c: c["web"].update(prefix="v1/active"),
+            lambda c: c["migration"].update(ca_pem=c["web"]["ca_pem"]),
+            lambda c: c["migration"].update(allowed_names=["gemini-active-web-fixture"]),
+            lambda c: c["web"].update(allowed_names=[f"gemini-active-web-{n}" for n in "abc"]),
+            lambda c: c["web"].update(allowed_names=[f"gemini-active-web-generation-{n}" for n in "abc"]),
+            lambda c: c.pop("recovery"),
+        ):
+            invalid = copy.deepcopy(configured)
+            change(invalid)
+            result, calls = self.protected_run(json.dumps(invalid), ["no-op"])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(calls, [])
+
     def protected_run(
         self, raw, actions, catalog="", override=False, *, digest=None,
         address=FIXTURE_ADDRESS, before=None, after=SENTINEL, revision=FIXTURE_REVISION,

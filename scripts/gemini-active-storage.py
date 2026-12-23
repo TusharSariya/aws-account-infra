@@ -16,9 +16,13 @@ import tempfile
 
 
 ROLE_GROUPS = {
-    "active": ("web", "recovery"),
+    "active": ("web", "recovery", "migration"),
     "catalog": ("writer", "monitor", "restore"),
 }
+# The one-time stager is absent from ordinary configurations.
+OPTIONAL_ROLES = {"migration"}
+MIGRATION_PREFIXES = ("v1/active", "v1/active/sandbox")
+GENERATION_SUBJECT = "gemini-active-web-generation-"
 INPUTS = {
     "active": ("GEMINI_ACTIVE_STORAGE", "TF_VAR_gemini_active_storage"),
     "catalog": ("GEMINI_CATALOG_BACKUP", "TF_VAR_gemini_catalog_backup"),
@@ -93,12 +97,16 @@ def unique_pairs(pairs):
 
 def public_config(raw, group):
     configs = json.loads(raw, object_pairs_hook=unique_pairs)
-    if not isinstance(configs, dict) or set(configs) != set(ROLE_GROUPS[group]):
-        raise ValueError("Configuration must include every role in the selected identity group")
+    roles = set(ROLE_GROUPS[group])
+    if not isinstance(configs, dict) or not roles - OPTIONAL_ROLES <= set(configs) <= roles:
+        raise ValueError("Configuration must include every required role in the selected identity group")
     issuers = set()
     for role, config in configs.items():
-        if not isinstance(config, dict) or set(config) != {"ca_pem", "allowed_names", "enabled"}:
+        fields = {"ca_pem", "allowed_names", "enabled"} | ({"prefix"} if role == "migration" else set())
+        if not isinstance(config, dict) or set(config) != fields:
             raise ValueError("Invalid public configuration fields")
+        if role == "migration" and config["prefix"] not in MIGRATION_PREFIXES:
+            raise ValueError("Migration requires an approved active object prefix")
         pem = config["ca_pem"]
         if not isinstance(pem, str) or not CERTIFICATE.fullmatch(pem.strip()):
             raise ValueError("A single public PEM certificate is required per role")
@@ -110,9 +118,12 @@ def public_config(raw, group):
         if (
             not isinstance(config["enabled"], bool)
             or not isinstance(names, list)
-            or not 1 <= len(names) <= 2
+            or not names
             or not all(isinstance(name, str) and re.fullmatch(f"gemini-{group}-{role}-{NAME_SUFFIX}", name) for name in names)
             or len(set(names)) != len(names)
+            # Web carries a separate generation leaf, each with its own rotation pair.
+            or sum(name.startswith(GENERATION_SUBJECT) for name in names) > 2
+            or sum(not name.startswith(GENERATION_SUBJECT) for name in names) > 2
         ):
             raise ValueError("Invalid role, subject, or activation flag")
         config["allowed_names"] = sorted(names)
@@ -137,6 +148,7 @@ def issue(args):
         raise ValueError("Role does not belong to the selected identity group")
     if not re.fullmatch(NAME_SUFFIX, args.suffix):
         raise ValueError("Invalid leaf subject suffix")
+    existing = args.issuer_directory and args.issuer_directory.resolve(strict=True)
     issuer_pass = pass_file(args.issuer_pass_file)
     leaf_pass = pass_file(args.leaf_pass_file)
     if issuer_pass == leaf_pass:
@@ -145,8 +157,8 @@ def issue(args):
     if dest.is_relative_to(ROOT):
         raise ValueError("Stage custody files outside the repository")
     dest.mkdir(mode=0o700)
-    ca = str(dest / "issuer.pem")
-    ca_key = str(dest / "issuer.encrypted.pem")
+    ca = str((existing or dest) / "issuer.pem")
+    ca_key = str((existing or dest) / "issuer.encrypted.pem")
     leaf = str(dest / "leaf.pem")
     leaf_key = str(dest / "leaf.encrypted.pem")
     name = f"gemini-{args.group}-{args.role}-{args.suffix}"
@@ -156,12 +168,20 @@ def issue(args):
             ext = Path(draft) / "extensions.cnf"
             ext.write_text(EXTENSIONS)
             csr = str(Path(draft) / "leaf.csr")
-            for key, pin in [(ca_key, issuer_pass), (leaf_key, leaf_pass)]:
+            keys = [(leaf_key, leaf_pass)] if existing else [(ca_key, issuer_pass), (leaf_key, leaf_pass)]
+            for key, pin in keys:
                 run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
                      "-aes-256-cbc", "-pass", pin, "-out", key])
-            run(["openssl", "req", "-new", "-x509", "-sha256", "-days", "730",
-                 "-key", ca_key, "-passin", issuer_pass, "-subj", f"/CN=gemini-{args.group}-{args.role}-issuer",
-                 "-config", str(ext), "-extensions", "issuer", "-out", ca])
+            issuer_name = f"gemini-{args.group}-{args.role}-issuer"
+            if existing:
+                # A role's trust anchor accepts only its own issuer.
+                found = run(["openssl", "x509", "-in", ca, "-noout", "-subject", "-nameopt", "RFC2253"])
+                if found.decode().strip() != f"subject=CN={issuer_name}":
+                    raise ValueError("Existing issuer belongs to another role")
+            else:
+                run(["openssl", "req", "-new", "-x509", "-sha256", "-days", "730",
+                     "-key", ca_key, "-passin", issuer_pass, "-subj", f"/CN={issuer_name}",
+                     "-config", str(ext), "-extensions", "issuer", "-out", ca])
             run(["openssl", "req", "-new", "-sha256", "-key", leaf_key, "-passin", leaf_pass,
                  "-subj", f"/CN={name}", "-out", csr])
             run(["openssl", "x509", "-req", "-sha256", "-days", "30", "-in", csr,
@@ -185,11 +205,18 @@ def config_from_leaf(group, role, issuer, leaves, enabled):
 
 
 def write_public_input(args):
-    data = {
-        role: config_from_leaf(args.group, role, getattr(args, f"{role}_issuer"), getattr(args, f"{role}_leaf"),
-                               getattr(args, f"enable_{role}"))
-        for role in ROLE_GROUPS[args.group]
-    }
+    data = {}
+    for role in ROLE_GROUPS[args.group]:
+        issuer, leaves = getattr(args, f"{role}_issuer"), getattr(args, f"{role}_leaf")
+        enabled = getattr(args, f"enable_{role}")
+        prefix = args.migration_prefix if role == "migration" else None
+        if role in OPTIONAL_ROLES and not (issuer or leaves or prefix or enabled):
+            continue
+        if not (issuer and leaves) or (role == "migration" and not prefix):
+            raise ValueError("Provide the issuer, leaf and prefix of an optional role together")
+        data[role] = config_from_leaf(args.group, role, issuer, leaves, enabled)
+        if prefix:
+            data[role]["prefix"] = prefix
     serialized = json.dumps(data)
     public_config(serialized, args.group)
     output = args.output.resolve()
@@ -597,8 +624,11 @@ def saved_rollout_plan(tofu, plan, env, configs):
         expected = configs.get(group)
         if planned is not None and expected is not None:
             # OpenTofu serializes each input set as an array.
-            for role in planned.values():
+            for name, role in planned.items():
                 role["allowed_names"].sort()
+                # OpenTofu fills the unset optional attribute with null.
+                if name != "migration" and role.get("prefix") is None:
+                    role.pop("prefix", None)
         if planned != expected:
             raise ValueError("Recovery plan input differs from protected configuration")
     return saved
@@ -683,15 +713,19 @@ def main():
     command.add_argument("--role", choices=tuple(role for roles in ROLE_GROUPS.values() for role in roles), required=True)
     command.add_argument("--suffix", required=True)
     command.add_argument("--directory", type=Path, required=True)
+    command.add_argument("--issuer-directory", type=Path, help="Sign another leaf with this role's existing issuer")
     command.add_argument("--issuer-pass-file", type=Path, required=True)
     command.add_argument("--leaf-pass-file", type=Path, required=True)
     for group, name in (("active", "public-input"), ("catalog", "catalog-public-input")):
         command = commands.add_parser(name)
         command.set_defaults(action=write_public_input, group=group)
         for role in ROLE_GROUPS[group]:
-            command.add_argument(f"--{role}-issuer", type=Path, required=True)
-            command.add_argument(f"--{role}-leaf", type=Path, required=True, action="append")
+            required = role not in OPTIONAL_ROLES
+            command.add_argument(f"--{role}-issuer", type=Path, required=required)
+            command.add_argument(f"--{role}-leaf", type=Path, required=required, action="append")
             command.add_argument(f"--enable-{role}", action="store_true")
+        if group == "active":
+            command.add_argument("--migration-prefix", choices=MIGRATION_PREFIXES)
         command.add_argument("--output", type=Path, required=True)
     command = commands.add_parser("protected-rollout")
     command.set_defaults(action=protected_rollout)

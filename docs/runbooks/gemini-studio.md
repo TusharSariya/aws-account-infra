@@ -38,13 +38,17 @@ before preparing a bundle. Set only the matching repository `prod` environment
 secret using a protected file piped to `gh secret set NAME --env prod < "$bundle"`.
 The JSON bundle has exactly `bucket`, `trust_anchor`, `profile`, `role`,
 `certificate`, and `private_key` string fields. Use the active bucket output
-for all three targets. For web use the `gemini_active_storage.identities.web`
-coordinates. For writer and monitor use the corresponding `gemini_catalog_backup`
-coordinates after the dedicated identities are provisioned.
+except for `archive`, which takes the `gemini_archive` bucket. For web and
+generation use the `gemini_active_storage.identities.web` coordinates. For
+writer and monitor use the corresponding `gemini_catalog_backup` coordinates
+after the dedicated identities are provisioned. For archive use `gemini_sync`
+and the enrolled `gemini-sync` leaf.
 
 | Dispatch target | GitHub environment Secret | Kubernetes Secret |
 | --- | --- | --- |
 | `web` | `GEMINI_WEB_CREDENTIAL_BUNDLE` | `gemini-active-objects` |
+| `generation` | `GEMINI_GENERATION_CREDENTIAL_BUNDLE` | `gemini-generation-active-objects` |
+| `archive` | `GEMINI_ARCHIVE_CREDENTIAL_BUNDLE` | `gemini-portable-archive` |
 | `writer` | `GEMINI_WRITER_CREDENTIAL_BUNDLE` | `gemini-backup-writer` |
 | `monitor` | `GEMINI_MONITOR_CREDENTIAL_BUNDLE` | `gemini-recovery-monitor` |
 
@@ -56,8 +60,42 @@ An existing field ownership conflict stops the update for review. Record the
 target and outcome without exposing the bundle. Delivery stages credentials
 independently of the application release. Follow the reviewed role rotation
 procedure and verify issuance before retiring the former generation. Keep
-generation workload enrollment and all independent restore identities in
+Google generation federation and all independent restore identities in
 their separate protected custody paths.
+
+Portable mode also mounts Secrets that this workflow does not deliver:
+`gemini-ghcr`, the three `*-database` Secrets, `gemini-generation-api`,
+`gemini-background`, `gemini-portable-transfer` and `gemini-portable-mega`.
+
+### Generation leaf
+
+Generation publishes objects with the same S3 calls as web, so it uses the web
+role with its own key. Its subject starts `gemini-active-web-generation-`. Sign
+it with the existing web issuer, add it as a second `--web-leaf` when preparing
+the protected `GEMINI_ACTIVE_STORAGE` input, and roll out that input.
+
+```sh
+python3 scripts/gemini-active-storage.py issue --role web --suffix generation-a \
+  --issuer-directory "$web_custody" --directory "$new_custody" \
+  --issuer-pass-file "$issuer_pass" --leaf-pass-file "$leaf_pass"
+```
+
+### One-time migration identity
+
+The optional `migration` entry in `gemini_active_storage` creates a disabled
+role that can create, resolve and verify objects under one prefix and read
+bucket versioning. It cannot delete, list or change the bucket. IAM cannot
+require versioning on a write, so the stager must stop unless versioning reads
+`Enabled`. The prefix is `v1/active` for production or `v1/active/sandbox` for
+rehearsal. One identity serves one prefix at a time. The web role covers both.
+
+Issue it with `issue --role migration`, then pass `--migration-issuer`,
+`--migration-leaf`, `--migration-prefix` and, after review, `--enable-migration`
+to `public-input`. No cluster Secret or workflow delivers this credential. The
+operator keeps the key and supplies the stager a dedicated config containing a
+`[profile studio-migration]` `credential_process` with
+`--session-duration 900`. After migration, set `enabled` false through the
+protected rollout. Keep the entry: that rollout rejects deletions.
 
 ## Two-pass migration
 

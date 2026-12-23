@@ -7,15 +7,40 @@ import os
 import re
 import subprocess
 import sys
+from typing import NamedTuple
 
 ACCOUNT = "992382747916"
 REGION = "us-east-1"
 BUCKET = f"homelab-gemini-active-{ACCOUNT}-{REGION}-an"
+ARCHIVE_BUCKET = f"agent-platform-studio-{ACCOUNT}-{REGION}"
 NAMESPACE = "homelab-services"
+
+
+class Target(NamedTuple):
+    resource: str
+    mount: str
+    profile: str
+    role: str
+    subject: str
+    bucket: str = BUCKET
+    certificate_file: str = "tls.crt"
+    key_file: str = "tls.key"
+
+
+SUFFIX = r"[a-z0-9][a-z0-9-]{0,31}"
 ROLES = {
-    "web": ("gemini-active-objects", "/objects", "default", "gemini-active-web"),
-    "writer": ("gemini-backup-writer", "/backup-identity", "profile studio-backup", "gemini-catalog-writer"),
-    "monitor": ("gemini-recovery-monitor", "/recovery-identity", "profile studio-backup", "gemini-catalog-monitor"),
+    "web": Target("gemini-active-objects", "/objects", "default", "homelab/homelab-gemini-active-web",
+                  r"gemini-active-web-(?!generation-)" + SUFFIX),
+    # Same role as web, separate leaf. IAM allows 32 characters after "web-".
+    "generation": Target("gemini-generation-active-objects", "/objects", "default",
+                         "homelab/homelab-gemini-active-web", r"gemini-active-web-generation-[a-z0-9][a-z0-9-]{0,20}"),
+    "writer": Target("gemini-backup-writer", "/backup-identity", "profile studio-backup",
+                     "homelab/homelab-gemini-catalog-writer", "gemini-catalog-writer-" + SUFFIX),
+    "monitor": Target("gemini-recovery-monitor", "/recovery-identity", "profile studio-backup",
+                      "homelab/homelab-gemini-catalog-monitor", "gemini-catalog-monitor-" + SUFFIX),
+    # The archive sync identity predates the pathed roles and pins one subject.
+    "archive": Target("gemini-portable-archive", "/archive", "default", "homelab-gemini-sync", "gemini-sync",
+                      ARCHIVE_BUCKET, "cert.pem", "key.pem"),
 }
 UUID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 FIELDS = {"bucket", "trust_anchor", "profile", "role", "certificate", "private_key"}
@@ -28,13 +53,13 @@ def openssl(args, data):
 
 
 def secret_manifest(target, bundle):
-    name, mount, profile, identity = ROLES[target]
+    selected = ROLES[target]
     if (not isinstance(bundle, dict) or set(bundle) != FIELDS
             or not all(isinstance(value, str) and value for value in bundle.values())):
         raise ValueError("Invalid credential bundle fields")
     ra = f"arn:aws:rolesanywhere:{REGION}:{ACCOUNT}:"
-    if (bundle["bucket"] != BUCKET
-            or bundle["role"] != f"arn:aws:iam::{ACCOUNT}:role/homelab/homelab-{identity}"
+    if (bundle["bucket"] != selected.bucket
+            or bundle["role"] != f"arn:aws:iam::{ACCOUNT}:role/{selected.role}"
             or not re.fullmatch(ra + "trust-anchor/" + UUID, bundle["trust_anchor"])
             or not re.fullmatch(ra + "profile/" + UUID, bundle["profile"])):
         raise ValueError("Credential coordinates do not match this runtime target")
@@ -48,25 +73,25 @@ def secret_manifest(target, bundle):
     openssl(["x509", "-noout", "-checkend", "86400"], cert)
     subject = openssl(["x509", "-noout", "-subject", "-nameopt", "sep_multiline,sname"], cert)
     subjects = re.findall(rb"^\s*CN\s*=\s*([^\r\n]+)$", subject, re.MULTILINE)
-    if len(subjects) != 1 or not re.fullmatch(
-        identity.encode() + rb"-[a-z0-9][a-z0-9-]{0,31}", subjects[0],
-    ):
+    if len(subjects) != 1 or not re.fullmatch(selected.subject.encode(), subjects[0]):
         raise ValueError("Certificate subject does not match this runtime target")
     if openssl(["x509", "-pubkey", "-noout"], cert) != openssl(["pkey", "-pubout", "-passin", "pass:"], key):
         raise ValueError("Leaf certificate and private key do not match")
 
     config = (
-        f"[{profile}]\nregion = {REGION}\n"
+        f"[{selected.profile}]\nregion = {REGION}\n"
         "credential_process = /usr/local/bin/aws_signing_helper credential-process"
-        f" --certificate {mount}/tls.crt --private-key {mount}/tls.key"
+        f" --certificate {selected.mount}/{selected.certificate_file}"
+        f" --private-key {selected.mount}/{selected.key_file}"
         f" --trust-anchor-arn {bundle['trust_anchor']} --profile-arn {bundle['profile']}"
         f" --role-arn {bundle['role']} --session-duration 900\n"
     ).encode()
     return {
         "apiVersion": "v1", "kind": "Secret", "type": "Opaque",
-        "metadata": {"name": name, "namespace": NAMESPACE},
+        "metadata": {"name": selected.resource, "namespace": NAMESPACE},
         "data": {field: base64.b64encode(value).decode() for field, value in {
-            "bucket": BUCKET.encode(), "config": config, "tls.crt": cert, "tls.key": key,
+            "bucket": selected.bucket.encode(), "config": config,
+            selected.certificate_file: cert, selected.key_file: key,
         }.items()},
     }
 
@@ -99,7 +124,7 @@ def main():
     except (ValueError, OSError, subprocess.SubprocessError):
         print("Studio credential validation or API request failed. No credential data was logged.", file=sys.stderr)
         return 1
-    print(f"Studio credential {args.operation} completed for {ROLES[args.target][0]}")
+    print(f"Studio credential {args.operation} completed for {ROLES[args.target].resource}")
     return 0
 
 
