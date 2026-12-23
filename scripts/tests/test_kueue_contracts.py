@@ -203,6 +203,26 @@ class Contracts(unittest.TestCase):
         env = gateway['spec']['template']['spec']['containers'][0]['env']
         self.assertIn({'name': 'ACTIVITY_POLICY', 'value': 'open-webui'}, env)
 
+    def test_coordinator_may_admit_from_every_queue_namespace(self):
+        # A reservation it cannot patch also stalls admission of every later Workload.
+        queues = self.render('charts/homelab-queue', values='config/environments/kubernetes/homelab-ci/pool-values.yaml')
+        namespaces = {d['metadata']['namespace'] for d in queues if d['kind'] == 'LocalQueue'}
+        self.assertIn('homelab-services', namespaces)
+        docs = self.render('charts/homelab-always-on', values='config/environments/kubernetes/homelab/coordinator-values.yaml',
+                           namespace='homelab-platform')
+        roles = {d['metadata']['namespace']: d['rules'] for d in docs
+                 if d['kind'] == 'Role' and d['metadata']['name'] == 'retained-host-admission'}
+        bindings = {d['metadata']['namespace']: (d['roleRef'], d['subjects']) for d in docs
+                    if d['kind'] == 'RoleBinding' and d['metadata']['name'] == 'retained-host-admission'}
+        self.assertEqual(set(roles), namespaces)
+        self.assertEqual(set(bindings), namespaces)
+        for namespace in namespaces:
+            self.assertEqual(roles[namespace], [{'apiGroups': ['kueue.x-k8s.io'], 'resources': ['workloads/status'],
+                                                 'verbs': ['get', 'patch']}])
+            self.assertEqual(bindings[namespace], (
+                {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'Role', 'name': 'retained-host-admission'},
+                [{'kind': 'ServiceAccount', 'name': 'retained-host-coordinator', 'namespace': 'homelab-platform'}]))
+
     def test_playground_gateway_owns_one_durable_hold_lease(self):
         live_gateways = json.loads((ROOT/'platform/automatic-power/gateways.json').read_text())
         self.assertEqual([g['name'] for g in live_gateways], ['llm-chat-gateway', 'gemini-gateway'])
