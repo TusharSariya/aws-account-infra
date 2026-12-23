@@ -505,6 +505,7 @@ class Coordinator:
             awake={host},
             profiles=pool.get("feasibilityProfiles"),
             headroom=interactive_headroom(pool),
+            sleep_records={host: self.journal.read(host + "-platform.json", {})},
         )
 
     def effect(self, host, action, objects):
@@ -854,6 +855,10 @@ class Coordinator:
             recovering=recovering,
             profiles=pool.get("feasibilityProfiles"),
             headroom=headroom,
+            sleep_records={
+                h: self.journal.read(h + "-platform.json", {})
+                for h in sleeping | recovering
+            },
         )
         observed, ready = {}, set()
         for host, obs in observations.items():

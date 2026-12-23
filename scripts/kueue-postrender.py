@@ -14,9 +14,13 @@ def render(documents):
                 # Kueue's own objects must retain their original validation.
                 if any('kueue.x-k8s.io' in rule.get('apiGroups', []) for rule in rules):
                     continue
+                namespaces = ['homelab-models', 'homelab-jobs', 'arc-runners', 'homelab-services']
+                if any('jobs' in rule.get('resources', []) and 'batch' in rule.get('apiGroups', [])
+                       for rule in rules):
+                    namespaces = ['homelab-services']
                 hook['namespaceSelector'] = {'matchExpressions': [dict(
                     key='kubernetes.io/metadata.name', operator='In',
-                    values=['homelab-models', 'homelab-jobs', 'arc-runners', 'homelab-services'])]}
+                    values=namespaces)]}
                 hook['objectSelector'] = {'matchExpressions': [dict(
                     key='kueue.x-k8s.io/queue-name', operator='Exists')]}
                 if any('deployments' in rule.get('resources', []) for rule in rules):

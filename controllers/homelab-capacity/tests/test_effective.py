@@ -391,12 +391,17 @@ def test_pending_priority_uses_awake_capacity_with_overflow_and_cancellation():
     assert unreserved_demand(objects, budgets) == {"primary"}
 
 
-def test_standard_demand_uses_reviewed_worker_capacity_after_headroom():
+@pytest.mark.parametrize(
+    "namespace,queue", [("homelab-jobs", "argo"), ("homelab-services", "homelab-background")]
+)
+def test_standard_demand_uses_reviewed_worker_capacity_after_headroom(namespace, queue):
     first, objects, _ = fixture()
     second = deepcopy(first)
     second["metadata"]["name"] = "talos-worker-02"
     objects["nodes"].append(second)
     batch = pending("standard", cpu="5")
+    batch["metadata"]["namespace"] = namespace
+    batch["spec"]["queueName"] = queue
     objects["workloads"] = [batch]
     sample = {"memory": "16Gi", "ephemeral-storage": "64Gi", "pods": "10"}
     budgets = {"primary": sample | {"cpu": "6"}, "secondary": sample | {"cpu": "8"}}
@@ -417,7 +422,7 @@ def test_standard_demand_uses_reviewed_worker_capacity_after_headroom():
 
 
 def test_only_marked_interactive_podsets_wake_into_unoccupied_protected_capacity():
-    _, objects, _ = fixture()
+    node, objects, _ = fixture()
     existing = workload("standard-reservation", cpu="6")
     chat = interactive(pending("chat", hostname="talos-worker-01"))
     chat["metadata"]["namespace"] = "homelab-services"
@@ -443,21 +448,52 @@ def test_only_marked_interactive_podsets_wake_into_unoccupied_protected_capacity
     spec["containers"][0]["resources"]["requests"]["cpu"] = "1"
     assert unreserved_demand(objects, budgets, headroom=headroom) == {"primary"}
 
+    from homelab_capacity.roles import SERVICE_HOST
+
+    node["spec"] = {"unschedulable": True}
+    node["metadata"]["uid"] = "worker-01"
+    node["metadata"]["annotations"] = {
+        "homelab.tfdraw.dev/power-intent": "sleep",
+        "homelab.tfdraw.dev/power-operation": "owned-sleep",
+    }
+    sleep_records = {
+        "primary": {
+            "phase": "quiesced",
+            "service_host": SERVICE_HOST,
+            "id": "owned-sleep",
+            "node": {"metadata": {"uid": "worker-01"}},
+        }
+    }
+    assert unreserved_demand(objects, budgets, headroom=headroom) == set()
+    assert unreserved_demand(
+        objects, budgets, headroom=headroom, sleep_records=sleep_records
+    ) == {"primary"}
+    node["metadata"]["annotations"]["homelab.tfdraw.dev/power-operation"] = "stale"
+    assert unreserved_demand(
+        objects, budgets, headroom=headroom, sleep_records=sleep_records
+    ) == set()
+
 
 @pytest.mark.parametrize(
-    "awake,paused,expected,reserve_secondary",
+    "awake,paused,cordon,expected,reserve_secondary",
     [
-        ({"primary"}, set(), [], False),
-        ({"secondary"}, set(), [], False),
-        (set(), set(), ["secondary"], False),
-        (set(), {"secondary"}, ["primary"], False),
-        (set(), {"primary", "secondary"}, [], False),
-        ({"primary"}, set(), [], True),
-        ({"primary"}, {"secondary"}, [], True),
+        ({"primary"}, set(), "owned", [], False),
+        ({"secondary"}, set(), "owned", [], False),
+        (set(), set(), "owned", ["secondary"], False),
+        (set(), {"secondary"}, "owned", ["primary"], False),
+        (set(), {"primary", "secondary"}, "owned", [], False),
+        (set(), set(), "uncordoned", ["secondary"], False),
+        (set(), set(), "operator", [], False),
+        (set(), set(), "missing-record", [], False),
+        (set(), set(), "wrong-operation", [], False),
+        (set(), set(), "wrong-node", [], False),
+        (set(), set(), "completed-record", [], False),
+        ({"primary"}, set(), "owned", [], True),
+        ({"primary"}, {"secondary"}, "owned", [], True),
     ],
 )
 def test_coordinator_restarts_with_measured_budgets_and_wakes_only_when_needed(
-    tmp_path, monkeypatch, awake, paused, expected, reserve_secondary
+    tmp_path, monkeypatch, awake, paused, cordon, expected, reserve_secondary
 ):
     from time import time
     from types import SimpleNamespace
@@ -482,9 +518,27 @@ def test_coordinator_restarts_with_measured_budgets_and_wakes_only_when_needed(
         objects["workloads"].append(reserved)
     journal = Journal(str(tmp_path))
     quota = dict(first["status"]["allocatable"])
-    for host in ("primary", "secondary"):
+    for host, node in zip(("primary", "secondary"), (first, second), strict=True):
+        node["metadata"]["uid"] = host
         journal.write(host + ".json", {"paused": host in paused})
         journal.write(host + "-capacity.json", {"quotas": quota, "observed_at": time()})
+        if host in awake or cordon == "uncordoned":
+            continue
+        node["spec"] = {"unschedulable": True}
+        if cordon != "operator":
+            node["metadata"]["annotations"] = {
+                "homelab.tfdraw.dev/power-intent": "sleep",
+                "homelab.tfdraw.dev/power-operation": (
+                    "different-operation" if cordon == "wrong-operation" else host + "-sleep"
+                ),
+            }
+        if cordon != "missing-record":
+            journal.write(host + "-platform.json", {
+                "phase": "complete" if cordon == "completed-record" else "quiesced",
+                "service_host": kueue.SERVICE_HOST,
+                "id": host + "-sleep",
+                "node": {"metadata": {"uid": "different-node" if cordon == "wrong-node" else host}},
+            })
     api = SimpleNamespace(
         inventory=lambda: objects,
         get=lambda *_: {

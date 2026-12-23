@@ -336,6 +336,20 @@ def admission_budget(workloads, budgets, ready, *, registry_ready=True):
     return allowed
 
 
+def owns_sleep_cordon(node, record):
+    metadata = node["metadata"]
+    annotations = metadata.get("annotations", {})
+    return (
+        record.get("phase") == "quiesced"
+        and record.get("service_host", "primary") == SERVICE_HOST
+        and bool(record.get("id"))
+        and annotations.get("homelab.tfdraw.dev/power-intent") == "sleep"
+        and annotations.get("homelab.tfdraw.dev/power-operation") == record["id"]
+        and bool(metadata.get("uid"))
+        and record.get("node", {}).get("metadata", {}).get("uid") == metadata["uid"]
+    )
+
+
 def unreserved_demand(
     objects,
     potential,
@@ -345,6 +359,7 @@ def unreserved_demand(
     recovering=frozenset(),
     profiles=None,
     headroom=None,
+    sleep_records=None,
 ):
     """Wake only when reviewed placement and a measured budget both fit."""
     from .feasibility import available_budget, placement
@@ -377,14 +392,19 @@ def unreserved_demand(
     nodes = {node["metadata"]["name"]: node for node in objects["nodes"]}
     workers, free = {}, {}
     standard_flavor = {host: flavor for flavor, host in STANDARD_FLAVORS.items()}
+    blocked = set(unavailable)
     ordered_hosts = sorted(WAKE_ORDER, key=lambda host: (host not in awake, host not in recovering))
     for host in ordered_hosts:
         name = INVENTORY[host]["node"]
         node, sample = nodes.get(name), potential.get(host)
-        if (
-            host in unavailable or not node or not sample
-            or node.get("spec", {}).get("unschedulable", False)
+        if host in blocked or not node:
+            continue
+        if node.get("spec", {}).get("unschedulable") and not owns_sleep_cordon(
+            node, (sleep_records or {}).get(host, {})
         ):
+            blocked.add(host)
+            continue
+        if not sample:
             continue
         status = node.get("status", {})
         if any(
@@ -422,7 +442,7 @@ def unreserved_demand(
     pending = (workload for workload in objects["workloads"] if pending_hosts(workload))
     for workload in sorted(pending, key=queue_order):
         ci = workload["metadata"]["namespace"] == "arc-runners"
-        if ci and SERVICE_HOST in unavailable:
+        if ci and SERVICE_HOST in blocked:
             continue
         podsets = workload.get("spec", {}).get("podSets", [])
         protected_producer = (

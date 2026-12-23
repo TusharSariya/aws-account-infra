@@ -315,7 +315,7 @@ class Contracts(unittest.TestCase):
                           namespace='kueue-system',values='config/environments/kubernetes/homelab-ci/kueue-values.yaml')
         config = next(d for d in raw if d['kind']=='ConfigMap' and d['metadata']['name']=='kueue-manager-config')
         manager = yaml.safe_load(config['data']['controller_manager_config.yaml'])
-        self.assertEqual(manager['integrations']['frameworks'],['pod','deployment'])
+        self.assertEqual(manager['integrations']['frameworks'],['pod','deployment','batch/job'])
         self.assertFalse(manager['manageJobsWithoutQueueName'])
         namespaces = manager['managedJobsNamespaceSelector']['matchExpressions'][0]['values']
         self.assertIn('homelab-services', namespaces)
@@ -330,6 +330,13 @@ class Contracts(unittest.TestCase):
             if 'deployment' in name:
                 self.assertIn('object.spec.replicas != 0',hook['matchConditions'][-1]['expression'])
                 self.assertIn('oldObject.spec.template',hook['matchConditions'][-1]['expression'])
+
+        for name in ('mjob.kb.io', 'vjob.kb.io'):
+            hook = next(h for h in hooks if h['name'] == name)
+            self.assertEqual(hook['failurePolicy'], 'Fail')
+            self.assertEqual(hook['namespaceSelector']['matchExpressions'][0]['values'], ['homelab-services'])
+            self.assertEqual(hook['objectSelector']['matchExpressions'],
+                             [{'key': 'kueue.x-k8s.io/queue-name', 'operator': 'Exists'}])
 
     def test_only_execution_workflows_are_queued(self):
         docs = self.render('charts/homelab-jobs')
