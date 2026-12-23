@@ -245,6 +245,100 @@ same cycle budget or obtain a separately reviewed allowance. The separate
 and MEGA rehydration, production activation, and paid plan changes outside this
 decision. [Incremental recovery evidence in #443](https://github.com/TusharSariya/aws-account-infra/issues/443).
 
+### Bounded object reads and a recovery reserve
+
+The gallery virtualizes thumbnail requests and already lazy-loads rows outside
+the visible viewport. The chat picker and gallery consume bounded metadata
+pages. An older gallery deep link can still walk pages sequentially. The durable
+thumbnail route retrieves a verified active S3 preview when one exists.
+Historical rows without a preview return unavailable. Newly active rows
+without a preview can still fetch their full source, up to 50 MiB. Durable
+thumbnail responses use private no-store. A referenced preview stored in S3
+therefore still costs a GET on a repeated view. These are current behaviors.
+[Private catalog and thumbnail adapter](https://github.com/TusharSariya/googleCloudAgentPlatformStudio/blob/2c1ce9d/lib/durable-catalog.ts).
+
+For review, use a **128 KiB stored preview cap** for the default thumbnail
+path and a **400 S3 preview-miss/day** cold-cache planning case. Over 31 days
+that is at most **1.625 GB** of S3 preview payload before retries. At the
+adapter's existing 2 MiB per-preview maximum the same traffic could use
+26.0 GB. Enforce bytes as well as count. A local test generated six synthetic
+4K sources using structured and noisy textures and passed them through the
+existing WebP thumbnail encoder. The maximum at width 256 was **35,930
+bytes**. One width-512 sample reached **131,146 bytes**, slightly over 128 KiB.
+Use a reviewed small default rendition, retain existing media, and test the
+visible quality and first-thumbnail latency with approved representative
+samples. Larger detail views and downloads draw from the explicit read budget.
+The six synthetic inputs establish feasibility of the size target. They do
+not establish a library-wide distribution.
+
+1. Create the small preview at publication or through a separately admitted,
+   measured backfill. Accept only an exact version with verified size and
+   digest. For cards without an eligible preview, render an unavailable
+   placeholder. Keep intentional original and detail requests separate.
+   Prevent a viewport, scroll, or search from fetching original bytes or
+   performing archive or MEGA retrieval.
+2. Preserve lazy rendering, accumulate metadata one page at a time, and cap
+   automatic page walks for old deep links. Prefer a targeted authorized lookup
+   for an explicitly requested filename. Keep the snapshot cursor for
+   continuation and refresh the listing after a mutation.
+3. Reuse a bounded private cache on disposable web scratch keyed by bucket
+   and exact verified object version and digest. Resolve authorization and
+   current catalog state before each cache hit, including tombstone checks.
+   Keep browser responses private no-store. Coalesce duplicate misses.
+   Eviction or an ownership handoff can make the cache cold. Budget zero
+   required hits and measure cold and warm behavior independently.
+4. Reserve receipt bytes plus request classes before issuing a provider miss,
+   including allowed retries and ambiguous attempts. Persist counters across
+   restart and ownership changes. Use role ceilings that preserve the read-only
+   monitor and independent operator credentials. The existing backup ledger
+   and dashboard are evidence inputs. The application-wide preview budget,
+   original fallback change, and shared accounting are activation
+   prerequisites. Exercise a cold worker, scrolling, a cache-miss burst,
+   retries, and a concurrent bounded restore before approving this profile.
+
+Use **nested limits** for the same billing cycle. The $0.80 recurring ceiling
+and its 10 billing GB-month, 10,000 PUT-class, 100,000 GET-class and 5 GB
+transfer allowances cover all incremental Studio requests and retained bytes,
+including that month's trial activity. The $0.30 one-time trial ceiling
+limits a labeled subset to 2 billing GB-month, 10,000 PUT-class, 20,000
+GET-class and 2 GB egress. Unused trial capacity expires with the review.
+A trial consumes capacity from both ledgers and creates billable retained
+versions. If either cap would be exceeded, defer the activity and preserve
+the last verified recovery point and retained objects.
+
+| Monthly recurring profile | Limit | What counts |
+| --- | ---: | --- |
+| Preview GET data | 1.80 GB | Cold misses, repeated views, and every billed attempt |
+| Saved-chat object data | 0.20 GB | Payload and attachments |
+| Explicit ordinary active reads | 0.60 GB | Generated images and selected originals or details |
+| Worker reads, polling and ordinary overhead | 0.40 GB | Verification, control reads and already reserved routine retry bytes |
+| One independent Standard restore reserve | 1.50 GB | The reviewed exact-version download, with at most 0.35 GB above the 1.15 GB representative capture |
+| Contingency reserve | 0.50 GB | Uncertain or unexpected transfer within the common limit |
+| **Maximum combined egress** | **5.00 GB** | **3.00 GB routine, 2.00 GB held back** |
+
+The GET-class partition is 28,000 routine, 52,000 monitor, and 20,000 for
+independent restore and reconciliation. At a six-hour recheck, 384 parts and
+two current-state GETs per half-hour, monitoring could use about 50,592
+GET-class operations per 31 days. New manifests and retries can raise that
+count. Stop before consuming the partition and surface the missed verification
+as a freshness failure. At up to two LIST pages per half-hour reserve 2,976
+LIST calls from the 10,000 shared PUT-class operations, leaving 7,024 for
+uploads and retries. The restore identity uses only its independently
+approved version reads. Reserves can transfer within the shared approved
+limits after review. They cannot authorize a second full restore.
+
+For a dedicated **one-time trial**, plan a 1.15 GB restore, 0.35 GB for selected
+verification reads, 0.25 GB for bounded retries, and 0.25 GB unused margin.
+That totals the 2 GB trial egress limit and fits inside the cycle's 2 GB
+held-back partition. An overlapping trial and recurring recovery draw from
+the same held-back bytes and request allowances. For example, a 1.15 GB
+first trial restore leaves at most 0.85 GB of the complete reserve and leaves
+a second 1.15 GB restore outside the approved cycle. Recheck projected
+storage-months, charges and available request counts before the first
+capture or restore. With both limits met, the existing upper costs stay
+$0.770 for the cycle and $0.284 for the trial subset. Charge actual metered
+usage and keep approval for Standard-only activity. [Amazon S3 pricing](https://aws.amazon.com/s3/pricing/).
+
 ## Acceptance and rollback
 
 The thresholds below are proposed acceptance targets. Record repetitions, p50/p95 and worst observed value with the reviewed releases and limited fixture in private evidence. Test the same eligible-worker configuration on 02 and 01. Use at least ten samples per warm path and three verified-off cold starts per worker. A missing observation blocks the corresponding claim.
