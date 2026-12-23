@@ -79,7 +79,7 @@ spec:
         'kubernetes.io/hostname' in object.spec.template.spec.nodeSelector &&
         object.spec.template.spec.nodeSelector == {
           'homelab.tfdraw.dev/stateless-compute': 'true', 'homelab.tfdraw.dev/llm-chat-owner': 'true',
-          'kubernetes.io/hostname': object.spec.template.spec.nodeSelector['kubernetes.io/hostname']} &&
+          'kubernetes.io/hostname': string(object.spec.template.spec.nodeSelector['kubernetes.io/hostname'])} &&
         oldObject.spec.template.spec.nodeSelector.all(k,
           k == 'kubernetes.io/hostname' ||
           (k in object.spec.template.spec.nodeSelector &&
@@ -176,7 +176,7 @@ spec:
       message: Only Kueue may remove its quota admission gate.
     - expression: >-
         !variables.queued || (!has(object.spec.resources) &&
-        (object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])).all(c,
+        (dyn(object.spec.containers) + (has(object.spec.initContainers) ? dyn(object.spec.initContainers) : [])).all(c,
           has(c.resources) && has(c.resources.requests) &&
           ['cpu', 'memory', 'ephemeral-storage'].all(r, r in c.resources.requests && quantity(c.resources.requests[r]).isGreaterThan(quantity('0')))))
       message: Queued application containers require positive CPU, memory and ephemeral-storage requests.
