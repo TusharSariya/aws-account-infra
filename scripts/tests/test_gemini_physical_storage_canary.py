@@ -8,7 +8,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 CANARY = runpy.run_path(str(ROOT / "gemini-physical-storage-canary.py"))
 RUN = "a" * 32
-IMAGE = "ghcr.io/tusharsariya/gemini-studio@sha256:" + "b" * 64
+IMAGE = CANARY["PINNED_IMAGE"]
 WORKERS = CANARY["WORKERS"]
 
 
@@ -18,7 +18,11 @@ def ready_snapshot(worker):
         "metadata": {"name": worker, "uid": identity["node_uid"]},
         "spec": {},
         "status": {
-            "nodeInfo": {"systemUUID": identity["system_uuid"]},
+            "nodeInfo": {
+                "systemUUID": identity["system_uuid"],
+                "architecture": "amd64",
+                "operatingSystem": "linux",
+            },
             "conditions": [{"type": "Ready", "status": "True"}]
             + [
                 {"type": condition, "status": "False"}

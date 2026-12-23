@@ -4,24 +4,19 @@ This is a separate, protected-runner acceptance path for #445. It prepares and v
 
 ## Prerequisites
 
-- Reserve a fresh 32-character lowercase hexadecimal run identifier. Obtain an approved immutable **platform-specific** Studio web image digest containing the project's AWS SDK, Node runtime and pinned Roles Anywhere helper. The verifier requires that exact running image digest on both physical workers. A manifest-list digest alone is insufficient for runtimes reporting platform digests.
+- Reserve a fresh 32-character lowercase hexadecimal run identifier. The workflow pins the Linux amd64 web manifest `sha256:3f56148eb8d3e8856322d177c1e537d00a407aa59403498e14bb0e19e8578d90` from Studio `bf3c3c6` and requires that running digest on both workers. The pinned source includes Node, the S3 SDK in `/app/node_modules` and Roles Anywhere helper 1.8.5 at `/usr/local/bin/aws_signing_helper`. The Pod verifies the helper version before contacting AWS. [Verified Studio publication](https://github.com/TusharSariya/googleCloudAgentPlatformStudio/actions/runs/51256636514)
 - Review the current, individually resolved public IPv4 or IPv6 addresses of the regional Roles Anywhere endpoint and the Studio active-bucket S3 endpoint. Render only those addresses. Verify the CNI enforces the deny-by-default policy and the reviewed CoreDNS selector. An endpoint rotation or missing DNS path fails the probe.
 - Reserve the generated namespace through the protected deployment path. Stage the namespace, isolated service account, policies and immutable fixture ConfigMap before admitting either Job. There is no workload RBAC and the Pod token is disabled.
-- Arrange a reviewed protected credential-delivery path for that isolated namespace. The canary expects the existing web role contract as `gemini-active-objects` with `bucket`, `config`, `tls.crt` and `tls.key`, plus the approved `gemini-ghcr` pull secret. The existing production delivery workflow targets `homelab-services`. Extend its authorization narrowly for this fixture before use. Do not copy a production workload Secret or export a key. The helper takes a certificate for the approved, scoped web role and issues bounded sessions.
+- Provision the separate protected `GEMINI_CANARY_WEB_CREDENTIAL_BUNDLE` environment secret with a fresh leaf named `gemini-active-web-canary-<first 12 hex characters of run id>`, issued specifically for this fixture. Review and allow that exact subject on the existing scoped web role before application. The protected workflow validates the same account, bucket, profile, trust anchor, leaf and signer configuration as normal delivery. It creates a namespace-local `gemini-active-objects` Secret. It uses the masked, job-scoped GitHub token for `gemini-ghcr`. Grant this workflow repository's Actions access to the private package in advance. No production workload Secret is copied.
 - Collect current API snapshots for both retained Node identities through the protected context. The Job render requires both snapshots keyed by node name. Refuse admission if a node UID, machine UUID, readiness, maintenance cordon or pressure check fails. Job placement adds no toleration, wake request or node override.
 
-## Fixture preparation
+## Protected plan and apply
 
-Generate review artifacts separately. `--workers` for the Job render points to a JSON object keyed by worker name, with each value the trusted Kubernetes Node snapshot.
+Dispatch **Protected Gemini physical storage canary** from `main` against the `prod` environment. Run `plan` first with the run identifier and reviewed comma-separated public endpoint IPs. The plan verifies both current Node identities and an unused deterministic namespace, then prints a canonical SHA-256 digest and a secret-free plan. The digest binds the infrastructure revision, exact pinned image, fixture bytes, egress rules, and the canary certificate and signer configuration fingerprints.
 
-```sh
-python3 scripts/gemini-physical-storage-canary.py render --phase setup \
-  --run "$CANARY_RUN" --image "$CANARY_IMAGE" \
-  --endpoint-ip "$ROLES_ANYWHERE_IP" --endpoint-ip "$STUDIO_S3_IP"
+Review that output, then dispatch `apply` on the same main revision with the same run identifier and endpoint IPs and the exact reviewed digest. The job recomputes the plan against current worker snapshots and fails before any write if it differs. The protected runner creates a fresh namespace, admission-checks and stages the network, service-account and code resources, and then delivers the two run-local credentials before admitting Jobs. It refuses to reuse a namespace.
 
-python3 scripts/gemini-physical-storage-canary.py render --phase jobs \
-  --run "$CANARY_RUN" --image "$CANARY_IMAGE" --workers "$CANARY_WORKERS"
-```
+The standalone renderer remains available for offline inspection. It requires the same pinned image and checks current-worker snapshots before rendering the Job phase.
 
 Once the protected prerequisites are satisfied, admit each Job once. A Job writes one synthetic payload of less than 128 bytes, with a deterministic run-and-worker key below `v1/active/canary/`. It uses Standard storage, SSE-S3, an explicit SHA-256 checksum and create-only semantics. It obtains a second temporary session through the pinned helper, reads the exact returned version with checksum verification, and confirms a forbidden response for a zero-key list and an out-of-prefix HEAD. A forbidden HEAD for an absent key by itself is ambiguous. The separate policy tests establish the declared prefix scope. [S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html) · [HEAD error behavior](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html)
 
@@ -36,4 +31,4 @@ python3 scripts/gemini-physical-storage-canary.py verify \
   --run "$CANARY_RUN" --image "$CANARY_IMAGE" --evidence "$CANARY_EVIDENCE"
 ```
 
-This records fresh signer sessions before and after the write. It does not wait for natural expiry or prove cross-issuer overlap. It also leaves hosted Postgres, recovery and cross-application IAM probes to their separately approved procedures. Clean up the namespace and its separately delivered credentials through the protected path after review. No S3 cleanup is part of this canary.
+This records fresh signer sessions before and after the write. It does not wait for natural expiry or prove cross-issuer overlap. It also leaves hosted Postgres, recovery and cross-application IAM probes to their separately approved procedures. The workflow removes only Secrets it successfully created, using the recorded UID and resourceVersion for each. If creation or cleanup was uncertain, preserve the scope and reconcile the run namespace through the protected operator path. The workflow retains the namespace and Job evidence for review. No S3 cleanup is part of this canary.

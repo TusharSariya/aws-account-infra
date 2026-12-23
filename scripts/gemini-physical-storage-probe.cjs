@@ -108,6 +108,10 @@ async function probe({ run, expectedWorker, actualWorker, bucket, config, sdk, s
 
 async function main() {
   const sdk = createRequire("/app/package.json")("@aws-sdk/client-s3");
+  const runtime = await promisify(execFile)(SIGNER, ["version"], {
+    timeout: 3_000, maxBuffer: 1024, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/tmp" },
+  });
+  if (!/\b1\.8\.5\b/.test(runtime.stdout)) throw new Error("unexpected signer version");
   const sign = async (args) => {
     const { stdout } = await promisify(execFile)(SIGNER, args, {
       timeout: 10_000, maxBuffer: 8192,

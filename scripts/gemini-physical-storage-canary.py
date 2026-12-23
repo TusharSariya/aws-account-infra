@@ -15,7 +15,10 @@ from homelab_capacity.config import INVENTORY
 
 PROBE = Path(__file__).with_name("gemini-physical-storage-probe.cjs")
 WORKERS = {entry["node"]: entry for entry in INVENTORY.values()}
-IMAGE = re.compile(r"ghcr\.io/tusharsariya/gemini-studio@sha256:[0-9a-f]{64}")
+PINNED_IMAGE = (
+    "ghcr.io/tusharsariya/gemini-studio@"
+    "sha256:3f56148eb8d3e8856322d177c1e537d00a407aa59403498e14bb0e19e8578d90"
+)
 RUN = re.compile(r"[a-f0-9]{32}")
 APP = "gemini-storage-canary"
 SECRET = "gemini-active-objects"
@@ -29,7 +32,7 @@ RESULT_FLAGS = (
 
 
 def inputs(run, image):
-    if not RUN.fullmatch(run) or not IMAGE.fullmatch(image):
+    if not RUN.fullmatch(run) or image != PINNED_IMAGE:
         raise ValueError(
             "Supply a fresh 32-character run identifier and pinned private web image"
         )
@@ -62,7 +65,11 @@ def job(namespace, run, image, worker):
         "serviceAccountName": APP,
         "automountServiceAccountToken": False,
         "restartPolicy": "Never",
-        "nodeSelector": {"kubernetes.io/hostname": worker},
+        "nodeSelector": {
+            "kubernetes.io/hostname": worker,
+            "kubernetes.io/os": "linux",
+            "kubernetes.io/arch": "amd64",
+        },
         "terminationGracePeriodSeconds": 5,
         "imagePullSecrets": [{"name": "gemini-ghcr"}],
         "securityContext": {
@@ -241,6 +248,8 @@ def verify_node(worker, node):
         or node["metadata"]["uid"] != identity["node_uid"]
         or node_status["nodeInfo"]["systemUUID"].lower()
         != identity["system_uuid"].lower()
+        or node_status["nodeInfo"].get("architecture") != "amd64"
+        or node_status["nodeInfo"].get("operatingSystem") != "linux"
         or node["spec"].get("unschedulable")
         or conditions.get("Ready") != "True"
         or any(

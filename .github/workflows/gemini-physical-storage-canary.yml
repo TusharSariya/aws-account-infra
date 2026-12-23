@@ -1,0 +1,88 @@
+name: Protected Gemini physical storage canary
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Review a plan first and apply only the exact digest
+        type: choice
+        options: [plan, apply]
+        default: plan
+      run_id:
+        description: Fresh lowercase hexadecimal run identifier (32 characters)
+        required: true
+        type: string
+      endpoint_ips:
+        description: Reviewed individual AWS endpoint IPs, comma-separated
+        required: true
+        type: string
+      reviewed_digest:
+        description: Exact SHA-256 digest from the protected plan, required for apply
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+  id-token: write
+concurrency:
+  group: tofu-apply
+  cancel-in-progress: false
+jobs:
+  canary:
+    if: github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.event.repository.fork == false
+    runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
+    timeout-minutes: 12
+    environment: prod
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          tailscale: 'true'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8
+        if: runner.environment == 'github-hosted'
+        with:
+          use-cache: false
+          oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
+          audience: ${{ vars.TS_OIDC_AUDIENCE }}
+          tags: tag:github-ci
+          version: 1.102.4
+          hostname: gh-gemini-storage-canary-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: runner.environment == 'github-hosted'
+        run: sudo tailscale set --accept-routes=true --accept-dns=false
+      - run: uv run scripts/talos-ci.py setup --acceptance --checks-only
+      - name: Review or execute the physical canary
+        env:
+          TALOS_SECRETS_B64: ${{ secrets.TALOS_SECRETS_B64 }}
+          STUDIO_CANARY_CREDENTIAL_BUNDLE: ${{ secrets.GEMINI_CANARY_WEB_CREDENTIAL_BUNDLE }}
+          CANARY_PULL_TOKEN: ${{ inputs.operation == 'apply' && github.token || '' }}
+          CANARY_PULL_USER: ${{ github.actor }}
+          OPERATION: ${{ inputs.operation }}
+          RUN_ID: ${{ inputs.run_id }}
+          ENDPOINT_IPS: ${{ inputs.endpoint_ips }}
+          EXPECTED_DIGEST: ${{ inputs.reviewed_digest }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ "$OPERATION" == apply && ! "$EXPECTED_DIGEST" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "A reviewed canary plan digest is required."
+            exit 1
+          fi
+          bundle=$STUDIO_CANARY_CREDENTIAL_BUNDLE
+          pull=$CANARY_PULL_TOKEN
+          unset STUDIO_CANARY_CREDENTIAL_BUNDLE CANARY_PULL_TOKEN
+          private=$(mktemp -d "$RUNNER_TEMP/gemini-storage-canary.XXXXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          uv run scripts/talos-ci.py prepare --private "$private"
+          unset TALOS_SECRETS_B64
+          uv run scripts/talos-ci.py connect --private "$private"
+          STUDIO_CANARY_CREDENTIAL_BUNDLE="$bundle" CANARY_PULL_TOKEN="$pull" \
+            python3 scripts/gemini-physical-storage-execution.py "$OPERATION" \
+            --run "$RUN_ID" --endpoint-ips "$ENDPOINT_IPS" --expected-digest "$EXPECTED_DIGEST" \
+            --revision "$GITHUB_SHA" --kubeconfig "$private/kubeconfig" \
+            --kubectl "$HOME/.cache/aws-account-infra/talos/kubectl-v1.36.3"
