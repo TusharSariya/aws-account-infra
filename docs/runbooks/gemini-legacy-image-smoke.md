@@ -24,6 +24,13 @@ The web manifest for the monitor also matches the two-worker storage canary.
    started without its dedicated identity. Each Pod must complete with an
    exact runtime image ID and zero restarts.
 
+Cold pulls and application startup have separate budgets. The Pods can run
+for up to five minutes, including image pulls. Sync and monitor have a
+30-second local startup window and a 500m CPU limit. The workflow waits for
+all five outcomes before reporting a failure, so a slow pull on the control
+plane can finish even if another probe fails. Failure output identifies the
+Pod and a fixed diagnostic category.
+
 The workflow cleans up its own Pods before removing the run's deny policy.
 If cleanup fails, reconcile only resources with the reviewed run label and
 creation UID. Keep the deny policy until all associated Pods are gone. A
