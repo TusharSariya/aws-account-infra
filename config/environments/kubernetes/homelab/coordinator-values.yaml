@@ -12,7 +12,7 @@ subnetRouter:
 coordinator:
   serviceHost: secondary
   enabled: true
-  image: ghcr.io/tusharsariya/homelab-coordinator@sha256:6a109cb3da5e5edd280566613d903de0b2d1fcfa8329407f20d38c77ae4ceeaf
+  image: ghcr.io/tusharsariya/homelab-coordinator@sha256:50f4efece466778dda88811185119a2f225ce13ca8e82eb4bc3e0b4b4a3c137c
   imagePullSecrets:
     - name: ghcr-read
   secretName: retained-host-coordinator-secrets
