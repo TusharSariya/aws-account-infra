@@ -87,11 +87,17 @@ jobs:
           tofu test
       - name: plan
         shell: bash
+        env:
+          UNIT_ID: ${{ matrix.unit.id }}
         run: |
           set -o pipefail
+          extra=()
+          if [[ "$UNIT_ID" == aws-staging-homelab-recovery ]]; then
+            extra+=(-exclude-file=gemini-protected-addresses.txt)
+          fi
           tofu plan -input=false -no-color -lock-timeout=5m \
             -var-file="$GITHUB_WORKSPACE/${{ matrix.unit.var_file }}" \
-            -var "aws_profile=" -out=tfplan 2>&1 | tee plan.txt
+            -var "aws_profile=" "${extra[@]}" -out=tfplan 2>&1 | tee plan.txt
       - name: comment plan
         if: always()
         uses: actions/github-script@v7

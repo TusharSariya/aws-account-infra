@@ -1,0 +1,56 @@
+name: Gemini storage rollout
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Plan for review or apply a previously reviewed digest
+        type: choice
+        options: [plan, apply]
+        default: plan
+      reviewed_digest:
+        description: SHA-256 review digest from the approved plan summary
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  rollout:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[vars.CI_EXECUTOR || 'github-hosted'] }}
+    environment: prod
+    concurrency:
+      group: tofu-apply
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+      - uses: ./.github/actions/setup-opentofu
+        with:
+          tofu_version: 1.11.5
+          tofu_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ inputs.mode == 'apply' && vars.TOFU_APPLY_ROLE_ARN || vars.TOFU_PLAN_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Initialize the recovery backend
+        working-directory: live/aws/staging/workloads/homelab-recovery
+        run: tofu init -input=false -lockfile=readonly
+      - name: Review or apply the recovery plan
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          REVIEWED_DIGEST: ${{ inputs.reviewed_digest }}
+          GEMINI_ACTIVE_STORAGE: ${{ secrets.GEMINI_ACTIVE_STORAGE }}
+          GEMINI_CATALOG_BACKUP: ${{ secrets.GEMINI_CATALOG_BACKUP }}
+        run: |
+          set -o pipefail
+          python3 scripts/gemini-active-storage.py protected-rollout \
+            --mode "$MODE" --reviewed-digest "$REVIEWED_DIGEST" --revision "$GITHUB_SHA" \
+            --directory live/aws/staging/workloads/homelab-recovery \
+            --var-file "$GITHUB_WORKSPACE/config/environments/aws/staging/homelab-recovery.tfvars" \
+            | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,5 @@
+aws_s3_bucket.gemini_active
+aws_iam_policy.gemini_active
+aws_rolesanywhere_trust_anchor.gemini_active
+aws_iam_policy.gemini_catalog_backup
+aws_rolesanywhere_trust_anchor.gemini_catalog_backup

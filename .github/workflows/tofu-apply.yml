@@ -213,6 +213,9 @@ jobs:
               proxmox) extra=(-var "vm_creation_approved=true") ;;
               *) echo "Unsupported deployment cloud: $cloud" >&2; exit 1 ;;
             esac
+            if [[ "$id" == aws-staging-homelab-recovery ]]; then
+              extra+=("-exclude-file=$GITHUB_WORKSPACE/$path/gemini-protected-addresses.txt")
+            fi
             tofu -chdir="$path" apply -input=false -auto-approve -lock-timeout=60s \
               -var-file="$GITHUB_WORKSPACE/$var_file" "${extra[@]}"
             echo "::endgroup::"

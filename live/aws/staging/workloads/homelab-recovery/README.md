@@ -127,3 +127,77 @@ For rollback, switch Studio back to its retained legacy configuration and
 disable the affected profile and trust anchor through a protected plan.
 Allow existing sessions to expire before treating access as revoked. Keep the
 bucket and its versioning configuration in state.
+
+### Stage Roles Anywhere credentials offline
+
+Create separate owner-only passphrase files for each issuer and leaf. Each file
+contains one passphrase on its first line. From an offline operator session,
+issue into new directories outside the repository on encrypted storage.
+
+```sh
+python3 scripts/gemini-active-storage.py issue --role web --suffix current \
+  --directory "$CUSTODY/web" --issuer-pass-file "$PINS/web-issuer" \
+  --leaf-pass-file "$PINS/web-leaf"
+python3 scripts/gemini-active-storage.py issue --role recovery --suffix current \
+  --directory "$CUSTODY/recovery" --issuer-pass-file "$PINS/recovery-issuer" \
+  --leaf-pass-file "$PINS/recovery-leaf"
+python3 scripts/gemini-active-storage.py public-input \
+  --web-issuer "$CUSTODY/web/issuer.pem" --web-leaf "$CUSTODY/web/leaf.pem" \
+  --recovery-issuer "$CUSTODY/recovery/issuer.pem" --recovery-leaf "$CUSTODY/recovery/leaf.pem" \
+  --output "$CUSTODY/active-input.json"
+```
+
+Keep issuer keys offline. Store the recovery leaf and its separate passphrase
+in operator custody. Import only the web leaf and its corresponding signer
+into the protected web credential path when deploying it. The helper encrypts
+both keys for custody and verifies each leaf against its dedicated issuer.
+It uses 30-day leaves. Renew ahead of expiration and pass `--web-leaf` or
+`--recovery-leaf` twice to stage exact old and new subjects during rotation.
+
+After #444 and #445 approval, upload only `active-input.json` into the GitHub
+`prod` environment secret `GEMINI_ACTIVE_STORAGE`. The JSON contains public CA
+certificates, exact permitted common names and enable flags. Both profiles
+are disabled unless `public-input` receives `--enable-web` or
+`--enable-recovery`. Update the same protected input to disable issuance.
+
+Ordinary pull request plans and applies exclude active storage and catalog
+backup resources. They do not receive the protected inputs.
+
+After enrollment is authorized, dispatch **Gemini storage rollout** on
+`main` with mode `plan`. The protected job checks that effective input values
+match the environment secrets, including when either input is absent. The
+run summary lists resource addresses and actions with a review digest. Private
+plan data stays in runner scratch and is removed after the job.
+
+Review that run, then dispatch mode `apply` on `main` with its reviewed digest.
+The job builds a fresh saved plan and compares the digest, including the
+`main` revision, effective inputs and each change's before and after values.
+Unrelated changes, drift, deletions, replacements and a changed digest stop
+the rollout. After any code, input or plan change, review a new summary.
+A missing secret after provisioning cannot delete enrolled resources. Retain
+the protected inputs while those resources are enrolled.
+
+### Stage catalog backup identities
+
+Use the same offline process for private catalog backups. Issue three separate
+issuer and leaf pairs with `issue --group catalog --role writer`,
+`issue --group catalog --role monitor` and `issue --group catalog --role restore`.
+Use independent custody directories and passphrase files for each pair. Keep
+the restore key and its passphrase in operator custody.
+
+```sh
+python3 scripts/gemini-active-storage.py catalog-public-input \
+  --writer-issuer "$CUSTODY/writer/issuer.pem" --writer-leaf "$CUSTODY/writer/leaf.pem" \
+  --monitor-issuer "$CUSTODY/monitor/issuer.pem" --monitor-leaf "$CUSTODY/monitor/leaf.pem" \
+  --restore-issuer "$CUSTODY/restore/issuer.pem" --restore-leaf "$CUSTODY/restore/leaf.pem" \
+  --output "$CUSTODY/catalog-input.json"
+```
+
+Upload the catalog input as the separate `prod` environment secret
+`GEMINI_CATALOG_BACKUP` when the approved backup deployment is ready. The
+writer, monitor and restore profiles are disabled unless their individual
+`--enable-*` flags are supplied. Catalog enrollment requires
+`GEMINI_ACTIVE_STORAGE` in the same protected plan, with distinct issuers
+across all five roles. Retain both secrets while catalog backup is enrolled.
+Omitting either input cannot remove an enrolled role. Disable issuance by
+setting the relevant flag to false while keeping its public configuration.
