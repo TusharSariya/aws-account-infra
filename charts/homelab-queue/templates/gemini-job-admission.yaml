@@ -1,8 +1,15 @@
+{{- $nativeAging := .Values.batchAging.nativeGemini -}}
+{{- if and $nativeAging (not .Values.geminiJobs.enabled) -}}
+{{- fail "Native Gemini aging requires the Gemini Job admission gate" -}}
+{{- end -}}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata: {name: homelab-gemini-job-admission}
 spec:
   failurePolicy: Fail
+{{- if $nativeAging }}
+  paramKind: {apiVersion: v1, kind: ConfigMap}
+{{- end }}
   matchConstraints:
     namespaceSelector:
       matchExpressions:
@@ -32,6 +39,9 @@ spec:
     - name: managed
       expression: >-
         variables.dispatcher ||
+{{- if $nativeAging }}
+        request.userInfo.username == 'system:serviceaccount:homelab-platform:retained-host-coordinator' ||
+{{- end }}
         variables.labels.exists(k, k.startsWith('kueue.x-k8s.io/')) ||
         variables.templateLabels.exists(k, k.startsWith('kueue.x-k8s.io/')) ||
         variables.role in variables.roles
@@ -40,6 +50,51 @@ spec:
         request.operation == 'UPDATE' &&
         (has(oldObject.metadata.labels) && oldObject.metadata.labels.exists(k, k.startsWith('kueue.x-k8s.io/')) ||
          has(oldObject.spec.template.spec.serviceAccountName) && oldObject.spec.template.spec.serviceAccountName in variables.roles)
+{{- if $nativeAging }}
+    - name: agingQueues
+      expression: "['homelab-aging-primary', 'homelab-aging-secondary']"
+    - name: agingGate
+      expression: "'kueue.x-k8s.io/admission-gated-by'"
+    - name: agingController
+      expression: "'homelab.tfdraw.dev/batch-aging'"
+    - name: previousLabels
+      expression: "oldObject != null && has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}"
+    - name: previousAnnotations
+      expression: "oldObject != null && has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+    - name: jobAnnotations
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+    - name: agingQueue
+      expression: >-
+        'kueue.x-k8s.io/queue-name' in variables.labels ?
+          variables.labels['kueue.x-k8s.io/queue-name'] : ''
+    - name: previousQueue
+      expression: >-
+        'kueue.x-k8s.io/queue-name' in variables.previousLabels ?
+          variables.previousLabels['kueue.x-k8s.io/queue-name'] : ''
+    - name: agingOwner
+      expression: >-
+        request.operation == 'UPDATE' &&
+        request.userInfo.username == 'system:serviceaccount:homelab-platform:retained-host-coordinator' &&
+        has(oldObject.spec.suspend) && oldObject.spec.suspend &&
+        object.spec == oldObject.spec &&
+        oldObject.metadata.uid == params.data.jobUID &&
+        variables.agingQueue in variables.agingQueues && variables.agingQueue == params.data.queue &&
+        variables.agingGate in variables.previousAnnotations &&
+        variables.previousAnnotations[variables.agingGate] == variables.agingController
+    - name: agingTransition
+      expression: >-
+        variables.agingOwner && (
+          (variables.previousQueue == 'homelab-background' &&
+           variables.jobAnnotations == variables.previousAnnotations &&
+           variables.labels.all(k, k == 'kueue.x-k8s.io/queue-name' ||
+             (k in variables.previousLabels && variables.labels[k] == variables.previousLabels[k])) &&
+           variables.previousLabels.all(k, k in variables.labels)) ||
+          (variables.previousQueue == variables.agingQueue &&
+           variables.labels == variables.previousLabels && !(variables.agingGate in variables.jobAnnotations) &&
+           variables.jobAnnotations.all(k, k in variables.previousAnnotations &&
+             variables.jobAnnotations[k] == variables.previousAnnotations[k]) &&
+           variables.previousAnnotations.all(k, k == variables.agingGate || k in variables.jobAnnotations)))
+{{- end }}
   validations:
     - expression: >-
         !(variables.managed || variables.wasManaged) ||
@@ -49,7 +104,12 @@ spec:
          'app' in variables.labels && variables.labels['app'] == variables.role &&
          'app' in variables.templateLabels && variables.templateLabels['app'] == variables.role &&
          variables.queueKeys.all(k, k in variables.labels) &&
-         variables.labels['kueue.x-k8s.io/queue-name'] == 'homelab-background' &&
+         (variables.labels['kueue.x-k8s.io/queue-name'] == 'homelab-background'
+{{- if $nativeAging }}
+          || variables.agingTransition ||
+          (variables.agingQueue in variables.agingQueues && variables.agingQueue == variables.previousQueue)
+{{- end }}
+         ) &&
          variables.labels['kueue.x-k8s.io/priority-class'] == 'homelab-compute')
       message: Native compute Jobs must use the Gemini background queue, standard priority, a stable name and a matching worker identity.
     - expression: >-
@@ -58,16 +118,29 @@ spec:
          has(object.spec.suspend) && object.spec.suspend &&
          variables.labels.all(k, !k.startsWith('kueue.x-k8s.io/') || k in variables.queueKeys) &&
          variables.templateLabels.all(k, !k.startsWith('kueue.x-k8s.io/')) &&
-         (!has(object.metadata.annotations) || object.metadata.annotations.all(k, !k.startsWith('kueue.x-k8s.io/'))) &&
+         (!has(object.metadata.annotations) || object.metadata.annotations.all(k,
+           !k.startsWith('kueue.x-k8s.io/')
+{{- if $nativeAging }}
+           || (k == variables.agingGate && object.metadata.annotations[k] == variables.agingController)
+{{- end }}
+         )) &&
          (!has(object.spec.template.metadata) || !has(object.spec.template.metadata.annotations) ||
           object.spec.template.metadata.annotations.all(k, !k.startsWith('kueue.x-k8s.io/'))))
       message: Job admission must be enabled. Only the Gemini dispatcher may submit suspended Jobs without prebuilt reservations or Pod queue labels.
     - expression: >-
         !(variables.managed || variables.wasManaged) || request.operation != 'UPDATE' ||
+{{- if $nativeAging }}
+        variables.agingTransition ||
+{{- end }}
         (variables.wasManaged && variables.managed &&
          has(oldObject.metadata.labels) && variables.queueKeys.all(k, k in oldObject.metadata.labels &&
            k in variables.labels && variables.labels[k] == oldObject.metadata.labels[k]) &&
-         (variables.kueue ||
+         (variables.kueue
+{{- if $nativeAging }}
+          && (variables.jobAnnotations == variables.previousAnnotations ||
+             (!(variables.agingGate in variables.previousAnnotations) && !(variables.agingGate in variables.jobAnnotations)))
+{{- end }}
+         ||
           (object.spec == oldObject.spec && object.metadata.labels == oldObject.metadata.labels &&
            (has(object.metadata.annotations) == has(oldObject.metadata.annotations)) &&
            (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations))))
@@ -109,7 +182,39 @@ kind: ValidatingAdmissionPolicyBinding
 metadata: {name: homelab-gemini-job-admission}
 spec:
   policyName: homelab-gemini-job-admission
+{{- if $nativeAging }}
+  paramRef:
+    name: homelab-native-aging-grant
+    namespace: homelab-services
+    parameterNotFoundAction: Deny
+{{- end }}
   validationActions: [Deny]
+{{- if $nativeAging }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: homelab-native-aging-grant, namespace: homelab-services}
+{{- $grant := lookup "v1" "ConfigMap" "homelab-services" "homelab-native-aging-grant" }}
+data: {{ if $grant }}{{ $grant.data | toJson }}{{ else }}{jobUID: "", workloadUID: "", queue: ""}{{ end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: retained-host-native-aging, namespace: homelab-services}
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, patch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [homelab-native-aging-grant]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: retained-host-native-aging, namespace: homelab-services}
+subjects: [{kind: ServiceAccount, name: retained-host-coordinator, namespace: homelab-platform}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: retained-host-native-aging}
+{{- end }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

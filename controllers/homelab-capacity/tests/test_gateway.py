@@ -349,8 +349,11 @@ def test_concurrent_spa_asset_burst_succeeds_without_drops():
         def log_message(self, *_args):
             pass
 
-    backend = ThreadingHTTPServer(("127.0.0.1", 0), AssetBackend)
-    backend.request_queue_size = 128
+    class AssetServer(ThreadingHTTPServer):
+        # The constructor uses this setting when it starts listening.
+        request_queue_size = 128
+
+    backend = AssetServer(("127.0.0.1", 0), AssetBackend)
     threading.Thread(target=backend.serve_forever, daemon=True).start()
     server = gateway(backend.server_address)
     try:

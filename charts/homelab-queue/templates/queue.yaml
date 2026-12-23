@@ -2,6 +2,11 @@
        lookup keeps the current quotas through upgrades. New installs start closed. */ -}}
 {{- $existing := lookup "kueue.x-k8s.io/v1beta2" "ClusterQueue" "" "homelab-compute" -}}
 {{- $quotas := dict -}}
+{{- $borrowing := dict -}}
+{{- $shared := .Values.batchAging.sharedCohort -}}
+{{- if and $shared (not (and .Values.batchAging.nativeGemini .Values.interactiveHeadroom.flavorsEnabled .Values.dynamic .Values.power.enabled)) -}}
+{{- fail "Shared batch capacity requires native Job authorization, interactive headroom and dynamic retained workers" -}}
+{{- end -}}
 {{- $protected := .Values.interactiveHeadroom.flavorsEnabled -}}
 {{- if and $protected (not .Values.dynamic) -}}
 {{- fail "Protected flavors require dynamic quotas" -}}
@@ -11,6 +16,12 @@
 {{- range $flavor := $group.flavors -}}
 {{- range $resource := $flavor.resources -}}
 {{- $_ := set $quotas (printf "%s/%s" $flavor.name $resource.name) $resource.nominalQuota -}}
+{{- if $shared -}}
+{{- if and (not (hasSuffix "-protected" $flavor.name)) (ne (toString $resource.nominalQuota) "0") -}}
+{{- fail "Close all existing standard nominal quotas before staging the shared Cohort" -}}
+{{- end -}}
+{{- $_ := set $borrowing (printf "%s/%s" $flavor.name $resource.name) ($resource.borrowingLimit | default "0") -}}
+{{- end -}}
 {{- end -}}{{- end -}}{{- end -}}
 {{- end -}}
 apiVersion: v1
@@ -65,6 +76,9 @@ apiVersion: kueue.x-k8s.io/v1beta2
 kind: ClusterQueue
 metadata: {name: homelab-compute}
 spec:
+{{- if $shared }}
+  cohortName: homelab-batch-capacity
+{{- end }}
 {{- if .Values.power.enabled }}
   admissionChecksStrategy:
     admissionChecks:
@@ -107,12 +121,28 @@ spec:
           resources:
             - name: cpu
               nominalQuota: {{ if $.Values.dynamic }}{{ get $quotas (printf "%s/cpu" $flavor) | default "0" | quote }}{{ else }}{{ $.Values.cpu | quote }}{{ end }}
+{{- if $shared }}
+              borrowingLimit: {{ if hasSuffix "-protected" $flavor }}"0"{{ else }}{{ get $borrowing (printf "%s/cpu" $flavor) | default "0" | quote }}{{ end }}
+              lendingLimit: "0"
+{{- end }}
             - name: memory
               nominalQuota: {{ if $.Values.dynamic }}{{ get $quotas (printf "%s/memory" $flavor) | default "0" | quote }}{{ else }}{{ $.Values.memory }}{{ end }}
+{{- if $shared }}
+              borrowingLimit: {{ if hasSuffix "-protected" $flavor }}"0"{{ else }}{{ get $borrowing (printf "%s/memory" $flavor) | default "0" | quote }}{{ end }}
+              lendingLimit: "0"
+{{- end }}
             - name: ephemeral-storage
               nominalQuota: {{ if $.Values.dynamic }}{{ get $quotas (printf "%s/ephemeral-storage" $flavor) | default "0" | quote }}{{ else }}{{ $.Values.scratch }}{{ end }}
+{{- if $shared }}
+              borrowingLimit: {{ if hasSuffix "-protected" $flavor }}"0"{{ else }}{{ get $borrowing (printf "%s/ephemeral-storage" $flavor) | default "0" | quote }}{{ end }}
+              lendingLimit: "0"
+{{- end }}
             - name: pods
               nominalQuota: {{ if $.Values.dynamic }}{{ get $quotas (printf "%s/pods" $flavor) | default "0" | quote }}{{ else }}"100"{{ end }}
+{{- if $shared }}
+              borrowingLimit: {{ if hasSuffix "-protected" $flavor }}"0"{{ else }}{{ get $borrowing (printf "%s/pods" $flavor) | default "0" | quote }}{{ end }}
+              lendingLimit: "0"
+{{- end }}
 {{- end }}
 ---
 apiVersion: kueue.x-k8s.io/v1beta2

@@ -1,0 +1,82 @@
+{{- if .Values.batchAging.sharedCohort }}
+{{- $resources := list "cpu" "memory" "ephemeral-storage" "pods" }}
+{{- $flavors := dict "primary" "homelab-worker" "secondary" "homelab-secondary" }}
+{{- $cohort := lookup "kueue.x-k8s.io/v1beta2" "Cohort" "" "homelab-batch-capacity" }}
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: Cohort
+metadata: {name: homelab-batch-capacity}
+spec:
+{{- if $cohort }}
+  resourceGroups: {{ $cohort.spec.resourceGroups | toJson }}
+{{- else }}
+  resourceGroups:
+    - coveredResources: {{ $resources | toJson }}
+      flavors:
+{{- range $flavor := $flavors }}
+        - name: {{ $flavor }}
+          resources:
+{{- range $resource := $resources }}
+            - {name: {{ $resource }}, nominalQuota: "0"}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $worker, $flavor := $flavors }}
+{{- $name := printf "homelab-aging-%s" $worker }}
+{{- $lane := lookup "kueue.x-k8s.io/v1beta2" "ClusterQueue" "" $name }}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata: {name: {{ $name }}}
+spec:
+  cohortName: homelab-batch-capacity
+  stopPolicy: {{ if $lane }}{{ $lane.spec.stopPolicy | default "None" }}{{ else }}Hold{{ end }}
+  queueingStrategy: BestEffortFIFO
+  preemption:
+    withinClusterQueue: Never
+    reclaimWithinCohort: Never
+    borrowWithinCohort: {policy: Never}
+  namespaceSelector:
+    matchLabels: {kubernetes.io/metadata.name: homelab-services}
+  admissionChecksStrategy:
+    admissionChecks: [{name: homelab-host-ready}]
+{{- if $lane }}
+  resourceGroups: {{ $lane.spec.resourceGroups | toJson }}
+{{- else }}
+  resourceGroups:
+    - coveredResources: {{ $resources | toJson }}
+      flavors:
+        - name: {{ $flavor }}
+          resources:
+{{- range $resource := $resources }}
+            - {name: {{ $resource }}, nominalQuota: "0", borrowingLimit: "0"}
+{{- end }}
+{{- end }}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata: {name: {{ $name }}, namespace: homelab-services}
+spec: {clusterQueue: {{ $name }}}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: retained-host-aging-quota}
+rules:
+  - apiGroups: [kueue.x-k8s.io]
+    resources: [cohorts, clusterqueues]
+    verbs: [list]
+  - apiGroups: [kueue.x-k8s.io]
+    resources: [cohorts]
+    resourceNames: [homelab-batch-capacity]
+    verbs: [get, patch]
+  - apiGroups: [kueue.x-k8s.io]
+    resources: [clusterqueues]
+    resourceNames: [homelab-aging-primary, homelab-aging-secondary]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: retained-host-aging-quota}
+subjects: [{kind: ServiceAccount, name: retained-host-coordinator, namespace: homelab-platform}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: retained-host-aging-quota}
+{{- end }}
