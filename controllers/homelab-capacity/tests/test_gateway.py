@@ -921,6 +921,11 @@ def test_warm_chat_navigation_does_not_extend_idle_and_drain_rejects_writes():
         server.activity.chat_drain = "closing"
         assert request("POST", "/api/chat/completions") == 503
         assert server.activity.begins == 2
+        server.activity.chat_drain = "startup:test"
+        assert request("POST", "/api/chat/completions") == 503
+        assert request("GET", "/") == 503
+        assert request("GET", "/_power/healthz") == 200
+        assert server.activity.begins == 2
         assert received == ["/", "/api/v1/auths/update/timezone", "/api/chat/completions"]
     finally:
         server.shutdown()
