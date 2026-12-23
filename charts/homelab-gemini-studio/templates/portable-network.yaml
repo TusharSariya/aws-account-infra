@@ -1,0 +1,46 @@
+{{- if .Values.portable }}
+{{- range $app := list "gemini-studio" "gemini-generation" "gemini-sync-owner" "gemini-compression" "gemini-sync" }}
+{{- $web := eq $app "gemini-studio" }}
+{{- $generation := eq $app "gemini-generation" }}
+{{- $remote := eq $app "gemini-sync-owner" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: {{ $app }}}
+spec:
+  podSelector: {matchLabels: {app: {{ $app }}}}
+  policyTypes: [Ingress, Egress]
+  {{- if $web }}
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: gemini-gateway}}}]
+      ports: [{port: 3000}, {port: 3001}]
+    - from:
+        - podSelector: {matchLabels: {app: gemini-compression}}
+        - podSelector: {matchLabels: {app: gemini-sync}}
+      ports: [{port: 3002}]
+  {{- else if or $generation $remote }}
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: gemini-studio}}}]
+      ports: [{port: {{ ternary 3004 8080 $generation }}}]
+  {{- end }}
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    {{- if or $web $generation $remote }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+      ports: [{port: 443}, {port: 5432}]
+    {{- end }}
+    {{- if $web }}
+    - to: [{podSelector: {matchLabels: {app: gemini-generation}}}]
+      ports: [{port: 3004}]
+    - to: [{podSelector: {matchLabels: {app: gemini-sync-owner}}}]
+      ports: [{port: 8080}]
+    {{- else if not (or $generation $remote) }}
+    - to: [{podSelector: {matchLabels: {app: gemini-studio}}}]
+      ports: [{port: 3002}]
+    {{- end }}
+{{- end }}
+{{- end }}

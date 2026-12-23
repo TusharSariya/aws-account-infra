@@ -18,3 +18,26 @@ resources:
   sync:
     requests: {cpu: 250m, memory: 512Mi}
     limits: {cpu: "1", memory: 2Gi}
+
+# Portable templates are staged with zero foreground replicas and no submitted Jobs.
+portable: false
+portableRelease:
+  # Record the candidate release separately from the active legacy gitlink.
+  sourceRevision: ""
+  images: {}
+  resources:
+    web:
+      requests: {cpu: 500m, memory: 1Gi, ephemeral-storage: 3Gi}
+      limits: {cpu: "2", memory: 4Gi, ephemeral-storage: 4Gi}
+    generation:
+      requests: {cpu: 500m, memory: 1Gi, ephemeral-storage: 1Gi}
+      limits: {cpu: "2", memory: 4Gi, ephemeral-storage: 2Gi}
+    remote:
+      requests: {cpu: 250m, memory: 512Mi, ephemeral-storage: 1Gi}
+      limits: {cpu: "1", memory: 2Gi, ephemeral-storage: 2Gi}
+    compression:
+      requests: {cpu: "2", memory: 2Gi, ephemeral-storage: 2Gi}
+      limits: {cpu: "4", memory: 6Gi, ephemeral-storage: 4Gi}
+    sync:
+      requests: {cpu: 250m, memory: 512Mi, ephemeral-storage: 1Gi}
+      limits: {cpu: "1", memory: 2Gi, ephemeral-storage: 2Gi}

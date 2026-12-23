@@ -1,0 +1,213 @@
+{{- if .Values.portable }}
+{{- if or (not .Values.enabled) .Values.migration .Values.compact .Values.expose .Values.syncEnabled .Values.megaCmd }}
+{{- fail "Portable staging requires an enabled release with all legacy modes and ingress disabled" }}
+{{- end }}
+{{- $release := .Values.portableRelease }}
+{{- if not (regexMatch "^[a-f0-9]{40}$" $release.sourceRevision) }}
+{{- fail "Supply the reviewed portable Studio source revision" }}
+{{- end }}
+{{- $images := $release.images }}
+{{- $pins := list }}
+{{- range $role := list "web" "generation" "compression" "sync" }}
+{{- $image := required (printf "Missing portable %s image" $role) (index $images $role) }}
+{{- if not (regexMatch "^ghcr[.]io/tusharsariya/gemini-studio@sha256:[a-f0-9]{64}$" $image) }}
+{{- fail (printf "Pin a private digest for the portable %s image" $role) }}
+{{- end }}
+{{- $pins = append $pins $image }}
+{{- end }}
+{{- if ne (len (uniq $pins)) 4 }}
+{{- fail "The four Studio image roles must have distinct digests" }}
+{{- end }}
+{{- range $role := list "web" "generation" "remote" "compression" "sync" }}
+{{- $resources := index $release.resources $role }}
+{{- range $key := list "cpu" "memory" "ephemeral-storage" }}
+{{- $_ := required (printf "Missing portable %s %s request" $role $key) (index $resources.requests $key) }}
+{{- $_ := required (printf "Missing portable %s %s limit" $role $key) (index $resources.limits $key) }}
+{{- end }}
+{{- end }}
+{{- range $app := list "gemini-studio" "gemini-generation" "gemini-sync-owner" "gemini-compression" "gemini-sync" }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: {{ $app }}}
+automountServiceAccountToken: false
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gemini-background-jobs
+  annotations:
+    homelab.tfdraw.dev/studio-source-revision: {{ $release.sourceRevision | quote }}
+data:
+  compression.yaml: |
+{{ include "studio.portable.job" (dict "app" "gemini-compression" "role" "compression" "image" $images.compression "script" "cluster/worker.ts" "urlKey" "STUDIO_URL" "batchKey" "STUDIO_CODEC_BATCH_MAX" "deadline" 600 "resources" $release.resources.compression) | indent 4 }}
+  sync.yaml: |
+{{ include "studio.portable.job" (dict "app" "gemini-sync" "role" "sync" "image" $images.sync "script" "cluster/sync-worker.ts" "urlKey" "STUDIO_BACKGROUND_URL" "batchKey" "STUDIO_SYNC_BATCH_MAX" "deadline" 600 "resources" $release.resources.sync) | indent 4 }}
+{{- range $role, $app := dict "web" "gemini-studio" "generation" "gemini-generation" "remote" "gemini-sync-owner" }}
+{{- $web := eq $role "web" }}
+{{- $generation := eq $role "generation" }}
+{{- $remote := eq $role "remote" }}
+{{- $objects := ternary "gemini-generation-active-objects" "gemini-active-objects" $generation }}
+{{- $port := ternary 3000 (ternary 3004 8080 $generation) $web }}
+{{- $labels := dict "app" $app "queue" (ternary "" "homelab-interactive" $remote) "priority" "homelab-interactive" }}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ $app }}}
+spec:
+  selector: {app: {{ $app }}}
+  ports:
+    - {name: http, port: {{ $port }}}
+    {{- if $web }}
+    - {name: activity, port: 3001}
+    - {name: jobs, port: 3002}
+    {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $app }}
+  labels:
+{{ include "studio.portable.labels" $labels | indent 4 }}
+  annotations:
+    homelab.tfdraw.dev/studio-source-revision: {{ $release.sourceRevision | quote }}
+spec:
+  replicas: 0
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: {{ $app }}}
+  template:
+    metadata:
+      labels:
+{{ include "studio.portable.labels" $labels | indent 8 }}
+    spec:
+      serviceAccountName: {{ $app }}
+      automountServiceAccountToken: false
+      imagePullSecrets: [{name: gemini-ghcr}]
+      {{- if not $remote }}
+      priorityClassName: homelab-nonpreempting
+      {{- end }}
+      nodeSelector:
+        homelab.tfdraw.dev/stateless-compute: "true"
+        homelab.tfdraw.dev/gemini-studio-owner: "true"
+      terminationGracePeriodSeconds: 60
+      securityContext:
+{{ include "studio.portable.podSecurity" . | indent 8 }}
+      containers:
+        - name: {{ $role }}
+          image: {{ index $images (ternary "sync" $role $remote) | quote }}
+          resources:
+{{ index $release.resources $role | toYaml | indent 12 }}
+          securityContext:
+{{ include "studio.portable.containerSecurity" . | indent 12 }}
+          readinessProbe:
+            httpGet: {path: {{ ternary "/health" "/ready" $remote }}, port: {{ $port }}}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: {{ ternary "/health" "/live" $remote }}, port: {{ $port }}}
+            initialDelaySeconds: 45
+          env:
+            - {name: STUDIO_STATE_BACKEND, value: durable}
+            - name: STUDIO_DATABASE_URL
+              valueFrom: {secretKeyRef: {name: {{ $app }}-database, key: url}}
+            - {name: STUDIO_DATABASE_CA_FILE, value: /database/ca.crt}
+            - name: STUDIO_OWNER_GENERATION
+              valueFrom:
+                fieldRef: {fieldPath: "metadata.annotations['homelab.tfdraw.dev/gemini-owner-generation']"}
+            {{- if $web }}
+            - name: STUDIO_PREVIOUS_GENERATION
+              valueFrom:
+                fieldRef: {fieldPath: "metadata.annotations['homelab.tfdraw.dev/gemini-previous-generation']"}
+            {{- end }}
+            {{- if not $remote }}
+            - name: STUDIO_GENERATION_TOKEN
+              valueFrom: {secretKeyRef: {name: gemini-generation-api, key: token}}
+            {{- end }}
+            {{- if $web }}
+            - {name: STUDIO_BACKGROUND_MODE, value: admitted}
+            - name: STUDIO_CODEC_BACKGROUND_TOKEN
+              valueFrom: {secretKeyRef: {name: gemini-background, key: compression}}
+            - name: STUDIO_SYNC_BACKGROUND_TOKEN
+              valueFrom: {secretKeyRef: {name: gemini-background, key: sync}}
+            - {name: STUDIO_ORIGIN, value: "https://gemini.tail2f646b.ts.net"}
+            - {name: STUDIO_GENERATION_URL, value: "http://gemini-generation:3004"}
+            - {name: SYNC_URL, value: "http://gemini-sync-owner:8080"}
+            - {name: SYNC_ENABLED, value: "1"}
+            - {name: JXL_CACHE_DIR, value: /cache}
+            {{- end }}
+            {{- if not $remote }}
+            - name: STUDIO_DURABLE_S3_BUCKET
+              valueFrom: {secretKeyRef: {name: {{ $objects }}, key: bucket}}
+            - {name: AWS_REGION, value: us-east-1}
+            - {name: AWS_CONFIG_FILE, value: /objects/config}
+            - {name: AWS_EC2_METADATA_DISABLED, value: "true"}
+            {{- end }}
+            {{- if $generation }}
+            - {name: GOOGLE_GENAI_USE_ENTERPRISE, value: "true"}
+            - {name: GOOGLE_APPLICATION_CREDENTIALS, value: /identity/adc.json}
+            - name: GOOGLE_CLOUD_PROJECT
+              valueFrom: {configMapKeyRef: {name: gemini-generation-federation, key: project}}
+            {{- end }}
+            {{- if or $web $remote }}
+            - name: SYNC_TOKEN
+              valueFrom: {secretKeyRef: {name: gemini-transfer, key: token}}
+            {{- end }}
+            {{- if $remote }}
+            - {name: MEGA_CMD, value: "1"}
+            - {name: S3_REGION, value: us-east-1}
+            - {name: S3_PREFIX, value: v1}
+            - {name: AWS_CONFIG_FILE, value: /remote/config}
+            - {name: AWS_EC2_METADATA_DISABLED, value: "true"}
+            - name: S3_BUCKET
+              valueFrom: {secretKeyRef: {name: gemini-remote, key: bucket}}
+            {{- end }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: database, mountPath: /database, readOnly: true}
+            {{- if $web }}
+            - {name: cache, mountPath: /cache}
+            {{- end }}
+            {{- if not $remote }}
+            - {name: objects, mountPath: /objects, readOnly: true}
+            {{- end }}
+            {{- if $generation }}
+            - {name: identity, mountPath: /identity, readOnly: true}
+            {{- end }}
+            {{- if $remote }}
+            - {name: remote, mountPath: /remote, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 512Mi}
+        - name: database
+          secret:
+            secretName: {{ $app }}-database
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- if $web }}
+        - name: cache
+          emptyDir: {sizeLimit: 2Gi}
+        {{- end }}
+        {{- if not $remote }}
+        - name: objects
+          secret:
+            secretName: {{ $objects }}
+            defaultMode: 0440
+            items:
+              - {key: config, path: config}
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+        {{- end }}
+        {{- if $generation }}
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken: {audience: gemini-studio, expirationSeconds: 3600, path: token}
+              - configMap: {name: gemini-generation-federation}
+        {{- end }}
+        {{- if $remote }}
+        - name: remote
+          secret: {secretName: gemini-remote, defaultMode: 0440}
+        {{- end }}
+{{- end }}
+{{- end }}
