@@ -17,7 +17,7 @@ NAMESPACE = "homelab-services"
 
 
 class Target(NamedTuple):
-    secret: str
+    resource: str
     mount: str
     profile: str
     role: str
@@ -88,7 +88,7 @@ def secret_manifest(target, bundle):
     ).encode()
     return {
         "apiVersion": "v1", "kind": "Secret", "type": "Opaque",
-        "metadata": {"name": selected.secret, "namespace": NAMESPACE},
+        "metadata": {"name": selected.resource, "namespace": NAMESPACE},
         "data": {field: base64.b64encode(value).decode() for field, value in {
             "bucket": selected.bucket.encode(), "config": config,
             selected.certificate_file: cert, selected.key_file: key,
@@ -124,7 +124,7 @@ def main():
     except (ValueError, OSError, subprocess.SubprocessError):
         print("Studio credential validation or API request failed. No credential data was logged.", file=sys.stderr)
         return 1
-    print(f"Studio credential {args.operation} completed for {ROLES[args.target].secret}")
+    print(f"Studio credential {args.operation} completed for {ROLES[args.target].resource}")
     return 0
 
 
