@@ -83,7 +83,7 @@ class Fixture:
         queue = "interactive" if interactive else "standard"
         pod["metadata"]["labels"] = {
             "kueue.x-k8s.io/queue-name": queue,
-            "kueue.x-k8s.io/workload-priority-class": queue,
+            "kueue.x-k8s.io/priority-class": queue,
         }
         return pod
 

@@ -16,16 +16,16 @@ spec:
     - expression: >-
         has(object.metadata.labels) &&
         'kueue.x-k8s.io/queue-name' in object.metadata.labels &&
-        'kueue.x-k8s.io/workload-priority-class' in object.metadata.labels &&
+        'kueue.x-k8s.io/priority-class' in object.metadata.labels &&
         (object.metadata.labels['kueue.x-k8s.io/queue-name'] == 'standard' &&
-        object.metadata.labels['kueue.x-k8s.io/workload-priority-class'] == 'standard' ||
+        object.metadata.labels['kueue.x-k8s.io/priority-class'] == 'standard' ||
         object.metadata.labels['kueue.x-k8s.io/queue-name'] == 'interactive' &&
-        object.metadata.labels['kueue.x-k8s.io/workload-priority-class'] == 'interactive' &&
+        object.metadata.labels['kueue.x-k8s.io/priority-class'] == 'interactive' &&
         (request.operation == 'CREATE' &&
         request.userInfo.username == 'system:serviceaccount:homelab-jobs:interactive' ||
         request.operation == 'UPDATE' &&
         oldObject.metadata.labels['kueue.x-k8s.io/queue-name'] == 'interactive' &&
-        oldObject.metadata.labels['kueue.x-k8s.io/workload-priority-class'] == 'interactive'))
+        oldObject.metadata.labels['kueue.x-k8s.io/priority-class'] == 'interactive'))
       message: Interactive class requires the interactive producer and queue labels must match
     - expression: >-
         (has(object.metadata.labels) &&
