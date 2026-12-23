@@ -175,6 +175,12 @@ started = copy.deepcopy(previous)
 started['spec']['replicas'] = 1
 started['spec']['template']['spec']['nodeSelector']['kubernetes.io/hostname'] = 'talos-worker-02'
 case('coordinator can pin a stopped grouped Chat to its retained worker', started, True, coordinator, previous)
+mutated = copy.deepcopy(started)
+mutated['spec']['template']['metadata']['labels']['kueue.x-k8s.io/managed'] = 'true'
+mutated['spec']['template']['metadata']['annotations'] = {'kueue.x-k8s.io/pod-suspending-parent': 'deployment'}
+case('Deployment webhook markers may default during the first Chat startup', mutated, True, coordinator, previous)
+mutated['spec']['template']['metadata']['annotations']['arbitrary'] = 'unexpected'
+case('coordinator cannot change unrelated template metadata while pinning Chat', mutated, False, coordinator, previous)
 case('an untrusted actor cannot pin grouped Chat at startup', started, False,
      dict(app_request, operation='UPDATE'), previous)
 for field, value in (

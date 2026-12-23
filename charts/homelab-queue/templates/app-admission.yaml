@@ -46,6 +46,18 @@ spec:
       expression: >-
         (has(request.userInfo.groups) && 'system:masters' in request.userInfo.groups) ||
         request.userInfo.username == 'system:serviceaccount:argocd:argocd-application-controller'
+    - name: oldTemplateLabels
+      expression: >-
+        request.operation == 'UPDATE' && has(oldObject.spec.template.metadata.labels) ?
+        oldObject.spec.template.metadata.labels : {}
+    - name: oldTemplateAnnotations
+      expression: >-
+        request.operation == 'UPDATE' && has(oldObject.spec.template.metadata.annotations) ?
+        oldObject.spec.template.metadata.annotations : {}
+    - name: templateAnnotations
+      expression: "has(object.spec.template.metadata.annotations) ? object.spec.template.metadata.annotations : {}"
+    # The Deployment webhook can materialize only these two Kueue markers
+    # on the first startup of a previously stopped template.
     - name: chatStartup
       expression: >-
         request.operation == 'UPDATE' &&
@@ -53,7 +65,16 @@ spec:
         object.metadata.name == 'open-webui' && variables.app == 'open-webui' &&
         oldObject.spec.replicas == 0 && object.spec.replicas == 1 &&
         has(oldObject.metadata.labels) && variables.metadataLabels == oldObject.metadata.labels &&
-        object.spec.template.metadata == oldObject.spec.template.metadata &&
+        dyn(object.spec.template.metadata).all(k, k in ['labels', 'annotations'] ||
+          (k in dyn(oldObject.spec.template.metadata) && dyn(object.spec.template.metadata)[k] == dyn(oldObject.spec.template.metadata)[k])) &&
+        dyn(oldObject.spec.template.metadata).all(k, k in ['labels', 'annotations'] || k in dyn(object.spec.template.metadata)) &&
+        variables.oldTemplateLabels.all(k, k in variables.labels && variables.labels[k] == variables.oldTemplateLabels[k]) &&
+        variables.labels.all(k, k in variables.oldTemplateLabels ||
+          (k == 'kueue.x-k8s.io/managed' && variables.labels[k] == 'true')) &&
+        variables.oldTemplateAnnotations.all(k,
+          k in variables.templateAnnotations && variables.templateAnnotations[k] == variables.oldTemplateAnnotations[k]) &&
+        variables.templateAnnotations.all(k, k in variables.oldTemplateAnnotations ||
+          (k == 'kueue.x-k8s.io/pod-suspending-parent' && variables.templateAnnotations[k] == 'deployment')) &&
         has(object.spec.template.spec.nodeSelector) && has(oldObject.spec.template.spec.nodeSelector) &&
         'kubernetes.io/hostname' in object.spec.template.spec.nodeSelector &&
         object.spec.template.spec.nodeSelector == {
