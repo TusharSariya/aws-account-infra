@@ -236,3 +236,10 @@ class ActiveStorageTest(unittest.TestCase):
         self.assertIn("outside the reviewed storage rollout", result.stderr)
         self.assertEqual(calls, ["plan True False", "show True False"])
         self.assertNotIn("unrelated", result.stdout)
+
+    def test_initial_versioned_bucket_is_reported(self):
+        address = "aws_s3_bucket.gemini_active[0]"
+        result, calls = self.protected_run(self.input, ["create"], address=address)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"`create` `{address}`", result.stdout)
+        self.assertEqual(calls, ["plan True False", "show True False"])

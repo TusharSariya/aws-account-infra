@@ -184,7 +184,7 @@ SAFE_ACTIONS = {("create",), ("update",)}
 
 
 def protected_address(address):
-    match = re.fullmatch(r'(aws_[a-z_]+)\.(gemini_active|gemini_catalog_backup)\[(0|"[a-z]+")\]', address)
+    match = re.fullmatch(r'(aws_[a-z0-9_]+)\.(gemini_active|gemini_catalog_backup)\[(0|"[a-z]+")\]', address)
     if not match:
         return False
     resource, kind, index = match.groups()
