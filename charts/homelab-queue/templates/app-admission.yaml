@@ -31,7 +31,8 @@ spec:
     - name: app
       expression: "'app' in variables.labels ? variables.labels['app'] : ''"
     - name: interactive
-      expression: "variables.app in ['open-webui', 'litellm', 'gemini-studio', 'gemini-generation']"
+      expression: >-
+        variables.app in {{ include "homelab-queue.interactive-apps" $ }}
     - name: expectedQueue
       expression: "variables.interactive ? 'homelab-interactive' : 'homelab-background'"
     - name: expectedPriority

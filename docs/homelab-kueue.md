@@ -53,9 +53,18 @@ toleration match. Standard work uses the remaining flavor and can still
 prefer an awake worker when it fits there.
 
 Deploy the alias-aware coordinator before introducing the closed protected
-flavors. Keep the per-worker profiles empty until the installed producer
-policy authorizes the protected toleration, including wildcard restrictions
-and direct binding controls. Before assigning measured profiles, verify
+flavors. The flavor opt-in installs admission policies for Pod and producer
+templates, including native Jobs and ARC runner templates. A trusted release
+may add the exact toleration to an approved interactive Deployment. Its
+Deployment and ReplicaSet controllers carry it through to the Pod. The
+policies reject the reserved key and matching wildcard tolerations for
+standard work. Argo's plain-Pod admission checks the generated Pod before
+Kueue can reserve capacity for it.
+
+Keep per-worker profiles empty while verifying the policies and supported
+producers. Inspect or drain queued work created before the policy was
+installed because Kubernetes does not revalidate existing objects. Verify
+the existing direct Workload and binding controls. Before assigning measured profiles, verify
 the actual startup requests and peaks, class-aware wake and feasibility,
 large waiting work, and allowed overflow on worker 01. The initial sizing
 and fixture evidence are tracked in #459 and #492.
