@@ -42,6 +42,9 @@ class CredentialDeliveryTests(unittest.TestCase):
             "generation": ("gemini-generation-active-objects", "/objects", "default", "tls.crt", "tls.key"),
             "writer": ("gemini-backup-writer", "/backup-identity", "profile studio-backup", "tls.crt", "tls.key"),
             "monitor": ("gemini-recovery-monitor", "/recovery-identity", "profile studio-backup", "tls.crt", "tls.key"),
+            "portable-writer": ("gemini-portable-backup-writer", "/writer", "profile studio-backup", "tls.crt", "tls.key"),
+            "portable-verifier": ("gemini-portable-backup-verifier", "/verifier", "profile studio-backup",
+                                  "tls.crt", "tls.key"),
             "archive": ("gemini-portable-archive", "/archive", "default", "cert.pem", "key.pem"),
         }
         self.assertEqual(set(delivery.ROLES), set(expected))
