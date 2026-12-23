@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""Render protected-runner canary fixtures or verify their offline evidence."""
+
+import argparse
+import ipaddress
+import json
+from pathlib import Path
+import re
+import sys
+
+# Resolve the checked-in worker identity contract without initializing a client.
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "controllers/homelab-capacity/src"))
+from homelab_capacity.config import INVENTORY
+
+PROBE = Path(__file__).with_name("gemini-physical-storage-probe.cjs")
+WORKERS = {entry["node"]: entry for entry in INVENTORY.values()}
+IMAGE = re.compile(r"ghcr\.io/tusharsariya/gemini-studio@sha256:[0-9a-f]{64}")
+RUN = re.compile(r"[a-f0-9]{32}")
+APP = "gemini-storage-canary"
+SECRET = "gemini-active-objects"
+RESULT_FLAGS = (
+    "exactVersion",
+    "integrity",
+    "freshSession",
+    "listDenied",
+    "outsidePrefixRefused",
+)
+
+
+def inputs(run, image):
+    if not RUN.fullmatch(run) or not IMAGE.fullmatch(image):
+        raise ValueError(
+            "Supply a fresh 32-character run identifier and pinned private web image"
+        )
+    return f"{APP}-{run[:16]}"
+
+
+def egress_ips(ips):
+    addresses = {ipaddress.ip_address(ip) for ip in ips}
+    if not 1 <= len(addresses) <= 32 or any(
+        not ip.is_global or ip.is_multicast for ip in addresses
+    ):
+        raise ValueError("Supply reviewed individual public endpoint IPs")
+    return sorted(f"{ip}/{ip.max_prefixlen}" for ip in addresses)
+
+
+def obj(api, kind, name, namespace=None, **fields):
+    meta = {"name": name}
+    if namespace is not None:
+        meta["namespace"] = namespace
+    return {"apiVersion": api, "kind": kind, "metadata": meta, **fields}
+
+
+def job_name(worker):
+    return APP + "-" + worker.rsplit("-", 1)[-1]
+
+
+def job(namespace, run, image, worker):
+    selector = {"app": APP, "canary-run": run}
+    pod = {
+        "serviceAccountName": APP,
+        "automountServiceAccountToken": False,
+        "restartPolicy": "Never",
+        "nodeSelector": {"kubernetes.io/hostname": worker},
+        "terminationGracePeriodSeconds": 5,
+        "imagePullSecrets": [{"name": "gemini-ghcr"}],
+        "securityContext": {
+            "runAsNonRoot": True,
+            "runAsUser": 1000,
+            "runAsGroup": 1000,
+            "fsGroup": 1000,
+            "seccompProfile": {"type": "RuntimeDefault"},
+        },
+        "containers": [
+            {
+                "name": "canary",
+                "image": image,
+                "command": ["node", "/canary/gemini-physical-storage-probe.cjs"],
+                "resources": {
+                    "requests": {
+                        "cpu": "50m",
+                        "memory": "96Mi",
+                        "ephemeral-storage": "8Mi",
+                    },
+                    "limits": {
+                        "cpu": "500m",
+                        "memory": "192Mi",
+                        "ephemeral-storage": "32Mi",
+                    },
+                },
+                "securityContext": {
+                    "allowPrivilegeEscalation": False,
+                    "readOnlyRootFilesystem": True,
+                    "capabilities": {"drop": ["ALL"]},
+                },
+                "env": [
+                    {"name": "CANARY_RUN", "value": run},
+                    {"name": "EXPECTED_NODE", "value": worker},
+                    {
+                        "name": "SCHEDULED_NODE",
+                        "valueFrom": {
+                            "fieldRef": {
+                                "apiVersion": "v1",
+                                "fieldPath": "spec.nodeName",
+                            }
+                        },
+                    },
+                    {
+                        "name": "CANARY_BUCKET",
+                        "valueFrom": {
+                            "secretKeyRef": {"name": SECRET, "key": "bucket"}
+                        },
+                    },
+                    {"name": "AWS_EC2_METADATA_DISABLED", "value": "true"},
+                    {"name": "HOME", "value": "/tmp"},
+                ],
+                "volumeMounts": [
+                    {"name": "probe", "mountPath": "/canary", "readOnly": True},
+                    {"name": "objects", "mountPath": "/objects", "readOnly": True},
+                    {"name": "tmp", "mountPath": "/tmp"},
+                ],
+            }
+        ],
+        "volumes": [
+            {"name": "probe", "configMap": {"name": APP}},
+            {
+                "name": "objects",
+                "secret": {
+                    "secretName": SECRET,
+                    "defaultMode": 0o440,
+                    "items": [
+                        {"key": name, "path": name}
+                        for name in ("config", "tls.crt", "tls.key")
+                    ],
+                },
+            },
+            {"name": "tmp", "emptyDir": {"sizeLimit": "8Mi"}},
+        ],
+    }
+    return obj(
+        "batch/v1",
+        "Job",
+        job_name(worker),
+        namespace,
+        spec={
+            "activeDeadlineSeconds": 100,
+            "backoffLimit": 0,
+            "parallelism": 1,
+            "completions": 1,
+            "template": {"metadata": {"labels": selector}, "spec": pod},
+        },
+    )
+
+
+def render(run, image, ips, phase, nodes=None):
+    namespace = inputs(run, image)
+    if phase == "jobs":
+        if not nodes or set(nodes) != set(WORKERS):
+            raise ValueError("Preflight requires both worker snapshots")
+        for worker in WORKERS:
+            verify_node(worker, nodes[worker])
+        return {
+            "apiVersion": "v1",
+            "kind": "List",
+            "items": [job(namespace, run, image, worker) for worker in WORKERS],
+        }
+    addresses = egress_ips(ips)
+    ns = obj("v1", "Namespace", namespace)
+    ns["metadata"]["labels"] = {"pod-security.kubernetes.io/enforce": "restricted"}
+    deny = obj(
+        "networking.k8s.io/v1",
+        "NetworkPolicy",
+        "deny-by-default",
+        namespace,
+        spec={
+            "podSelector": {},
+            "policyTypes": ["Ingress", "Egress"],
+        },
+    )
+    allow = obj(
+        "networking.k8s.io/v1",
+        "NetworkPolicy",
+        "canary-egress",
+        namespace,
+        spec={
+            "podSelector": {"matchLabels": {"app": APP, "canary-run": run}},
+            "policyTypes": ["Egress"],
+            "egress": [
+                {
+                    "to": [
+                        {
+                            "namespaceSelector": {
+                                "matchLabels": {
+                                    "kubernetes.io/metadata.name": "kube-system"
+                                }
+                            },
+                            "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+                        }
+                    ],
+                    "ports": [
+                        {"protocol": protocol, "port": 53}
+                        for protocol in ("UDP", "TCP")
+                    ],
+                },
+                {
+                    "to": [{"ipBlock": {"cidr": address}} for address in addresses],
+                    "ports": [{"protocol": "TCP", "port": 443}],
+                },
+            ],
+        },
+    )
+    sa = obj("v1", "ServiceAccount", APP, namespace, automountServiceAccountToken=False)
+    code = obj(
+        "v1",
+        "ConfigMap",
+        APP,
+        namespace,
+        immutable=True,
+        data={PROBE.name: PROBE.read_text()},
+    )
+    return {
+        "apiVersion": "v1",
+        "kind": "List",
+        "items": [
+            ns,
+            deny,
+            allow,
+            sa,
+            code,
+        ],
+    }
+
+
+def verify_node(worker, node):
+    identity = WORKERS[worker]
+    node_status = node["status"]
+    conditions = {c["type"]: c["status"] for c in node_status["conditions"]}
+    if (
+        node["metadata"]["name"] != worker
+        or node["metadata"]["uid"] != identity["node_uid"]
+        or node_status["nodeInfo"]["systemUUID"].lower()
+        != identity["system_uuid"].lower()
+        or node["spec"].get("unschedulable")
+        or conditions.get("Ready") != "True"
+        or any(
+            conditions.get(c) != "False"
+            for c in ("MemoryPressure", "DiskPressure", "PIDPressure")
+        )
+    ):
+        raise ValueError("Retained worker identity or readiness did not verify")
+
+
+def verify(run, image, evidence):
+    namespace = inputs(run, image)
+    if set(evidence) != set(WORKERS):
+        raise ValueError("Evidence requires both retained workers")
+    digest = image.split("@", 1)[1]
+    for worker in WORKERS:
+        packet = evidence[worker]
+        node, fixture, pod, result = (
+            packet[key] for key in ("node", "job", "pod", "result")
+        )
+        verify_node(worker, node)
+        metadata, owner = pod["metadata"], fixture["metadata"]
+        actual_job = fixture["spec"]["template"]
+        expected_job = job(namespace, run, image, worker)["spec"]["template"]
+        mounted_probe = packet["probe"]
+        if (
+            mounted_probe["metadata"]["name"] != APP
+            or mounted_probe["metadata"]["namespace"] != namespace
+            or mounted_probe.get("immutable") is not True
+            or mounted_probe["data"] != {PROBE.name: PROBE.read_text()}
+        ):
+            raise ValueError("Protected fixture code did not verify")
+        expected_container = expected_job["spec"]["containers"][0]
+        job_container = actual_job["spec"]["containers"][0]
+        pod_container = pod["spec"]["containers"][0]
+        for container in (job_container, pod_container):
+            if any(
+                container.get(field) != expected_container[field]
+                for field in ("name", "image", "command", "env", "volumeMounts")
+            ):
+                raise ValueError(
+                    "Protected fixture command or credentials did not verify"
+                )
+        if (
+            owner["name"] != job_name(worker)
+            or owner["namespace"] != namespace
+            or not owner.get("uid")
+            or not any(
+                c.get("type") == "Complete" and c.get("status") == "True"
+                for c in fixture["status"].get("conditions", [])
+            )
+            or not set(expected_job["metadata"]["labels"].items())
+            <= set(actual_job["metadata"]["labels"].items())
+            or actual_job["spec"]["nodeSelector"]
+            != expected_job["spec"]["nodeSelector"]
+            or actual_job["spec"]["serviceAccountName"] != APP
+            or metadata["namespace"] != namespace
+            or not any(
+                ref.get("kind") == "Job"
+                and ref.get("controller") is True
+                and ref.get("uid") == owner["uid"]
+                for ref in metadata.get("ownerReferences", [])
+            )
+            or pod["spec"]["nodeName"] != worker
+            or pod["spec"]["serviceAccountName"] != APP
+            or pod["spec"].get("automountServiceAccountToken") is not False
+            or pod["status"]["phase"] != "Succeeded"
+        ):
+            raise ValueError("Protected fixture placement or completion did not verify")
+        containers = pod["status"]["containerStatuses"]
+        if (
+            len(containers) != 1
+            or containers[0]["name"] != "canary"
+            or containers[0]["imageID"].rsplit("@", 1)[-1] != digest
+            or pod["spec"]["containers"][0]["image"] != image
+            or containers[0]["state"]["terminated"]["exitCode"] != 0
+        ):
+            raise ValueError("Pinned canary execution did not verify")
+        if (
+            set(result) != {"run", "worker", *RESULT_FLAGS}
+            or result["run"] != run
+            or result["worker"] != worker
+            or any(result.get(flag) is not True for flag in RESULT_FLAGS)
+        ):
+            raise ValueError("Canary did not produce complete aggregate evidence")
+    return {
+        "verifiedWorkerCount": len(WORKERS),
+        "versionIntegrityAndFreshSessions": True,
+        "scopeProbesRefused": True,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("render", "verify"):
+        p = sub.add_parser(name)
+        p.add_argument("--run", required=True)
+        p.add_argument("--image", required=True)
+    sub.choices["render"].add_argument(
+        "--phase", choices=("setup", "jobs"), required=True
+    )
+    sub.choices["render"].add_argument("--endpoint-ip", action="append", default=[])
+    sub.choices["render"].add_argument("--workers", type=Path)
+    sub.choices["verify"].add_argument("--evidence", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        if args.command == "render":
+            result = render(
+                args.run,
+                args.image,
+                args.endpoint_ip,
+                args.phase,
+                json.loads(args.workers.read_text()) if args.workers else None,
+            )
+        else:
+            result = verify(args.run, args.image, json.loads(args.evidence.read_text()))
+    except (ValueError, AttributeError, TypeError, OSError, KeyError, IndexError):
+        print("Invalid or incomplete physical storage canary input.", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
