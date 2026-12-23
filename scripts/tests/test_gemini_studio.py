@@ -284,6 +284,20 @@ def test_full_backup_uses_legacy_claim_and_independent_read_only_monitor():
     assert monitor["nodeSelector"] == {"node-role.kubernetes.io/control-plane": ""}
     assert not monitor["automountServiceAccountToken"]
     assert [v["secret"]["secretName"] for v in monitor["volumes"]] == ["gemini-recovery-monitor"]
+    sync = docs["Deployment", "gemini-sync"]["spec"]["template"]["spec"]
+    assert {v["secret"]["secretName"] for v in sync["volumes"] if "secret" in v} == {
+        "gemini-remote", "gemini-backup-writer"
+    }
+    for pod, name, root in (
+        (monitor, "gemini-recovery-monitor", "/recovery-identity"),
+        (sync, "gemini-backup-writer", "/backup-identity"),
+    ):
+        env = {entry["name"]: entry for entry in pod["containers"][0]["env"]}
+        assert env["STUDIO_BACKUP_BUCKET"]["valueFrom"]["secretKeyRef"] == {"name": name, "key": "bucket"}
+        assert env["STUDIO_BACKUP_AWS_CONFIG"]["value"] == f"{root}/config"
+        assert env["STUDIO_BACKUP_AWS_REGION"]["value"] == "us-east-1"
+    assert "STUDIO_BACKUP_AWS_CONFIG" not in str(web)
+
     assert json.loads(docs["ConfigMap", "gemini-full-backup"]["data"]["recovery-config.json"]) == {
         "source_revision": full["sourceRevision"],
         "infrastructure_revision": full["infrastructureRevision"],

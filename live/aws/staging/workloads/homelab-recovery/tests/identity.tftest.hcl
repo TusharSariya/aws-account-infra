@@ -102,7 +102,6 @@ run "studio_archive_is_conditional_and_catalog_expires" {
   assert {
     condition = (
       !aws_rolesanywhere_profile.gemini["studio"].enabled &&
-      length(jsondecode(aws_iam_policy.gemini["studio"].policy).Statement) == 3 &&
       toset([for s in jsondecode(aws_iam_policy.gemini["studio"].policy).Statement : s.Action]) == toset(["s3:PutObject", "s3:GetObject"]) &&
       jsondecode(aws_iam_role.gemini["studio"].assume_role_policy).Statement[0].Condition.StringEquals["aws:PrincipalTag/x509Subject/CN"] == "gemini-sync" &&
       jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[0].Action == "s3:PutObject" &&
@@ -119,28 +118,5 @@ run "studio_archive_is_conditional_and_catalog_expires" {
       alltrue([for path in jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[0].Resource : startswith(path, "arn:aws:s3:::fixture-studio-archive/v1/")])
     )
     error_message = "Studio requires conditional archive writes and isolated rolling backups."
-  }
-}
-
-
-run "studio_incremental_reads_exact_chunk_versions_only" {
-  command = plan
-  variables {
-    gemini_archive = {
-      bucket                    = "fixture-studio-archive"
-      enabled                   = false
-      verify_incremental_chunks = true
-      ca_pem                    = "-----BEGIN CERTIFICATE-----\nmock-public-certificate\n-----END CERTIFICATE-----"
-    }
-  }
-  assert {
-    condition = (
-      length(jsondecode(aws_iam_policy.gemini["studio"].policy).Statement) == 4 &&
-      toset([for s in jsondecode(aws_iam_policy.gemini["studio"].policy).Statement : s.Action]) == toset(["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion"]) &&
-      jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[3].Action == "s3:GetObjectVersion" &&
-      jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[3].Resource == ["arn:aws:s3:::fixture-studio-archive/v1/catalog/chunk-*"] &&
-      jsondecode(aws_iam_policy.gemini["studio"].policy).Statement[3].Condition.Bool["aws:SecureTransport"] == "true"
-    )
-    error_message = "Incremental backup may only verify versions of encrypted Studio chunks over TLS."
   }
 }

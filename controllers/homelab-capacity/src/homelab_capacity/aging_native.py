@@ -117,3 +117,42 @@ def native_handoff(kube, workload, grant, worker):
         kube.guarded("jobs", job, patch)
         return "released"
     return None
+
+
+def release_standard_job(kube, fitting):
+    """Release the first fitting gated Job in ordinary queue order."""
+    for workload in fitting:
+        meta = workload["metadata"]
+        if (
+            meta.get("namespace") != NAMESPACE
+            or workload["spec"].get("queueName") != BACKGROUND
+            or meta.get("annotations", {}).get(GATE_ANNOTATION) != ADMISSION_GATE
+        ):
+            continue
+        owner = job_owner(workload)
+        if not owner:
+            continue
+        job = kube.get("jobs", owner["name"], NAMESPACE)
+        source = job["metadata"]
+        if (
+            source.get("uid") != owner["uid"]
+            or source.get("deletionTimestamp")
+            or source.get("labels", {}).get(QUEUE_LABEL) != BACKGROUND
+            or source.get("annotations", {}).get(GATE_ANNOTATION) != ADMISSION_GATE
+            or job["spec"]["template"]["spec"].get("serviceAccountName") not in ROLES
+            or job["spec"].get("suspend") is not True
+        ):
+            continue
+        kube.guarded(
+            "jobs",
+            job,
+            [
+                {
+                    "op": "remove",
+                    "path": "/metadata/annotations/"
+                    + GATE_ANNOTATION.replace("/", "~1"),
+                }
+            ],
+        )
+        return "ordinary-released"
+    return None

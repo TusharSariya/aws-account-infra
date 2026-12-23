@@ -410,3 +410,55 @@ def test_duplicate_cron_pass_cannot_submit_another_role_in_same_window():
         == "submitted_or_existing"
     )
     assert len(kube.creates) == 2
+
+
+def test_native_gate_requires_cohort_policy_and_does_not_submit_during_grant():
+    kube = FixtureKube()
+    kube.settings["nativeAging"] = True
+    with pytest.raises(d.DispatcherBlocked, match="Native aging gate is not ready"):
+        kube.tick(compression=100)
+    kube.objects[d.CLUSTER_QUEUE]["spec"]["cohortName"] = "homelab-batch-capacity"
+    kube.objects[d.BINDING]["spec"]["paramRef"] = {
+        "name": "homelab-native-aging-grant",
+        "namespace": d.NAMESPACE,
+        "parameterNotFoundAction": "Deny",
+    }
+    kube.objects[d.POLICY]["spec"]["variables"] = [{"name": "standardRelease"}]
+    kube.objects[d.GRANT_PATH] = {
+        "data": {
+            "jobUID": "job",
+            "workloadUID": "work",
+            "queue": "homelab-aging-secondary",
+        }
+    }
+    assert kube.tick(compression=100)["reason"] == "no_eligible_demand"
+    assert kube.creates == []
+    kube.objects[d.GRANT_PATH]["data"] = dict.fromkeys(
+        ("jobUID", "workloadUID", "queue"), ""
+    )
+    assert kube.tick(compression=100)["reason"] == "submitted_or_existing"
+    assert (
+        kube.creates[0]["metadata"]["annotations"][d.GATE_ANNOTATION]
+        == d.ADMISSION_GATE
+    )
+
+
+def test_existing_intent_does_not_change_gate_after_uncertain_create():
+    kube = FixtureKube()
+    kube.drop_create = True
+    with pytest.raises(TimeoutError):
+        kube.tick(compression=100)
+    kube.settings["nativeAging"] = True
+    kube.objects[d.CLUSTER_QUEUE]["spec"]["cohortName"] = "homelab-batch-capacity"
+    kube.objects[d.BINDING]["spec"]["paramRef"] = {
+        "name": "homelab-native-aging-grant",
+        "namespace": d.NAMESPACE,
+        "parameterNotFoundAction": "Deny",
+    }
+    kube.objects[d.POLICY]["spec"]["variables"] = [{"name": "standardRelease"}]
+    kube.objects[d.GRANT_PATH] = {
+        "data": dict.fromkeys(("jobUID", "workloadUID", "queue"), "")
+    }
+    with pytest.raises(d.DispatcherBlocked, match="Unconfirmed expired"):
+        kube.tick(compression=100, advance=60)
+    assert len(kube.creates) == 1
