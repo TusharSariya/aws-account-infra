@@ -16,6 +16,7 @@ from pathlib import Path
 import yaml
 
 import chat_cutover as cutover
+import gemini_portable_release as studio
 from main_cluster_guard import SERVICE_HOST, service_node
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,9 +45,14 @@ def transferred(root=TF):
     return units
 
 
-def application(unit, sha, *, grouped=False):
+def application(unit, sha, *, grouped=False, portable_studio=False):
+    require(
+        not portable_studio or unit == "gemini",
+        "Portable Studio is a Gemini release mode",
+    )
     require(re.fullmatch("[0-9a-f]{40}", sha), "Expected a full Git SHA")
-    obj = yaml.safe_load((ARGO / "applications" / (unit + ".yaml")).read_text())
+    template = "gemini-portable" if portable_studio else unit
+    obj = yaml.safe_load((ARGO / "applications" / (template + ".yaml")).read_text())
     obj["spec"]["source"]["targetRevision"] = sha
     if grouped:
         require(unit == "llm-chat", "Only Chat has a runtime-managed hostname")
@@ -71,6 +77,8 @@ def application(unit, sha, *, grouped=False):
         },
         "Unsafe Application settings",
     )
+    if portable_studio:
+        studio.verify_policy(application(unit, sha), obj)
     return obj
 
 
@@ -139,11 +147,9 @@ def documents(data):
     return docs
 
 
-def render(unit):
-    source = application(unit, "0" * 40)["spec"]["source"]
+def render_source(source, values):
     chart = ROOT / source["path"]
-    values = chart / source["helm"]["valueFiles"][0]
-    docs = documents(
+    return documents(
         run(
             "helm",
             "template",
@@ -155,6 +161,61 @@ def render(unit):
             str(values),
         )
     )
+
+
+def gemini_values():
+    source = application("gemini", "0" * 40)["spec"]["source"]
+    return ROOT / source["path"] / source["helm"]["valueFiles"][0]
+
+
+def preview_studio(values_path, artifacts_path, *, review_path=None, plan_path=None):
+    values = yaml.safe_load(values_path.read_text())
+    require(
+        values.get("portable") is True,
+        "Expected explicitly selected portable Studio mode",
+    )
+    revision = run("git", "-C", str(ROOT), "rev-parse", "HEAD").decode().strip()
+    gitlink = (
+        run("git", "-C", str(ROOT), "ls-tree", revision, "apps/platform/gemini-studio")
+        .decode()
+        .split()
+    )
+    require(
+        len(gitlink) == 4
+        and gitlink[:2] == ["160000", "commit"]
+        and gitlink[3] == "apps/platform/gemini-studio",
+        "Missing private Studio source gitlink",
+    )
+    studio.verify_artifacts(values, json.loads(artifacts_path.read_text()), gitlink[2])
+    desired = application("gemini", revision, portable_studio=True)
+    studio.verify_render(render_source(desired["spec"]["source"], values_path), values)
+    if review_path:
+        require(
+            not review_path.is_relative_to(ROOT) and not plan_path.is_relative_to(ROOT),
+            "Use private evidence and plan paths outside the checkout",
+        )
+        review = json.loads(review_path.read_text())
+        saved_plan = plan_path.read_bytes()
+        plan = json.loads(
+            run("tofu", "-chdir=" + str(TF), "show", "-json", str(plan_path))
+        )
+        require(
+            saved_plan == plan_path.read_bytes(),
+            "Saved plan changed during verification",
+        )
+        studio.verify_plan(revision, review, saved_plan, plan)
+        frozen = studio.verify_frozen(**review["frozen"])
+        require(
+            {name: list(binding) for name, binding in frozen.items()}
+            == review["originalBindings"],
+            "Rollback claims differ from the pre-release inventory",
+        )
+
+
+def render(unit):
+    source = application(unit, "0" * 40)["spec"]["source"]
+    values = ROOT / source["path"] / source["helm"]["valueFiles"][0]
+    docs = render_source(source, values)
     rules = next(
         o["rules"]
         for o in yaml.safe_load_all((ARGO / "destination.yaml").read_text())
@@ -594,6 +655,11 @@ def prepare(private, summary, credentials):
     units = transferred()
     if not units:
         return []
+    if "gemini" in units:
+        require(
+            not yaml.safe_load(gemini_values().read_text()).get("portable"),
+            "Portable Studio production sync requires a separately protected cutover",
+        )
     require(
         os.environ.get("GITHUB_ACTIONS") == "true"
         and os.environ["GITHUB_REPOSITORY"] == REPO,
@@ -786,9 +852,40 @@ if __name__ == "__main__":
     parser.add_argument("unit", choices=UNITS)
     parser.add_argument("--backup", type=Path)
     parser.add_argument("--verified-data", type=Path)
+    parser.add_argument("--portable-values", type=Path)
+    parser.add_argument("--portable-artifacts", type=Path)
+    parser.add_argument("--portable-review", type=Path)
+    parser.add_argument("--portable-plan", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
-    if args.backup and args.verified_data:
+    if any(
+        (
+            args.portable_values,
+            args.portable_artifacts,
+            args.portable_review,
+            args.portable_plan,
+        )
+    ):
+        if (
+            args.unit != "gemini"
+            or not (args.portable_values and args.portable_artifacts)
+            or bool(args.portable_review) != bool(args.portable_plan)
+            or args.backup
+            or args.verified_data
+        ):
+            parser.error(
+                "Portable preview requires Gemini, candidate values and private artifact metadata"
+            )
+        preview_studio(
+            args.portable_values.resolve(),
+            args.portable_artifacts.resolve(),
+            review_path=args.portable_review.resolve()
+            if args.portable_review
+            else None,
+            plan_path=args.portable_plan.resolve() if args.portable_plan else None,
+        )
+        print("Portable Studio artifact and manifest preview passed")
+    elif args.backup and args.verified_data:
         backup(args.unit, args.backup.resolve(), args.verified_data.resolve())
     elif args.backup or args.verified_data:
         parser.error("Backup needs both a new private directory and a verified export")
