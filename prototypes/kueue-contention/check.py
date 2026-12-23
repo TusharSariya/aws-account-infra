@@ -333,6 +333,7 @@ class Fixture:
                 (
                     "enabled=true,portable=true,migration=false,compact=false,interactiveHeadroom=true",
                     "expose=false,syncEnabled=false,megaCmd=false",
+                    "fullBackup.enabled=false,fullBackup.incremental=false",
                     "portableRelease.sourceRevision=" + "1" * 40,
                     *pins,
                 )

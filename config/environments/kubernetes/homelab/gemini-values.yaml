@@ -7,9 +7,15 @@ expose: true
 syncEnabled: true
 megaCmd: true
 compressionReplicas: 2
+# Filled by scripts/gemini-fullbackup-fill.py; see docs/runbooks/gemini-studio.md.
 fullBackup:
-  enabled: false
-  incremental: false
+  enabled: true
+  incremental: true
+  recipient: "age12r4q4rggvjk2rdqjlx6dkcgrqnyc3h6h02eel3wnddesx3hgavjqezdwmk"
+  maxBytes: "1700000000"
+  sourceRevision: 8ea88dea3f17ff441afa37abe425d9636397ac29
+  infrastructureRevision: 97de095f4ae9e9f95072a4e881171cedd1b13284
+  configRevision: 38e88a85b4fa232e610203ab2d0b938b033e55ca52720bff454f81ad39f54ddd
 sourceRevision: 8ea88dea3f17ff441afa37abe425d9636397ac29
 images:
   web: ghcr.io/tusharsariya/gemini-studio@sha256:9b0aaca6b03673226a5f1066ae8081bb58a7cd993810368e3c3b6299eab825c9
