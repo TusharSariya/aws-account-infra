@@ -384,9 +384,12 @@ class Platform:
         entries = {e["object"]["metadata"]["name"]: e for e in record["objects"]}
         # The other worker may now own the pair. Never replay its old replicas.
         if any(e.get("portable") for e in entries.values()):
-            if not placement.deployments(objects):
+            chat_deployments = placement.deployments(objects)
+            if not chat_deployments:
                 raise RuntimeError("Chat rollback requires a reconciled power journal")
-            if placement.owner(objects) != host:
+            # Queued Chat starts from gateway demand after power restoration.
+            # Restore observes readiness before the host-ready check can admit it.
+            if placement.grouped(chat_deployments) or placement.owner(objects) != host:
                 entries = {k: e for k, e in entries.items() if not e.get("portable")}
         # Start every independent chain before waiting on any one service.
         # Reconciliation observes readiness without a serial 20-second wait per

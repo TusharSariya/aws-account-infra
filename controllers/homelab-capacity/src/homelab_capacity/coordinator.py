@@ -766,6 +766,9 @@ class Coordinator:
                     chat.enabled(gateway)
                     and lease["metadata"].get("annotations", {}).get(chat.DRAIN)
                     and self.states[target].phase not in {"draining", "stopping"}
+                    and not (
+                        gateway["name"] == chat.GATEWAY and placement.startup_fenced(self)
+                    )
                 ):
                     chat.set_drain(self.kube, lease, "")
                 activity = float(
