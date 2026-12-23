@@ -39,3 +39,15 @@ coordinator:
       provider: tinytuya
       address: ''
       outlets: []
+geminiDispatcher:
+  enabled: false
+  image: ''
+  imagePullSecrets: []
+  backlogSecret: gemini-backlog-observer
+  templateUID: ''
+  studioRevision: ''
+  templateSha256: {}
+  maxOutstanding:
+    compression: 2
+    sync: 1
+  potentialProfiles: {}

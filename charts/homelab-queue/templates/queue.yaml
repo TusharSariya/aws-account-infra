@@ -2,6 +2,10 @@
        lookup keeps the current quotas through upgrades. New installs start closed. */ -}}
 {{- $existing := lookup "kueue.x-k8s.io/v1beta2" "ClusterQueue" "" "homelab-compute" -}}
 {{- $quotas := dict -}}
+{{- $protected := .Values.interactiveHeadroom.flavorsEnabled -}}
+{{- if and $protected (not .Values.dynamic) -}}
+{{- fail "Protected flavors require dynamic quotas" -}}
+{{- end -}}
 {{- if and .Values.dynamic $existing -}}
 {{- range $group := $existing.spec.resourceGroups -}}
 {{- range $flavor := $group.flavors -}}
@@ -37,6 +41,25 @@ metadata: {name: homelab-host-ready}
 spec:
   controllerName: homelab.tfdraw.dev/retained-host-power
 {{- end }}
+{{- if $protected }}
+{{- $nodes := dict "homelab-worker" .Values.worker }}
+{{- if .Values.power.enabled }}
+{{- $_ := set $nodes "homelab-secondary" "talos-worker-02" }}
+{{- end }}
+{{- range $flavor, $node := $nodes }}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata: {name: {{ $flavor }}-protected}
+spec:
+  nodeLabels:
+    kubernetes.io/hostname: {{ $node }}
+  nodeTaints:
+    - key: homelab.tfdraw.dev/interactive-headroom
+      value: "true"
+      effect: NoSchedule
+{{- end }}
+{{- end }}
 ---
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: ClusterQueue
@@ -71,6 +94,13 @@ spec:
 {{- if .Values.preferWorker02 }}{{ $order = reverse $order }}{{ end }}
 {{- else if .Values.preferWorker02 }}
 {{- fail "Worker 02 requires both retained flavors" }}
+{{- end }}
+{{- if $protected }}
+{{- $protectedOrder := list }}
+{{- range $flavor := $order }}
+{{- $protectedOrder = append $protectedOrder (printf "%s-protected" $flavor) }}
+{{- end }}
+{{- $order = concat $protectedOrder $order }}
 {{- end }}
 {{- range $flavor := $order }}
         - name: {{ $flavor }}

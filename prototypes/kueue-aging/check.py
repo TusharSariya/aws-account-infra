@@ -11,7 +11,10 @@ QUEUE = "kueue.x-k8s.io/queue-name"
 PRIORITY = "kueue.x-k8s.io/priority-class"
 GATE = "kueue.x-k8s.io/admission-gated-by"
 CONTROLLER = "homelab.tfdraw.dev/batch-aging"
+ACTOR = "aging-coordinator"
+PEER = "aging-peer"
 WORKER = "aging.fixture/worker"
+INTERACTIVE_TAINT = "homelab.tfdraw.dev/interactive-headroom"
 IMAGE = (
     "registry.k8s.io/kueue/kueue:v0.19.6@"
     "sha256:b0f5a48116f3576d8f23189a183123a63ea4d6ea2bc41250aa43750508b064c8"
@@ -25,6 +28,7 @@ PROTECTION = ("24", "40Gi", "20Gi", "1")
 STANDARD_REMAINDER = ("6", "24Gi", "60Gi", "69")
 INTERACTIVE = ("2", "4Gi", "4Gi", "4")
 ZERO = ("0",) * 4
+INTERACTIVE_ALIASES = {f"{flavor}-protected": flavor for flavor in CAPACITY}
 
 
 def resource_group(flavor_quotas, **limits):
@@ -84,6 +88,19 @@ def queue(name, nominals, borrowing, *, lending=None):
                 **({"lendingLimit": lending} if lending else {}),
             ),
         },
+    )
+
+
+def standard_queue(protected=False):
+    alias_quota = dict.fromkeys(INTERACTIVE_ALIASES, INTERACTIVE)
+    base_limits = dict.fromkeys(INTERACTIVE_ALIASES, ZERO) | CAPACITY
+    if protected:
+        base_limits["aging-02"] = STANDARD_REMAINDER
+    return queue(
+        "standard",
+        alias_quota | dict.fromkeys(CAPACITY, ZERO),
+        base_limits,
+        lending=dict.fromkeys(base_limits, ZERO),
     )
 
 
@@ -194,11 +211,20 @@ class Cluster:
             QUEUE: lane,
             PRIORITY: "interactive" if lane == "interactive" else "standard",
         }
+        if lane == "interactive":
+            pod["spec"]["tolerations"] = [
+                {
+                    "key": INTERACTIVE_TAINT,
+                    "operator": "Equal",
+                    "value": "true",
+                    "effect": "NoSchedule",
+                }
+            ]
         if gate:
             pod["metadata"]["annotations"] = {GATE: CONTROLLER}
         return pod
 
-    def guarded_pod_patch(self, name, uid, path, value, *, check=True):
+    def guarded_pod_patch(self, name, uid, path, value, *, actor=ACTOR, check=True):
         pod = self.get("pod", name, "-n", NAMESPACE)
         operations = [
             {"op": "test", "path": "/metadata/uid", "value": uid},
@@ -218,6 +244,8 @@ class Cluster:
             "-n",
             NAMESPACE,
             "--type=json",
+            "--as",
+            f"system:serviceaccount:{NAMESPACE}:{actor}",
             "-p",
             json.dumps(operations),
             check=check,
@@ -275,16 +303,71 @@ def uid_policy():
                     }
                 ],
             },
+            "variables": [
+                {
+                    "name": "oldProtected",
+                    "expression": (
+                        f"oldObject != null && has(oldObject.metadata.labels) && "
+                        f"'{QUEUE}' in oldObject.metadata.labels && "
+                        f"oldObject.metadata.labels['{QUEUE}'] == 'protected'"
+                    ),
+                },
+                {
+                    "name": "newProtected",
+                    "expression": (
+                        f"has(object.metadata.labels) && '{QUEUE}' in object.metadata.labels && "
+                        f"object.metadata.labels['{QUEUE}'] == 'protected'"
+                    ),
+                },
+                {
+                    "name": "selected",
+                    "expression": (
+                        "oldObject != null && has(oldObject.metadata.uid) && "
+                        "oldObject.metadata.uid == params.data.uid"
+                    ),
+                },
+                {
+                    "name": "coordinator",
+                    "expression": (
+                        f"request.userInfo.username == 'system:serviceaccount:{NAMESPACE}:{ACTOR}'"
+                    ),
+                },
+                {
+                    "name": "oldGated",
+                    "expression": (
+                        f"oldObject != null && has(oldObject.metadata.annotations) && "
+                        f"'{GATE}' in oldObject.metadata.annotations && "
+                        f"oldObject.metadata.annotations['{GATE}'] == '{CONTROLLER}'"
+                    ),
+                },
+                {
+                    "name": "newGated",
+                    "expression": (
+                        f"has(object.metadata.annotations) && '{GATE}' in object.metadata.annotations && "
+                        f"object.metadata.annotations['{GATE}'] == '{CONTROLLER}'"
+                    ),
+                },
+            ],
             "validations": [
                 {
                     "expression": (
-                        f"!has(object.metadata.labels) || !('{QUEUE}' in object.metadata.labels) || "
-                        f"object.metadata.labels['{QUEUE}'] != 'protected' || "
-                        "(oldObject != null && has(oldObject.metadata.uid) && "
-                        "oldObject.metadata.uid == params.data.uid)"
+                        "!variables.newProtected || (variables.selected && "
+                        "(variables.oldProtected || (variables.coordinator && "
+                        "variables.oldGated && variables.newGated)))"
                     ),
-                    "message": "protected queue is exclusive to the selected producer UID",
-                }
+                    "message": "protected queue is exclusive to the selected producer UID and coordinator",
+                },
+                {
+                    "expression": (
+                        "!variables.oldGated || variables.newGated || "
+                        "(variables.selected && variables.coordinator && variables.oldProtected && variables.newProtected)"
+                    ),
+                    "message": "only the coordinator can release the selected protected producer",
+                },
+                {
+                    "expression": "!variables.oldProtected || variables.newProtected",
+                    "message": "protected producer queue is fixed for its lifetime",
+                },
             ],
         },
         api="admissionregistration.k8s.io/v1",
@@ -306,6 +389,42 @@ def uid_policy():
     return policy, binding
 
 
+def producer_rbac():
+    # Both identities can patch fixture Pods. The policy restricts what they
+    # may change even though this fixture grants the same API verbs.
+    api = "rbac.authorization.k8s.io/v1"
+    role = manifest("Role", "aging-pod-patch", {}, api=api, namespace=NAMESPACE)
+    role.pop("spec")
+    role["rules"] = [
+        {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "patch"]}
+    ]
+    binding = manifest(
+        "RoleBinding", "aging-pod-patch", {}, api=api, namespace=NAMESPACE
+    )
+    binding.pop("spec")
+    binding["roleRef"] = {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": "aging-pod-patch",
+    }
+    binding["subjects"] = [
+        {"kind": "ServiceAccount", "name": name, "namespace": NAMESPACE}
+        for name in (ACTOR, PEER)
+    ]
+    return (
+        role,
+        binding,
+        *(
+            {
+                "apiVersion": "v1",
+                "kind": "ServiceAccount",
+                "metadata": {"name": name, "namespace": NAMESPACE},
+            }
+            for name in (ACTOR, PEER)
+        ),
+    )
+
+
 def trial(cluster):
     manager = cluster.get(
         "deployment", "kueue-controller-manager", "-n", "kueue-system"
@@ -315,7 +434,7 @@ def trial(cluster):
     )
     cluster.apply(manifest("Namespace", NAMESPACE, {}, api="v1"))
     fix_protected_uid(cluster, "")
-    cluster.apply(*uid_policy())
+    cluster.apply(*producer_rbac(), *uid_policy())
     cluster.apply(
         *(
             {
@@ -330,22 +449,39 @@ def trial(cluster):
             manifest("ResourceFlavor", flavor, {"nodeLabels": {WORKER: flavor}})
             for flavor in CAPACITY
         ),
-        manifest("Cohort", "aging-trial", {"resourceGroups": resource_group(CAPACITY)}),
-        queue("standard", dict.fromkeys(CAPACITY, ZERO), CAPACITY),
-        queue("protected", {"aging-02": ZERO}, {"aging-02": PROTECTION}),
-        queue(
-            "interactive",
-            {"aging-02": INTERACTIVE},
-            {"aging-02": ZERO},
-            lending={"aging-02": ZERO},
-        ),
         *(
-            manifest("LocalQueue", lane, {"clusterQueue": lane}, namespace=NAMESPACE)
+            manifest(
+                "ResourceFlavor",
+                alias,
+                {
+                    "nodeLabels": {WORKER: flavor},
+                    "nodeTaints": [
+                        {
+                            "key": INTERACTIVE_TAINT,
+                            "value": "true",
+                            "effect": "NoSchedule",
+                        }
+                    ],
+                },
+            )
+            for alias, flavor in INTERACTIVE_ALIASES.items()
+        ),
+        manifest("Cohort", "aging-trial", {"resourceGroups": resource_group(CAPACITY)}),
+        standard_queue(),
+        queue("protected", {"aging-02": ZERO}, {"aging-02": PROTECTION}),
+        *(
+            manifest(
+                "LocalQueue",
+                lane,
+                {"clusterQueue": "standard" if lane == "interactive" else lane},
+                namespace=NAMESPACE,
+            )
             for lane in ("standard", "protected", "interactive")
         ),
     )
-    cluster.apply(cluster.pod("resident", "aging-02", "18"))
-    cluster.expect_reserved("resident", "standard", "aging-02")
+    for pod, cpu in (("resident-a", "10"), ("resident-b", "8")):
+        cluster.apply(cluster.pod(pod, "aging-02", cpu))
+        cluster.expect_reserved(pod, "standard", "aging-02")
     cluster.apply(
         cluster.pod("large", "aging-02", "24", gate=True, memory="40Gi", scratch="20Gi")
     )
@@ -355,13 +491,7 @@ def trial(cluster):
         cluster.apply(cluster.pod(pod, "aging-02", cpu))
         cluster.expect_reserved(pod, "standard", "aging-02")
 
-    cluster.apply(
-        queue(
-            "standard",
-            dict.fromkeys(CAPACITY, ZERO),
-            {**CAPACITY, "aging-02": STANDARD_REMAINDER},
-        )
-    )
+    cluster.apply(standard_queue(protected=True))
     uid = cluster.get("pod", "large", "-n", NAMESPACE)["metadata"]["uid"]
     fix_protected_uid(cluster, uid)
     path = "/metadata/labels/" + QUEUE.replace("/", "~1")
@@ -384,8 +514,14 @@ def trial(cluster):
     denied = cluster.guarded_pod_patch("peer", peer_uid, path, "protected", check=False)
     assert (
         denied.returncode and "exclusive to the selected producer UID" in denied.stderr
-    )
+    ), denied.stderr
 
+    bypass = cluster.guarded_pod_patch(
+        "large", uid, path, "protected", actor=PEER, check=False
+    )
+    assert (
+        bypass.returncode and "exclusive to the selected producer UID" in bypass.stderr
+    )
     cluster.guarded_pod_patch("large", uid, path, "protected")
     cluster.wait(
         lambda: (
@@ -394,9 +530,16 @@ def trial(cluster):
         "gated workload did not follow its producer",
     )
     assert cluster.workload("large")["metadata"]["annotations"][GATE] == CONTROLLER
-    cluster.guarded_pod_patch(
-        "large", uid, "/metadata/annotations/" + GATE.replace("/", "~1"), None
+    gate_path = "/metadata/annotations/" + GATE.replace("/", "~1")
+    early = cluster.guarded_pod_patch(
+        "large", uid, gate_path, None, actor=PEER, check=False
     )
+    assert early.returncode and "only the coordinator can release" in early.stderr
+    cluster.guarded_pod_patch("large", uid, gate_path, None)
+    reroute = cluster.guarded_pod_patch(
+        "large", uid, path, "standard", actor=PEER, check=False
+    )
+    assert reroute.returncode and "queue is fixed" in reroute.stderr, reroute.stderr
     cluster.wait(
         lambda: (
             GATE not in cluster.workload("large")["metadata"].get("annotations", {})
@@ -404,50 +547,54 @@ def trial(cluster):
         "producer removed its gate but Workload remains gated",
     )
 
-    for index in range(4):
-        cluster.apply(
-            cluster.pod(f"competition-{index}", "aging-02", "1"),
-            cluster.pod(f"overflow-{index}", "aging-01", "2"),
-        )
-        cluster.expect_reserved(f"overflow-{index}", "standard", "aging-01")
-        cluster.expect_pending(f"competition-{index}")
-        assert cluster.reserved("resident", "standard", "aging-02")
-        assert not cluster.reserved("large", "protected", "aging-02")
-
     cluster.apply(cluster.pod("interactive", "aging-02", "2", lane="interactive"))
-    cluster.expect_reserved("interactive", "interactive", "aging-02")
+    cluster.expect_reserved("interactive", "standard", "aging-02-protected")
     assert cluster.workload("interactive")["spec"]["priority"] == 1000
 
-    # Release quota through normal Workload completion reconciliation. Since
-    # fixture selectors match no node, we inject terminal Pod status locally.
-    cluster.finish("resident")
-    cluster.finish("initial-backfill-0")
+    # Keep arriving in both workers while the retired standard quota drains.
+    competitors = []
+    for phase, completing in enumerate(
+        ("resident-a", "resident-b", "initial-backfill-0")
+    ):
+        for index in range(4):
+            ordinary = f"competition-{phase}-{index}"
+            overflow = f"overflow-{phase}-{index}"
+            competitors.append(ordinary)
+            cluster.apply(
+                cluster.pod(ordinary, "aging-02", "1"),
+                cluster.pod(overflow, "aging-01", "2"),
+            )
+            cluster.expect_reserved(overflow, "standard", "aging-01")
+            cluster.expect_pending(ordinary)
+            assert cluster.reserved(completing, "standard", "aging-02")
+            cluster.finish(overflow)
+            assert not cluster.reserved("large", "protected", "aging-02")
+        # Fixture selectors match no node. Terminal phase exercises the real
+        # Kueue Workload completion path.
+        cluster.finish(completing)
     cluster.expect_reserved("large", "protected", "aging-02")
     assert cluster.workload("large")["spec"]["priority"] == 0
 
     def backfill_count():
-        return sum(
-            cluster.reserved(f"competition-{i}", "standard", "aging-02")
-            for i in range(4)
-        )
+        return sum(cluster.reserved(pod, "standard", "aging-02") for pod in competitors)
 
     cluster.wait(
         lambda: backfill_count() == 1,
         "exactly one standard request should fit above the protected amount",
     )
     assert cluster.reserved("initial-backfill-1", "standard", "aging-02")
-    assert cluster.reserved("interactive", "interactive", "aging-02")
+    assert cluster.reserved("interactive", "standard", "aging-02-protected")
 
     # Restoring standard borrowing while the protected job still holds quota
     # cannot overcommit it. Both draw from the same Kueue flavor accounting.
-    cluster.apply(queue("standard", dict.fromkeys(CAPACITY, ZERO), CAPACITY))
+    cluster.apply(standard_queue())
     cluster.apply(cluster.pod("overflow-after-restore", "aging-01", "2"))
     cluster.expect_reserved("overflow-after-restore", "standard", "aging-01")
     assert backfill_count() == 1
     assert cluster.reserved("large", "protected", "aging-02")
     cluster.finish("large")
     cluster.wait(
-        lambda: backfill_count() == 4,
+        lambda: backfill_count() == len(competitors),
         "standard backfill did not resume after the protected reservation released",
     )
     assert not cluster.reserved("peer", "protected", "aging-02")

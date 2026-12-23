@@ -18,13 +18,11 @@ WORKERS = ("talos-worker-02", "talos-worker-01")
 SMALL = {"cpu": "100m", "memory": "64Mi", "ephemeral-storage": "16Mi"}
 MINIMUM = {"cpu": "1", "memory": "1Gi", "ephemeral-storage": "1Gi"}
 RESOURCES = {*SMALL, "pods"}
-
-
-def nominal_quota(value):
-    # The API can canonicalize whole-byte quotas to decimal terabytes.
-    if str(value).endswith("T"):
-        return quantity(str(value)[:-1] + "G") * 1000
-    return quantity(value)
+PROTECTED_TAINT = {
+    "key": "homelab.tfdraw.dev/interactive-headroom",
+    "value": "true",
+    "effect": "NoSchedule",
+}
 
 
 def worker_quota(queue, flavors, worker):
@@ -42,21 +40,29 @@ def worker_quota(queue, flavors, worker):
     ]
     if len(groups) != 1:
         raise ValueError("Compute requests and pod count must share one flavor group")
-    hostnames = {
-        flavor["metadata"]["name"]: flavor["spec"].get("nodeLabels", {}).get(HOSTNAME)
-        for flavor in flavors
-    }
+    flavor_specs = {flavor["metadata"]["name"]: flavor["spec"] for flavor in flavors}
     matches = []
     for flavor in groups[0]["flavors"]:
-        hostname = hostnames.get(flavor["name"])
+        name = flavor["name"]
+        flavor_spec = flavor_specs.get(name, {})
+        hostname = flavor_spec.get("nodeLabels", {}).get(HOSTNAME)
         if not hostname:
             raise ValueError("Every compute flavor must constrain its worker hostname")
+        if name.endswith("-protected"):
+            base = flavor_specs.get(name.removesuffix("-protected"), {})
+            if (
+                base.get("nodeLabels") != flavor_spec.get("nodeLabels")
+                or flavor_spec.get("nodeTaints") != [PROTECTED_TAINT]
+                or flavor_spec.get("tolerations")
+            ):
+                raise ValueError("Unexpected protected flavor variant: " + name)
+            continue
         if hostname == worker:
             matches.append(flavor)
     if len(matches) != 1:
         raise ValueError(f"Expected exactly one compute flavor for {worker}")
     flavor = matches[0]
-    quotas = {r["name"]: nominal_quota(r["nominalQuota"]) for r in flavor["resources"]}
+    quotas = {r["name"]: quantity(r["nominalQuota"]) for r in flavor["resources"]}
     if not RESOURCES <= quotas.keys() or quotas["pods"] < 2:
         raise ValueError(f"{worker} must publish compute quota for at least two pods")
     return flavor["name"], quotas
