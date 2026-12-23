@@ -30,7 +30,8 @@ scaling. Generation exposes an internal service on port 3004. The web service
 accepts user traffic and activity checks only from the existing private
 gateway. The admitted Jobs access only the private work API and DNS. They
 have distinct workload service accounts and authentication keys, with no
-database, signing or provider credentials.
+database, signing or provider credentials. The queue chart owns the
+generation, compression and sync service accounts.
 
 The Job templates are data for the trusted dispatcher. It must assign stable
 names with the `gemini-compression-` or `gemini-sync-` prefix, leave each

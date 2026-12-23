@@ -25,7 +25,8 @@
 {{- $_ := required (printf "Missing portable %s %s limit" $role $key) (index $resources.limits $key) }}
 {{- end }}
 {{- end }}
-{{- range $app := list "gemini-studio" "gemini-generation" "gemini-sync-owner" "gemini-compression" "gemini-sync" }}
+{{- /* The queue chart owns the other producer ServiceAccounts. */}}
+{{- range $app := list "gemini-studio" "gemini-sync-owner" }}
 ---
 apiVersion: v1
 kind: ServiceAccount

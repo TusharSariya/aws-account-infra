@@ -130,6 +130,10 @@ def test_portable_render_stages_owner_bound_foreground_and_bounded_jobs():
     }
     deployments = {name: obj for (kind, name), obj in docs.items() if kind == "Deployment"}
     assert set(deployments) == {"gemini-studio", "gemini-generation", "gemini-sync-owner"}
+    assert {name for kind, name in docs if kind == "ServiceAccount"} == {
+        "gemini-studio",
+        "gemini-sync-owner",
+    }
     assert not {"Job", "Pod", "CronJob", "Ingress", "PersistentVolumeClaim", "Secret"} & {
         kind for kind, _ in docs
     }
