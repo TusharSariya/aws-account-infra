@@ -154,6 +154,7 @@ def test_portable_render_stages_owner_bound_foreground_and_bounded_jobs():
         assert ("SYNC_TOKEN" in env) == (name != "gemini-generation")
         assert ("STUDIO_PREVIOUS_GENERATION" in env) == (name == "gemini-studio")
         if name != "gemini-sync-owner":
+            assert env["STUDIO_REQUIRE_OWNER_FENCE"]["value"] == "1"
             assert pod["priorityClassName"] == "homelab-nonpreempting"
             for labels in (deployment["metadata"]["labels"], spec["template"]["metadata"]["labels"]):
                 assert labels["kueue.x-k8s.io/queue-name"] == "homelab-interactive"

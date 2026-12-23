@@ -121,6 +121,7 @@ spec:
                 fieldRef: {fieldPath: "metadata.annotations['homelab.tfdraw.dev/gemini-previous-generation']"}
             {{- end }}
             {{- if not $remote }}
+            - {name: STUDIO_REQUIRE_OWNER_FENCE, value: "1"}
             - name: STUDIO_GENERATION_TOKEN
               valueFrom: {secretKeyRef: {name: gemini-generation-api, key: token}}
             {{- end }}
