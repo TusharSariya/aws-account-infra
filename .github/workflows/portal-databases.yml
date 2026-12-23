@@ -1,7 +1,7 @@
 name: portal-databases
 on:
   pull_request:
-    paths: ['platform/databases/**', '.github/workflows/portal-databases.yml']
+    paths: ['platform/databases/**', '.github/workflows/portal-databases.yml', '.github/workflows/gemini-schema.yml']
   workflow_dispatch:
     inputs:
       operation:
@@ -33,6 +33,7 @@ jobs:
         with:
           enable-cache: false
       - run: uv run --no-project --python 3.13 --with 'psycopg[binary]==3.3.3' python platform/databases/test_runtime.py
+      - run: uv run --no-project --python 3.13 --with 'psycopg[binary]==3.3.3' python platform/databases/test_gemini_schema.py
   configure:
     name: Protected database check
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
@@ -64,8 +65,10 @@ jobs:
           SUPABASE_GEMINI_PROD_RUNTIME_PASSWORD: ${{ secrets.SUPABASE_GEMINI_PROD_RUNTIME_PASSWORD }}
           SUPABASE_GEMINI_PROD_MIGRATION_PASSWORD: ${{ secrets.SUPABASE_GEMINI_PROD_MIGRATION_PASSWORD }}
           SUPABASE_GEMINI_PROD_RECOVERY_PASSWORD: ${{ secrets.SUPABASE_GEMINI_PROD_RECOVERY_PASSWORD }}
+          SUPABASE_GEMINI_PROD_BACKLOG_PASSWORD: ${{ secrets.SUPABASE_GEMINI_PROD_BACKLOG_PASSWORD }}
           SUPABASE_CHAT_SANDBOX_RUNTIME_PASSWORD: ${{ secrets.SUPABASE_CHAT_SANDBOX_RUNTIME_PASSWORD }}
           SUPABASE_GEMINI_SANDBOX_RUNTIME_PASSWORD: ${{ secrets.SUPABASE_GEMINI_SANDBOX_RUNTIME_PASSWORD }}
           SUPABASE_GEMINI_SANDBOX_MIGRATION_PASSWORD: ${{ secrets.SUPABASE_GEMINI_SANDBOX_MIGRATION_PASSWORD }}
           SUPABASE_GEMINI_SANDBOX_RECOVERY_PASSWORD: ${{ secrets.SUPABASE_GEMINI_SANDBOX_RECOVERY_PASSWORD }}
+          SUPABASE_GEMINI_SANDBOX_BACKLOG_PASSWORD: ${{ secrets.SUPABASE_GEMINI_SANDBOX_BACKLOG_PASSWORD }}
         run: '"$RUNNER_TEMP/portal-client/bin/python" platform/databases/bootstrap.py "$OPERATION" "$EVIDENCE"'

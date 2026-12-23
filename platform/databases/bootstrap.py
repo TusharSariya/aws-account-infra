@@ -21,6 +21,14 @@ PORTAL_SCHEMAS = (
     "portal_permission", "portal_search", "portal_user-settings",
 )
 DATABASE_QUOTA = 500_000_000
+# Migration records live outside `gemini`: Studio recovery rejects unreviewed tables there.
+LEDGER_SCHEMA = "gemini_ledger"
+OBSERVER_SETTINGS = (
+    ("statement_timeout", "5s"),
+    ("lock_timeout", "1s"),
+    ("idle_in_transaction_session_timeout", "5s"),
+    ("default_transaction_read_only", "on"),
+)
 
 
 @dataclass(frozen=True)
@@ -31,6 +39,8 @@ class Runtime:
     password_key: str | None
     existing: bool = False
     access: str = "owner"
+    # Created only by the reviewed Gemini schema path (gemini_schema.py).
+    deferred: bool = False
 
     @property
     def marker(self):
@@ -61,6 +71,9 @@ def gemini_roles(environment, runtime_limit):
                 f"SUPABASE_GEMINI_{environment.upper()}_MIGRATION_PASSWORD"),
         Runtime(f"gemini_{environment}_recovery", ("gemini",), 1,
                 f"SUPABASE_GEMINI_{environment.upper()}_RECOVERY_PASSWORD", access="read"),
+        Runtime(f"gemini_{environment}_backlog", ("gemini",), 2,
+                f"SUPABASE_GEMINI_{environment.upper()}_BACKLOG_PASSWORD", access="observe",
+                deferred=True),
     )
 
 
@@ -111,7 +124,7 @@ def check_project(project):
 
 
 def is_app_schema(name):
-    return name in ("chat", "gemini") or name.startswith("portal_")
+    return name in ("chat", "gemini", LEDGER_SCHEMA) or name.startswith("portal_")
 
 
 def connect(project, role, password):
@@ -212,7 +225,7 @@ def inventory(conn, project, foreign_roles):
             "runtime_sessions_by_role": runtime_sessions,
             "schema_relations_and_bytes": schemas,
             "roles_to_create": [
-                runtime.role for runtime in project.runtimes if get_role(conn, runtime) is None
+                runtime.role for runtime in provisioned(conn, project) if get_role(conn, runtime) is None
             ],
         }), flush=True)
         if size >= DATABASE_QUOTA or other_sessions + budget + reserved + 1 >= limit:
@@ -233,6 +246,14 @@ def inventory(conn, project, foreign_roles):
         known = {name for runtime in project.runtimes for name in runtime.schemas}
         if any(is_app_schema(name) and name not in known for name, _, _ in schemas):
             raise RuntimeError(f"Unmanaged application namespace in {project.name}")
+
+
+def provisioned(conn, project):
+    """Roles this workflow manages: every role except a deferred one not yet created."""
+    return [
+        runtime for runtime in project.runtimes
+        if not runtime.deferred or get_role(conn, runtime) is not None
+    ]
 
 
 def configure_runtime(conn, runtime, password):
@@ -258,6 +279,11 @@ def configure_runtime(conn, runtime, password):
             )
         )
     conn.execute(sql.SQL("GRANT CONNECT ON DATABASE postgres TO {}").format(role))
+    if runtime.access == "observe":
+        for name, value in OBSERVER_SETTINGS:
+            conn.execute(sql.SQL("ALTER ROLE {} IN DATABASE postgres SET {} TO {}").format(
+                role, sql.Identifier(name), sql.Literal(value)
+            ))
     external = sql.SQL(", ").join([sql.SQL("PUBLIC"), *map(sql.Identifier, API_ROLES)])
     if runtime.schemas == ("chat",):
         conn.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions")
@@ -328,7 +354,7 @@ def verify_boundaries(conn, project):
     for name in sorted(schemas):
         for role in API_ROLES:
             verify_schema(conn, role, name, (False, False))
-        for runtime in project.runtimes:
+        for runtime in provisioned(conn, project):
             own = name in runtime.schemas
             verify_schema(conn, runtime.role, name, (own, own and runtime.access == "owner"))
 
@@ -348,7 +374,7 @@ def reconcile(conn, project, foreign_roles, passwords):
         conn.execute("SET LOCAL lock_timeout = '5s'")
         conn.execute("SELECT pg_advisory_xact_lock(6243793)")
         check_roles(conn, project, foreign_roles)
-        for runtime in project.runtimes:
+        for runtime in provisioned(conn, project):
             configure_runtime(conn, runtime, passwords.get(runtime.password_key))
         configure_gemini_grants(conn, project)
         verify_boundaries(conn, project)
@@ -396,7 +422,9 @@ def main(operation, evidence):
         passwords = {}
         for conn, project, _ in connections:
             for runtime in project.runtimes:
-                if runtime.password_key and (operation == "configure" or get_role(conn, runtime) is not None):
+                if runtime.password_key and (
+                    (operation == "configure" and not runtime.deferred) or get_role(conn, runtime) is not None
+                ):
                     passwords[runtime.password_key] = os.environ[runtime.password_key]
             verify_existing_logins(conn, project, passwords)
         supplied = [os.environ[key] for key in all_keys] + list(passwords.values())

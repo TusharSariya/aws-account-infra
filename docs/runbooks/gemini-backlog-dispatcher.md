@@ -7,7 +7,7 @@ The dispatcher creates suspended Jobs only. It uses its own projected Kubernetes
 ## Activation prerequisites
 
 - Use the private Studio images and reviewed Helm Job templates. Obtain the template ConfigMap UID, Studio source revision, and SHA-256 of the exact `compression.json` and `sync.json` data values. Store those three pins in the dispatcher values using a reviewed configuration change.
-- Provision the environment-specific backlog-observer database role and grant only the aggregate view. Mount its session pooler URL and CA certificate as `url` and `ca.crt` keys of the observer secret on the control plane. The dispatcher verifies the pooler hostname and serves no HTTP endpoint.
+- Provision the environment-specific backlog-observer database role with the [`gemini-schema` workflow](../../platform/databases/README.md#gemini-schema-and-backlog-login), which grants only the aggregate view. Mount its session pooler URL and CA certificate as `url` and `ca.crt` keys of the observer secret on the control plane. The dispatcher verifies the pooler hostname and serves no HTTP endpoint.
 - Verify native Job admission and the active `homelab-background` LocalQueue. Set potential profiles from reviewed measurements, including CPU, memory, ephemeral storage and pod count. Start with at most two outstanding compression Jobs and one sync Job. Keep the template's four-unit batch bound. The positive limits are trial values.
 - Preserve `gemini-dispatcher-state` across deployment changes. Argo uses server-side apply for it and leaves the runtime-owned data field out of the desired object. Verify a no-op sync preserves its data before admitting any real work.
 
