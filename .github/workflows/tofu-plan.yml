@@ -418,7 +418,9 @@ jobs:
         with:
           tofu_version: 1.11.5
           tofu_wrapper: false
-      - name: Verify free tier and plan selected Supabase projects
+      - name: Test Supabase plan guards
+        run: python3 -m unittest discover -s scripts/tests -p test_supabase_unit.py
+      - name: Verify the existing Supabase environments have no changes
         if: contains(fromJSON(needs.detect.outputs.units).*.cloud, 'supabase')
         env:
           UNITS_JSON: ${{ needs.detect.outputs.units }}
