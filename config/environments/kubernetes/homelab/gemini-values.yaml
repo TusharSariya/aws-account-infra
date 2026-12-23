@@ -7,19 +7,17 @@ expose: true
 syncEnabled: true
 megaCmd: true
 compressionReplicas: 2
-# DO NOT MERGE while any value reads PENDING_NEW_STUDIO_RELEASE. Fill sourceRevision,
-# images, the gitlink and the three fullBackup revisions with
-# scripts/gemini-fullbackup-fill.py (see docs/runbooks/gemini-studio.md).
+# Filled by scripts/gemini-fullbackup-fill.py; see docs/runbooks/gemini-studio.md.
 fullBackup:
   enabled: true
   incremental: true
   recipient: "age12r4q4rggvjk2rdqjlx6dkcgrqnyc3h6h02eel3wnddesx3hgavjqezdwmk"
   maxBytes: "1700000000"
-  sourceRevision: PENDING_NEW_STUDIO_RELEASE
-  infrastructureRevision: PENDING_NEW_STUDIO_RELEASE
-  configRevision: PENDING_NEW_STUDIO_RELEASE
-sourceRevision: PENDING_NEW_STUDIO_RELEASE
+  sourceRevision: 8ea88dea3f17ff441afa37abe425d9636397ac29
+  infrastructureRevision: 97de095f4ae9e9f95072a4e881171cedd1b13284
+  configRevision: 38e88a85b4fa232e610203ab2d0b938b033e55ca52720bff454f81ad39f54ddd
+sourceRevision: 8ea88dea3f17ff441afa37abe425d9636397ac29
 images:
-  web: ghcr.io/tusharsariya/gemini-studio@sha256:PENDING_NEW_STUDIO_RELEASE
-  compression: ghcr.io/tusharsariya/gemini-studio@sha256:PENDING_NEW_STUDIO_RELEASE
-  sync: ghcr.io/tusharsariya/gemini-studio@sha256:PENDING_NEW_STUDIO_RELEASE
+  web: ghcr.io/tusharsariya/gemini-studio@sha256:9b0aaca6b03673226a5f1066ae8081bb58a7cd993810368e3c3b6299eab825c9
+  compression: ghcr.io/tusharsariya/gemini-studio@sha256:f156e76d3e4be7faa73104b4f0520bc239cf9788b9d75d63269106ce2afa0682
+  sync: ghcr.io/tusharsariya/gemini-studio@sha256:af176b19d4b49ed9626e72293a8d12bc767817e9e1343203c1aaf06f639a44e1
