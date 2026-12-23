@@ -438,13 +438,16 @@ def dispatch(kube, sample, config, now):
             raise DispatcherBlocked(
                 "Unconfirmed expired Job submission requires operator reconciliation"
             )
-        if now < intent["retryAt"] or role != intent["role"]:
+        if (
+            now < max(intent["retryAt"], state.get("nextSubmissionAt", 0))
+            or role != intent["role"]
+        ):
             if state != original:
                 save_state(kube, control, state)
             return {"reason": "waiting_to_reconcile_submission", "roles": summary}
         intent["retryAt"] = now + 45
         role = intent["role"]
-    elif role is not None:
+    elif role is not None and now >= state.get("nextSubmissionAt", 0):
         state["sequence"] += 1
         identity = f"{control['metadata']['uid']}:{state['sequence']}"
         suffix = hashlib.sha256(identity.encode()).hexdigest()[:16]
@@ -476,6 +479,7 @@ def dispatch(kube, sample, config, now):
     ] = control["metadata"]["uid"]
     # Update by resourceVersion before sending the create. Only the winner of
     # the CAS can submit. A replacement retries the same name after ambiguity.
+    state["nextSubmissionAt"] = now + 60
     submitted_state = save_state(kube, control, state)
     try:
         kube.request(JOBS, method="POST", body=job)

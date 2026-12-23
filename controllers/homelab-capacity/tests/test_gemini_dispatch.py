@@ -395,3 +395,18 @@ def test_throttle_honors_retry_after_and_reuses_intent():
     kube.throttle = False
     assert kube.tick(sync=100, advance=60)["reason"] == "submitted_or_existing"
     assert [job["metadata"]["name"] for job in kube.creates] == [first_name, first_name]
+
+
+def test_duplicate_cron_pass_cannot_submit_another_role_in_same_window():
+    kube = FixtureKube()
+    assert kube.tick(compression=100, sync=100)["reason"] == "submitted_or_existing"
+    assert (
+        kube.tick(compression=100, sync=100)["reason"] == "previous_submission_observed"
+    )
+    assert kube.tick(compression=100, sync=100)["reason"] == "no_eligible_demand"
+    assert len(kube.creates) == 1
+    assert (
+        kube.tick(compression=100, sync=100, advance=60)["reason"]
+        == "submitted_or_existing"
+    )
+    assert len(kube.creates) == 2
