@@ -4,7 +4,7 @@ import json
 import os
 import re
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -30,6 +30,7 @@ class Runtime:
     limit: int
     password_key: str | None
     existing: bool = False
+    access: str = "owner"
 
     @property
     def marker(self):
@@ -52,12 +53,23 @@ class Project:
     runtimes: tuple[Runtime, ...]
 
 
+def gemini_roles(environment, runtime_limit):
+    return (
+        Runtime(f"gemini_{environment}_runtime", ("gemini",), runtime_limit,
+                f"SUPABASE_GEMINI_{environment.upper()}_RUNTIME_PASSWORD", access="write"),
+        Runtime(f"gemini_{environment}_migration", ("gemini",), 1,
+                f"SUPABASE_GEMINI_{environment.upper()}_MIGRATION_PASSWORD"),
+        Runtime(f"gemini_{environment}_recovery", ("gemini",), 1,
+                f"SUPABASE_GEMINI_{environment.upper()}_RECOVERY_PASSWORD", access="read"),
+    )
+
+
 PROJECTS = {
     "production": Project(
         "mbodjqdemlvzhbjzzjhv", "homelab-llm-chat", "SUPABASE_LLM_CHAT_DB_PASSWORD",
         (
             Runtime("chat_runtime", ("chat",), 12, "SUPABASE_LLM_CHAT_RUNTIME_PASSWORD", True),
-            Runtime("gemini_prod_runtime", ("gemini",), 6, "SUPABASE_GEMINI_PROD_RUNTIME_PASSWORD"),
+            *gemini_roles("prod", 6),
             Runtime("portal_prod_runtime", PORTAL_SCHEMAS, 0, None),
         ),
     ),
@@ -66,7 +78,7 @@ PROJECTS = {
         (
             Runtime("portal_runtime", PORTAL_SCHEMAS, 20, "SUPABASE_BACKSTAGE_RUNTIME_PASSWORD"),
             Runtime("chat_sandbox_runtime", ("chat",), 4, "SUPABASE_CHAT_SANDBOX_RUNTIME_PASSWORD"),
-            Runtime("gemini_sandbox_runtime", ("gemini",), 4, "SUPABASE_GEMINI_SANDBOX_RUNTIME_PASSWORD"),
+            *gemini_roles("sandbox", 4),
         ),
     ),
 }
@@ -148,6 +160,15 @@ def check_roles(conn, project, foreign_roles):
             continue
         if record != (runtime.marker, runtime.password_key is not None, runtime.limit, False):
             raise RuntimeError(f"Unexpected role ownership or attributes for {runtime.role}")
+        if runtime.access != "owner" and conn.execute(
+            """SELECT EXISTS (
+                 SELECT FROM pg_shdepend
+                 WHERE refclassid='pg_authid'::regclass AND refobjid=%s::regrole AND deptype='o'
+                   AND classid <> 'pg_default_acl'::regclass
+                   AND dbid=(SELECT oid FROM pg_database WHERE datname=current_database()))""",
+            (runtime.role,),
+        ).fetchone()[0]:
+            raise RuntimeError(f"Objects owned by restricted role {runtime.role} need a separate review")
 
 
 def inventory(conn, project, foreign_roles):
@@ -245,31 +266,40 @@ def configure_runtime(conn, runtime, password):
         schema = sql.Identifier(name)
         conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(schema))
         conn.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM {}").format(schema, external))
-        conn.execute(sql.SQL("GRANT USAGE, CREATE ON SCHEMA {} TO {}").format(schema, role))
+        if runtime.access == "owner":
+            conn.execute(sql.SQL("GRANT USAGE, CREATE ON SCHEMA {} TO {}").format(schema, role))
+        else:
+            conn.execute(sql.SQL("REVOKE CREATE ON SCHEMA {} FROM {}").format(schema, role))
+            conn.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(schema, role))
 
     restrict_defaults(conn, runtime, external)
 
 
-def restrict_defaults(conn, runtime, external):
+def configure_gemini_grants(conn, project):
+    roles = [runtime for runtime in project.runtimes if runtime.schemas == ("gemini",)]
+    (migration,) = [runtime for runtime in roles if runtime.access == "owner"]
+    (recovery,) = [runtime for runtime in roles if runtime.access == "read"]
+    role = sql.Identifier(recovery.role)
+    with as_runtime(conn, migration):
+        for kind in ("TABLES", "SEQUENCES"):
+            objects = sql.SQL(kind)
+            conn.execute(sql.SQL(
+                "ALTER DEFAULT PRIVILEGES IN SCHEMA gemini GRANT SELECT ON {} TO {}"
+            ).format(objects, role))
+
+
+@contextmanager
+def as_runtime(conn, runtime):
     role = sql.Identifier(runtime.role)
     admin = sql.Identifier(conn.execute("SELECT current_user").fetchone()[0])
     can_set = conn.execute(
         "SELECT pg_has_role(current_user, %s, 'SET')", (runtime.role,)
     ).fetchone()[0]
-    # Hosted postgres has ADMIN on custom roles. Only borrow SET for these ACL changes.
+    # Hosted postgres has ADMIN on custom roles. The enclosing transaction rolls back on failure.
     if not can_set:
         conn.execute(sql.SQL("GRANT {} TO {} WITH SET TRUE, INHERIT FALSE").format(role, admin))
     conn.execute(sql.SQL("SET LOCAL ROLE {}").format(role))
-    # Schema-level revokes cannot override global default grants.
-    for kind in ("TABLES", "SEQUENCES", "FUNCTIONS", "TYPES"):
-        object_type = sql.SQL(kind)
-        conn.execute(sql.SQL("ALTER DEFAULT PRIVILEGES REVOKE ALL ON {} FROM {}").format(
-            object_type, external
-        ))
-        for schema in runtime.schemas:
-            conn.execute(sql.SQL(
-                "ALTER DEFAULT PRIVILEGES IN SCHEMA {} REVOKE ALL ON {} FROM {}"
-            ).format(sql.Identifier(schema), object_type, external))
+    yield
     conn.execute("RESET ROLE")
     if not can_set:
         conn.execute(sql.SQL("REVOKE {} FROM {}").format(role, admin))
@@ -279,18 +309,38 @@ def restrict_defaults(conn, runtime, external):
             raise RuntimeError(f"Unexpected administrator membership for {runtime.role}")
 
 
+def restrict_defaults(conn, runtime, external):
+    # Schema-level revokes cannot override global default grants.
+    with as_runtime(conn, runtime):
+        for kind in ("TABLES", "SEQUENCES", "FUNCTIONS", "TYPES"):
+            object_type = sql.SQL(kind)
+            conn.execute(sql.SQL("ALTER DEFAULT PRIVILEGES REVOKE ALL ON {} FROM {}").format(
+                object_type, external
+            ))
+            for schema in runtime.schemas:
+                conn.execute(sql.SQL(
+                    "ALTER DEFAULT PRIVILEGES IN SCHEMA {} REVOKE ALL ON {} FROM {}"
+                ).format(sql.Identifier(schema), object_type, external))
+
+
 def verify_boundaries(conn, project):
-    for owner in project.runtimes:
-        for name in owner.schemas:
-            for role in (*API_ROLES, *(runtime.role for runtime in project.runtimes)):
-                expected = (role == owner.role,) * 2
-                result = conn.execute(
-                    """SELECT has_schema_privilege(%s, %s, 'USAGE'),
-                              has_schema_privilege(%s, %s, 'CREATE')""",
-                    (role, name, role, name),
-                ).fetchone()
-                if result != expected:
-                    raise RuntimeError(f"Unexpected schema access for {role} in {name}")
+    schemas = {schema for runtime in project.runtimes for schema in runtime.schemas}
+    for name in sorted(schemas):
+        for role in API_ROLES:
+            verify_schema(conn, role, name, (False, False))
+        for runtime in project.runtimes:
+            own = name in runtime.schemas
+            verify_schema(conn, runtime.role, name, (own, own and runtime.access == "owner"))
+
+
+def verify_schema(conn, role, schema, expected):
+    result = conn.execute(
+        """SELECT has_schema_privilege(%s, %s, 'USAGE'),
+                  has_schema_privilege(%s, %s, 'CREATE')""",
+        (role, schema, role, schema),
+    ).fetchone()
+    if result != expected:
+        raise RuntimeError(f"Unexpected schema access for {role} in {schema}")
 
 
 def reconcile(conn, project, foreign_roles, passwords):
@@ -300,6 +350,7 @@ def reconcile(conn, project, foreign_roles, passwords):
         check_roles(conn, project, foreign_roles)
         for runtime in project.runtimes:
             configure_runtime(conn, runtime, passwords.get(runtime.password_key))
+        configure_gemini_grants(conn, project)
         verify_boundaries(conn, project)
 
 
