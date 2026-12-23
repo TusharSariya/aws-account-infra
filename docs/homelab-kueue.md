@@ -100,8 +100,11 @@ Kueue's host-readiness check runs after quota reservation.
 It cannot prevent a competitor from taking the last available quota. Keep
 `strategy: StrictFIFO` in the pool values for rollback.
 
-The offline planner records first continuous eligibility in the private
-coordinator journal. It selects a compatible, dependency-ready worker after 10
+The planner records first continuous eligibility in the private coordinator
+journal. For an observation-only trial, `capacity.pool.batchAging.observe`
+opts the coordinator into durable eligibility tracking and logging missed
+targets. It skips incomplete observations. The optional `thresholdsSeconds`
+mapping accepts `select`, `protect` and `alert`. It selects a compatible, dependency-ready worker after 10
 minutes and plans protection for the request there after 20 minutes. Free batch
 capacity above the protected amount and all capacity on other eligible workers
 remain available for backfill. At 30 minutes it records the blocking resources

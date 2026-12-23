@@ -1023,6 +1023,47 @@ class Coordinator:
             allowed = admission_budget(
                 objects["workloads"], samples, ready, registry_ready=registry_ready
             )
+            pool = self.config["capacity"]["pool"]
+            aging = pool.get("batchAging", {})
+            complete_observations = observations.keys() == INVENTORY.keys() and all(
+                obs.complete for obs in observations.values()
+            )
+            if aging.get("observe") and complete_observations:
+                from .aging import JOURNAL, Thresholds, observe_batch_protection
+
+                partition = pool.get("interactiveHeadroom", {})
+                try:
+                    previous = self.journal.read(JOURNAL, {}).get("lastMissedTarget")
+                    observe_batch_protection(
+                        self.journal,
+                        objects,
+                        samples,
+                        registry_ready=registry_ready,
+                        headroom=partition.get("byWorker", {})
+                        if partition.get("flavorsEnabled")
+                        else {},
+                        now=time.time(),
+                        profiles=pool.get("feasibilityProfiles"),
+                        thresholds=Thresholds(**aging.get("thresholdsSeconds", {})),
+                    )
+                    missed = self.journal.read(JOURNAL, {}).get("lastMissedTarget")
+                    if missed and missed != previous:
+                        print(
+                            json.dumps(
+                                {
+                                    "event": "kueue-aging-target-missed",
+                                    "worker": missed["worker"],
+                                    "blockingResources": missed["blockingResources"],
+                                }
+                            ),
+                            flush=True,
+                        )
+                except (KeyError, OSError, TypeError, ValueError):
+                    # Shadow policy errors cannot block the current release.
+                    print(
+                        json.dumps({"event": "kueue-aging-observation-skipped"}),
+                        flush=True,
+                    )
         if any(mode != "observe" for mode in self.config["modes"].values()):
             check = self.kube.get("admissionchecks.kueue.x-k8s.io", CHECK)
             if check["spec"]["controllerName"] != CONTROLLER:
