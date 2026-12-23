@@ -2,11 +2,13 @@ import copy,json,subprocess,yaml
 from pathlib import Path
 import os, sys
 os.chdir(Path(__file__).resolve().parents[3])
-policies = {
-    d['metadata']['name']: d['spec']
-    for d in yaml.safe_load_all(subprocess.check_output(['helm', 'template', 'queue', 'charts/homelab-queue']))
-    if d and d['kind'] == 'ValidatingAdmissionPolicy'
-}
+def render_policies(*flags):
+    rendered = subprocess.check_output(['helm', 'template', 'queue', 'charts/homelab-queue', *flags])
+    return {d['metadata']['name']: d['spec'] for d in yaml.safe_load_all(rendered)
+            if d and d['kind'] == 'ValidatingAdmissionPolicy'}
+
+
+policies = render_policies()
 def container(cpu='1',memory='1Gi',**kw):
  return dict(name='main',resources=dict(requests={'cpu':cpu,'memory':memory,'ephemeral-storage':'16Mi'}),**kw)
 base=dict(metadata=dict(labels={'kueue.x-k8s.io/queue-name':'argo','kueue.x-k8s.io/priority-class':'homelab-compute'}),spec=dict(serviceAccountName='homelab-job',priorityClassName='homelab-nonpreempting',containers=[container()],schedulingGates=[dict(name='kueue.x-k8s.io/admission')]))
@@ -214,4 +216,75 @@ suite('homelab-compute-workloads')
 case('direct binding rejected', {}, False, app_request)
 case('scheduler binding', {}, True, dict(app_request, userInfo=dict(username='system:kube-scheduler')))
 suite('homelab-compute-bindings')
+dispatcher = dict(app_request, userInfo=dict(username='system:serviceaccount:homelab-platform:gemini-dispatcher'))
+job_policy = 'homelab-gemini-job-admission'
+role = 'gemini-compression'
+batch_labels = {'app': role, queue_key: 'homelab-background', priority_key: 'homelab-compute'}
+batch_job = dict(metadata=dict(name=role + '-stable-id', labels=batch_labels),
+                 spec=dict(suspend=True, parallelism=1, completions=1, backoffLimit=0,
+                           activeDeadlineSeconds=600, ttlSecondsAfterFinished=900,
+                           template=dict(metadata=dict(labels={'app': role}),
+                                         spec=dict(serviceAccountName=role, restartPolicy='Never',
+                                                   priorityClassName='homelab-nonpreempting',
+                                                   nodeSelector={'homelab.tfdraw.dev/stateless-compute': 'true'},
+                                                   containers=[container()]))))
+ordinary_job = dict(metadata=dict(name='fixture'), spec=dict(template=dict(spec=dict(containers=[container()]))))
+case('ordinary unlabeled Job remains operational', ordinary_job, True, app_request)
+case('Gemini dispatcher cannot submit before Job rollout', batch_job, False, dispatcher)
+started = copy.deepcopy(batch_job)
+started['spec']['suspend'] = False
+started['spec']['template']['spec']['nodeSelector']['kubernetes.io/hostname'] = 'talos-worker-02'
+kueue_update = dict(app_request, operation='UPDATE', userInfo=kueue)
+case('disabling new submissions permits previously admitted work to drain', started, True, kueue_update, batch_job)
+suite(job_policy)
+
+policies[job_policy] = render_policies('--set', 'geminiJobs.enabled=true')[job_policy]
+case('trusted compression submits one explicitly suspended Job', batch_job, True, dispatcher)
+sync_job = copy.deepcopy(batch_job)
+sync_job['metadata']['name'] = 'gemini-sync-stable-id'
+sync_job['metadata']['labels']['app'] = 'gemini-sync'
+sync_job['spec']['template']['metadata']['labels']['app'] = 'gemini-sync'
+sync_job['spec']['template']['spec']['serviceAccountName'] = 'gemini-sync'
+case('trusted sync uses its own identity', sync_job, True, dispatcher)
+case('untrusted writer cannot submit matching Job', batch_job, False, app_request)
+case('dispatcher cannot submit unqueued work', ordinary_job, False, dispatcher)
+case('queued Job cannot run in another namespace', batch_job, False, dict(dispatcher, namespace='homelab-jobs'))
+case('Kueue may select a worker and unsuspend', started, True, kueue_update, batch_job)
+case('dispatcher may not unsuspend its own Job', started, False, dict(dispatcher, operation='UPDATE'), batch_job)
+for field, value in (('suspend', False), ('parallelism', 2), ('completions', 2), ('backoffLimit', 1),
+                     ('activeDeadlineSeconds', 901), ('ttlSecondsAfterFinished', 299), ('managedBy', 'example.com/controller'),
+                     ('manualSelector', True)):
+    invalid = copy.deepcopy(batch_job)
+    invalid['spec'][field] = value
+    case(f'Gemini Job rejects invalid {field}', invalid, False, dispatcher)
+for field, value in (('serviceAccountName', 'default'), ('nodeName', 'talos-worker-02'), ('schedulerName', 'other'),
+                     ('restartPolicy', 'OnFailure'), ('automountServiceAccountToken', True), ('containers', [container(cpu='0')]),
+                     ('nodeSelector', {'kubernetes.io/hostname': 'talos-worker-02'})):
+    invalid = copy.deepcopy(batch_job)
+    invalid['spec']['template']['spec'][field] = value
+    case(f'Gemini Job rejects invalid Pod {field}', invalid, False, dispatcher)
+for field, value in ((priority_key, 'homelab-interactive'), (queue_key, 'homelab-interactive'),
+                     ('kueue.x-k8s.io/prebuilt-workload-name', 'another')):
+    invalid = copy.deepcopy(batch_job)
+    invalid['metadata']['labels'][field] = value
+    case(f'Gemini Job denies label {field}={value}', invalid, False, dispatcher)
+invalid = copy.deepcopy(batch_job)
+invalid['spec']['template']['metadata']['labels'][queue_key] = 'homelab-background'
+case('Gemini Job cannot enroll both Job and Pod', invalid, False, dispatcher)
+stripped = copy.deepcopy(batch_job)
+stripped['metadata']['labels'] = {}
+case('queue and priority cannot be stripped on update', stripped, False, kueue_update, batch_job)
+suite(job_policy)
+
+batch_pod = copy.deepcopy(batch_job['spec']['template'])
+batch_pod['metadata']['ownerReferences'] = [
+    dict(apiVersion='batch/v1', kind='Job', name='gemini-compression-stable-id', controller=True),
+]
+job_controller = dict(app_request, userInfo=dict(username='system:serviceaccount:kube-system:job-controller'))
+case('Job controller creates its admitted worker Pod', batch_pod, True, job_controller)
+case('forged Job-owned Pod cannot use dedicated worker identity', batch_pod, False, dispatcher)
+invalid = copy.deepcopy(batch_pod)
+invalid['metadata']['ownerReferences'][0]['name'] = 'gemini-sync-wrong-role'
+case('Job controller must preserve worker identity', invalid, False, job_controller)
+suite('homelab-gemini-job-pod-admission')
 Path(sys.argv[1]).write_text(json.dumps(suites))

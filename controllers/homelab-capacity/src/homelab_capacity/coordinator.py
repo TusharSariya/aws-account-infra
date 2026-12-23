@@ -502,6 +502,7 @@ class Coordinator:
             unavailable=unavailable,
             awake={host},
             profiles=self.config.get("capacity", {}).get("pool", {}).get("feasibilityProfiles"),
+            sleep_records={host: self.journal.read(host + "-platform.json", {})},
         )
 
     def effect(self, host, action, objects):
@@ -848,6 +849,10 @@ class Coordinator:
             awake=awake,
             recovering=recovering,
             profiles=self.config.get("capacity", {}).get("pool", {}).get("feasibilityProfiles"),
+            sleep_records={
+                h: self.journal.read(h + "-platform.json", {})
+                for h in sleeping | recovering
+            },
         )
         observed, ready = {}, set()
         for host, obs in observations.items():
