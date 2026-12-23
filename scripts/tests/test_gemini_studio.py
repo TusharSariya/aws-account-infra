@@ -100,3 +100,153 @@ def test_manifest_disallows_paths_outside_the_stage():
     for name in ["../.env.local", "generated-images/../../config", "/tmp/example"]:
         with pytest.raises(ValueError):
             read("a" * 64 + "  " + name)
+
+
+def portable_values():
+    roles = ("web", "generation", "compression", "sync")
+    return {
+        "enabled": True,
+        "portable": True,
+        "migration": False,
+        "compact": False,
+        "megaCmd": False,
+        "syncEnabled": False,
+        "expose": False,
+        "portableRelease": {
+            "sourceRevision": "a" * 40,
+            "images": {
+                role: f"ghcr.io/tusharsariya/gemini-studio@sha256:{str(i) * 64}"
+                for i, role in enumerate(roles, 1)
+            },
+        },
+    }
+
+
+def test_portable_render_stages_owner_bound_foreground_and_bounded_jobs():
+    docs = render(**portable_values())
+    owner_selector = {
+        "homelab.tfdraw.dev/stateless-compute": "true",
+        "homelab.tfdraw.dev/gemini-studio-owner": "true",
+    }
+    deployments = {name: obj for (kind, name), obj in docs.items() if kind == "Deployment"}
+    assert set(deployments) == {"gemini-studio", "gemini-generation", "gemini-sync-owner"}
+    assert {name for kind, name in docs if kind == "ServiceAccount"} == {
+        "gemini-studio",
+        "gemini-sync-owner",
+    }
+    assert not {"Job", "Pod", "CronJob", "Ingress", "PersistentVolumeClaim", "Secret"} & {
+        kind for kind, _ in docs
+    }
+    for name, deployment in deployments.items():
+        spec = deployment["spec"]
+        pod = spec["template"]["spec"]
+        assert spec["strategy"] == {"type": "Recreate"}
+        assert spec["replicas"] == 0
+        assert pod["nodeSelector"] == owner_selector
+        assert not pod["automountServiceAccountToken"]
+        assert pod["serviceAccountName"] == name
+        assert not any("persistentVolumeClaim" in v or "hostPath" in v for v in pod["volumes"])
+        assert all(v["emptyDir"]["sizeLimit"] for v in pod["volumes"] if "emptyDir" in v)
+        container = pod["containers"][0]
+        assert set(container["resources"]["requests"]) == {"cpu", "memory", "ephemeral-storage"}
+        assert set(container["resources"]["limits"]) == {"cpu", "memory", "ephemeral-storage"}
+        env = {entry["name"]: entry for entry in container["env"]}
+        assert env["STUDIO_OWNER_GENERATION"]["valueFrom"]["fieldRef"]["fieldPath"].endswith(
+            "['homelab.tfdraw.dev/gemini-owner-generation']"
+        )
+        assert ("GOOGLE_APPLICATION_CREDENTIALS" in env) == (name == "gemini-generation")
+        assert ("SYNC_TOKEN" in env) == (name != "gemini-generation")
+        assert ("STUDIO_PREVIOUS_GENERATION" in env) == (name == "gemini-studio")
+        if name != "gemini-sync-owner":
+            assert env["STUDIO_REQUIRE_OWNER_FENCE"]["value"] == "1"
+            assert pod["priorityClassName"] == "homelab-nonpreempting"
+            for labels in (deployment["metadata"]["labels"], spec["template"]["metadata"]["labels"]):
+                assert labels["kueue.x-k8s.io/queue-name"] == "homelab-interactive"
+                assert labels["kueue.x-k8s.io/priority-class"] == "homelab-interactive"
+
+    jobs = docs["ConfigMap", "gemini-background-jobs"]["data"]
+    assert set(jobs) == {"compression.yaml", "sync.yaml"}
+    for filename, script in (
+        ("compression.yaml", "cluster/worker.ts"),
+        ("sync.yaml", "cluster/sync-worker.ts"),
+    ):
+        role = Path(filename).stem
+        job = yaml.safe_load(jobs[filename])
+        labels = job["metadata"]["labels"]
+        spec = job["spec"]
+        assert job["kind"] == "Job"
+        assert labels["kueue.x-k8s.io/queue-name"] == "homelab-background"
+        assert labels["kueue.x-k8s.io/priority-class"] == "homelab-compute"
+        assert spec["suspend"] and spec["parallelism"] == spec["completions"] == 1
+        assert spec["backoffLimit"] == 0
+        assert spec["activeDeadlineSeconds"] == 600
+        assert spec["ttlSecondsAfterFinished"] == 900
+        assert spec["template"]["metadata"]["labels"] == {"app": f"gemini-{role}"}
+        pod = spec["template"]["spec"]
+        assert pod["nodeSelector"] == {"homelab.tfdraw.dev/stateless-compute": "true"}
+        assert pod["serviceAccountName"] == f"gemini-{role}"
+        assert pod["priorityClassName"] == "homelab-nonpreempting"
+        assert not pod["automountServiceAccountToken"]
+        assert pod["volumes"] == [{"name": "tmp", "emptyDir": {"sizeLimit": "512Mi"}}]
+        container = pod["containers"][0]
+        assert container["command"] == ["node", "--import", "tsx", script]
+        assert set(container["resources"]["requests"]) == {"cpu", "memory", "ephemeral-storage"}
+        assert set(container["resources"]["limits"]) == {"cpu", "memory", "ephemeral-storage"}
+        refs = [entry["valueFrom"]["secretKeyRef"] for entry in container["env"] if "valueFrom" in entry]
+        assert refs == [{"name": "gemini-background", "key": role}]
+
+
+def test_portable_network_separates_gateway_and_worker_ports():
+    docs = render(**portable_values())
+    web = docs["NetworkPolicy", "gemini-studio"]["spec"]
+    assert web["ingress"] == [
+        {
+            "from": [{"podSelector": {"matchLabels": {"app": "gemini-gateway"}}}],
+            "ports": [{"port": 3000}, {"port": 3001}],
+        },
+        {
+            "from": [
+                {"podSelector": {"matchLabels": {"app": "gemini-compression"}}},
+                {"podSelector": {"matchLabels": {"app": "gemini-sync"}}},
+            ],
+            "ports": [{"port": 3002}],
+        },
+    ]
+    for role in ("compression", "sync"):
+        spec = docs["NetworkPolicy", f"gemini-{role}"]["spec"]
+        assert spec["policyTypes"] == ["Ingress", "Egress"] and "ingress" not in spec
+        assert spec["egress"][1] == {
+            "to": [{"podSelector": {"matchLabels": {"app": "gemini-studio"}}}],
+            "ports": [{"port": 3002}],
+        }
+    generation = docs["NetworkPolicy", "gemini-generation"]["spec"]
+    assert generation["ingress"] == [
+        {
+            "from": [{"podSelector": {"matchLabels": {"app": "gemini-studio"}}}],
+            "ports": [{"port": 3004}],
+        }
+    ]
+
+
+@pytest.mark.parametrize("flag", ("migration", "compact", "megaCmd", "syncEnabled", "expose"))
+def test_portable_render_rejects_active_legacy_modes(flag):
+    options = portable_values()
+    options[flag] = True
+    with pytest.raises(subprocess.CalledProcessError):
+        render(**options)
+
+
+@pytest.mark.parametrize("problem", ("missing", "public", "duplicate", "source"))
+def test_portable_render_rejects_unpinned_or_incomplete_release(problem):
+    options = portable_values()
+    release = options["portableRelease"]
+    if problem == "missing":
+        del release["images"]["generation"]
+    elif problem == "public":
+        release["images"]["generation"] = "public.example/generator:latest"
+    elif problem == "duplicate":
+        release["images"]["generation"] = release["images"]["web"]
+    else:
+        release["sourceRevision"] = "main"
+    with pytest.raises(subprocess.CalledProcessError):
+        render(**options)
