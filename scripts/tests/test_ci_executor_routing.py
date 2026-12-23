@@ -26,6 +26,7 @@ CIRCULAR = {
     ('gemini-physical-storage-canary', 'canary'),
     ('gemini-physical-database-canary', 'proof'),
     ('gemini-legacy-image-smoke', 'smoke'),
+    ('gemini-recovery-ledger-init', 'ledger'),
     ('kueue-physical-headroom', 'smoke'),
     ('gemini-physical-storage-canary', 'registry'),
     # Mutate the cluster, nodes or admission path that ARC runners depend on.
