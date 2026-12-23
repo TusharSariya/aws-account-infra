@@ -23,8 +23,9 @@ template:
   metadata:
     labels:
       kueue.x-k8s.io/queue-name: ci
-      kueue.x-k8s.io/workload-priority-class: homelab-compute
+      kueue.x-k8s.io/priority-class: homelab-compute
   spec:
+    priorityClassName: homelab-nonpreempting
     schedulingGates: [{name: kueue.x-k8s.io/admission}]
     nodeSelector: {homelab.tfdraw.dev/stateless-compute: "true"}
     imagePullSecrets: [{name: ghcr-read}]

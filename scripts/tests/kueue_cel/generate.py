@@ -2,13 +2,17 @@ import copy,json,subprocess,yaml
 from pathlib import Path
 import os, sys
 os.chdir(Path(__file__).resolve().parents[3])
-policy=next(d for d in yaml.safe_load_all(subprocess.check_output(['helm','template','queue','charts/homelab-queue'])) if d and d['kind']=='ValidatingAdmissionPolicy')
+policies = {
+    d['metadata']['name']: d['spec']
+    for d in yaml.safe_load_all(subprocess.check_output(['helm', 'template', 'queue', 'charts/homelab-queue']))
+    if d and d['kind'] == 'ValidatingAdmissionPolicy'
+}
 def container(cpu='1',memory='1Gi',**kw):
  return dict(name='main',resources=dict(requests={'cpu':cpu,'memory':memory,'ephemeral-storage':'16Mi'}),**kw)
-base=dict(metadata=dict(labels={'kueue.x-k8s.io/queue-name':'argo','kueue.x-k8s.io/workload-priority-class':'homelab-compute'}),spec=dict(serviceAccountName='homelab-job',containers=[container()],schedulingGates=[dict(name='kueue.x-k8s.io/admission')]))
+base=dict(metadata=dict(labels={'kueue.x-k8s.io/queue-name':'argo','kueue.x-k8s.io/priority-class':'homelab-compute'}),spec=dict(serviceAccountName='homelab-job',priorityClassName='homelab-nonpreempting',containers=[container()],schedulingGates=[dict(name='kueue.x-k8s.io/admission')]))
 request=dict(namespace='homelab-jobs',operation='CREATE',userInfo=dict(username='operator'))
 cases=[]
-def case(name,obj,allowed,req=None,old=None): cases.append(dict(name=name,object=obj,allowed=allowed,request=req or request,oldObject=old))
+def case(name,obj,allowed,req=None,old=None): cases.append(dict(name=name,object=copy.deepcopy(obj),allowed=allowed,request=req or request,oldObject=old))
 case('ordinary queued Pod',base,True)
 for resource,value in [('cpu','31.251'),('memory','85Gi'),('ephemeral-storage','241Gi')]:
  obj=copy.deepcopy(base);obj['spec']['containers'][0]['resources']['requests'][resource]=value;case('large '+resource+' waits for dynamic quota',obj,True)
@@ -60,4 +64,154 @@ for name in ('ai-snapshot','ai-isolated-restore'):
  obj=copy.deepcopy(filler);obj['metadata']['name']=name;case('backup rehearsal '+name+' placed by cluster-admin is operational',obj,True,admin_req)
  case('backup rehearsal '+name+' without the admin group is compute',obj,False,gateway_req)
  labelled=copy.deepcopy(obj);labelled['metadata']['labels'].update(base['metadata']['labels']);case('backup rehearsal '+name+' must stay outside queue',labelled,False,admin_req)
-Path(sys.argv[1]).write_text(json.dumps(dict(variables=policy['spec']['variables'],validations=policy['spec']['validations'],cases=cases)))
+
+queue_key = 'kueue.x-k8s.io/queue-name'
+priority_key = 'kueue.x-k8s.io/priority-class'
+legacy_key = 'kueue.x-k8s.io/workload-priority-class'
+standard = copy.deepcopy(base)
+standard['metadata']['labels'][legacy_key] = standard['metadata']['labels'].pop(priority_key)
+del standard['spec']['priorityClassName']
+case('legacy standard producers remain admitted during transition', standard, True)
+standard['metadata']['labels'][priority_key] = 'homelab-interactive'
+case('standard queue rejects real priority escalation despite allowed legacy label', standard, False)
+runner = copy.deepcopy(base)
+runner['metadata']['labels'][queue_key] = 'ci'
+runner_req = dict(request, namespace='arc-runners',
+                  userInfo=dict(username='system:serviceaccount:arc-systems:arc-gha-runner-scale-set-controller'))
+case('ARC standard runner', runner, True, runner_req)
+runner['metadata']['labels'][priority_key] = 'homelab-interactive'
+case('ARC interactive class rejected', runner, False, runner_req)
+suites = []
+
+
+def suite(name):
+    policy = policies[name]
+    suites.append(dict(variables=policy.get('variables', []),
+                       validations=policy['validations'], cases=cases.copy()))
+    cases.clear()
+
+
+suite('homelab-compute-admission')
+app_request = dict(request, namespace='homelab-services')
+replicaset_controller = dict(username='system:serviceaccount:kube-system:replicaset-controller')
+deployment_controller = dict(username='system:serviceaccount:kube-system:deployment-controller')
+release = dict(username='system:serviceaccount:argocd:argocd-application-controller')
+kueue = dict(username='system:serviceaccount:kueue-system:kueue-controller-manager')
+
+
+def app_pod(app, interactive=True):
+    labels = {'app': app, queue_key: 'homelab-interactive' if interactive else 'homelab-background',
+              priority_key: 'homelab-interactive' if interactive else 'homelab-compute'}
+    owner = dict(apiVersion='apps/v1', kind='ReplicaSet', name=app + '-hash', controller=True)
+    return dict(metadata=dict(labels=labels, ownerReferences=[owner]),
+                spec=dict(serviceAccountName=app, priorityClassName='homelab-nonpreempting', preemptionPolicy='Never',
+                          schedulingGates=[dict(name='kueue.x-k8s.io/admission')], containers=[container()]))
+
+
+pod_request = dict(app_request, userInfo=replicaset_controller)
+for name in ('open-webui', 'litellm', 'gemini-studio', 'gemini-generation', 'gemini-sync', 'gemini-compression'):
+    pod = app_pod(name, interactive=name not in ('gemini-sync', 'gemini-compression'))
+    case(f'{name} is admitted with its assigned identity', pod, True, pod_request)
+    case(f'{name} Pod identity and owner are insufficient from an untrusted actor', pod, False, app_request)
+    for field, value in (('serviceAccountName', 'default'), ('nodeName', 'talos-worker-02'),
+                         ('priorityClassName', 'system-node-critical'), ('preemptionPolicy', 'PreemptLowerPriority'),
+                         ('schedulingGates', []), ('containers', [container(cpu='0')])):
+        invalid = copy.deepcopy(pod)
+        invalid['spec'][field] = value
+        case(f'{name} rejects invalid {field}', invalid, False, pod_request)
+    unassigned = copy.deepcopy(pod)
+    del unassigned['metadata']['labels'][priority_key]
+    case(f'{name} rejects a missing workload class', unassigned, False, pod_request)
+    unassigned['metadata']['labels'] = {'app': name}
+    case(f'{name} may start unqueued before activation or after rollback', unassigned, True, pod_request)
+    case(f'{name} cannot become queued through an in-place edit', pod, False,
+         dict(pod_request, operation='UPDATE'), unassigned)
+    admitted = copy.deepcopy(pod)
+    admitted['spec']['schedulingGates'] = []
+    case(f'{name} Kueue may release its admission gate', admitted, True,
+         dict(app_request, operation='UPDATE', userInfo=kueue), pod)
+    case(f'{name} rejects untrusted gate removal', admitted, False,
+         dict(app_request, operation='UPDATE'), pod)
+    invalid = copy.deepcopy(pod)
+    invalid['metadata']['annotations'] = {'kueue.x-k8s.io/prebuilt-workload-name': 'other'}
+    case(f'{name} cannot attach itself to another reservation', invalid, False, pod_request)
+
+case('background identity cannot go interactive', app_pod('gemini-compression'), False, pod_request)
+case('gateway cannot enter compute', app_pod('gemini-gateway'), False, pod_request)
+case('system Pod stays outside compute', dict(metadata=dict(labels={'app': 'gemini-gateway'}),
+                                              spec=dict(containers=[container()])), True, app_request)
+suite('homelab-app-pod-admission')
+
+for name in ('open-webui', 'litellm', 'gemini-studio', 'gemini-compression'):
+    pod = app_pod(name, interactive=name != 'gemini-compression')
+    del pod['metadata']['ownerReferences']
+    deployment = dict(metadata=dict(name=name, labels=pod['metadata']['labels']), spec=dict(replicas=1, template=pod))
+    case(f'{name} release identity may deploy queued compute', deployment, True, dict(app_request, userInfo=release))
+    case(f'{name} untrusted actor cannot deploy queued compute', deployment, False, app_request)
+    case(f'{name} controller may update replicas without editing priority or template', deployment, True,
+         dict(app_request, operation='UPDATE'), deployment)
+    previous = copy.deepcopy(deployment)
+    previous['spec']['replicas'] = 0
+    rollback = copy.deepcopy(previous)
+    rollback['metadata']['labels'] = {'app': name}
+    rollback['spec']['template']['metadata']['labels'] = {'app': name}
+    case(f'{name} release can revert queue changes while stopped', rollback, True,
+         dict(app_request, operation='UPDATE', userInfo=release), previous)
+    case(f'{name} untrusted rollout cannot bypass established queue admission', rollback, False,
+         dict(app_request, operation='UPDATE'), previous)
+    case(f'{name} release cannot revert queue participation and cut service in one operation', rollback, False,
+         dict(app_request, operation='UPDATE', userInfo=release), deployment)
+coordinator = dict(app_request, operation='UPDATE',
+                   userInfo=dict(username='system:serviceaccount:homelab-platform:retained-host-coordinator'))
+pod = app_pod('open-webui')
+del pod['metadata']['ownerReferences']
+pod['spec']['nodeSelector'] = {
+    'homelab.tfdraw.dev/stateless-compute': 'true',
+    'homelab.tfdraw.dev/llm-chat-owner': 'true',
+}
+previous = dict(metadata=dict(name='open-webui', labels=pod['metadata']['labels'].copy()),
+                spec=dict(replicas=0, template=pod))
+started = copy.deepcopy(previous)
+started['spec']['replicas'] = 1
+started['spec']['template']['spec']['nodeSelector']['kubernetes.io/hostname'] = 'talos-worker-02'
+case('coordinator can pin a stopped grouped Chat to its retained worker', started, True, coordinator, previous)
+mutated = copy.deepcopy(started)
+mutated['spec']['template']['metadata']['labels']['kueue.x-k8s.io/managed'] = 'true'
+mutated['spec']['template']['metadata']['annotations'] = {'kueue.x-k8s.io/pod-suspending-parent': 'deployment'}
+case('Deployment webhook markers may default during the first Chat startup', mutated, True, coordinator, previous)
+mutated['spec']['template']['metadata']['annotations']['arbitrary'] = 'unexpected'
+case('coordinator cannot change unrelated template metadata while pinning Chat', mutated, False, coordinator, previous)
+case('an untrusted actor cannot pin grouped Chat at startup', started, False,
+     dict(app_request, operation='UPDATE'), previous)
+for field, value in (
+        ('nodeSelector', {'kubernetes.io/hostname': 'talos-worker-02'}),
+        ('nodeSelector', {**pod['spec']['nodeSelector'], 'kubernetes.io/hostname': 'other'}),
+        ('containers', [container('2')]),
+        ('nodeName', 'talos-worker-01'),
+):
+    altered = copy.deepcopy(started)
+    altered['spec']['template']['spec'][field] = value
+    case(f'coordinator cannot change Chat startup {field} to {value}', altered, False, coordinator, previous)
+altered = copy.deepcopy(started)
+altered['spec']['replicas'] = 2
+case('coordinator cannot pin two copies of grouped Chat', altered, False, coordinator, previous)
+case('coordinator cannot repin a running grouped Chat', started, False, coordinator,
+     dict(previous, spec=dict(previous['spec'], replicas=1)))
+suite('homelab-app-deployment-admission')
+
+owner = dict(apiVersion='apps/v1', kind='Deployment', name='open-webui', controller=True)
+replicaset = dict(metadata=dict(name='open-webui-hash', ownerReferences=[owner]),
+                  spec=dict(template=app_pod('open-webui')))
+case('Deployment controller can create queued ReplicaSet', replicaset, True,
+     dict(app_request, userInfo=deployment_controller))
+case('forged ReplicaSet with valid Deployment owner rejected', replicaset, False, app_request)
+suite('homelab-app-replicaset-admission')
+
+workload = dict(spec=dict(queueName='homelab-interactive', priority=1000))
+case('direct Workload forgery rejected', workload, False, app_request)
+case('Kueue-generated Workload', workload, True, dict(app_request, userInfo=kueue))
+suite('homelab-compute-workloads')
+case('direct binding rejected', {}, False, app_request)
+case('scheduler binding', {}, True, dict(app_request, userInfo=dict(username='system:kube-scheduler')))
+suite('homelab-compute-bindings')
+Path(sys.argv[1]).write_text(json.dumps(suites))

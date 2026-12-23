@@ -16,7 +16,14 @@ from .errors import RetryObservation, UncertainShutdown
 from .interlock import Interlock, PowerBlocked
 from .journal import Journal
 from .kube import Kube
-from .kueue import CHECK, CONTROLLER, admission_patch
+from .kueue import (
+    CHECK,
+    CONTROLLER,
+    admission_patch,
+    assigned_hosts,
+    pending_hosts,
+    unreserved_demand,
+)
 from .lifecycle import (
     Observation,
     State,
@@ -278,18 +285,6 @@ class Coordinator:
                     for name in ["ollama", "odysseus"]
                 )
         demand, blockers = classify(host, objects, verified_ai_idle=ai_idle)
-        from .kueue import unreserved_demand
-
-        potential = {
-            h: self.journal.read(h + "-capacity.json", {}).get("quotas", {})
-            for h in INVENTORY
-        }
-        unavailable = {
-            h
-            for h, state in self.states.items()
-            if state.paused or state.phase == "blocked" or state.shutdown_requested
-        }
-        demand |= host in unreserved_demand(objects, potential, unavailable=unavailable)
 
         chat_activity = None
         applications = {}
@@ -489,6 +484,22 @@ class Coordinator:
             ) == "disabled" and mains_record.get("phase") in {"off", "energizing"}
         return obs
 
+    def queue_blocks_retirement(self, host, objects):
+        # Prefer the worker under retirement preflight so a newly submitted
+        # workload that fits here can cancel the pending power transition.
+        unavailable = {
+            h
+            for h, state in self.states.items()
+            if state.paused or state.phase == "blocked" or state.shutdown_requested
+        }
+        potential = {
+            h: self.journal.read(h + "-capacity.json", {}).get("quotas", {})
+            for h in INVENTORY.keys() - unavailable
+        }
+        return host in unreserved_demand(
+            objects, potential, unavailable=unavailable, awake={host}
+        )
+
     def effect(self, host, action, objects):
         # Quiesce acquires protection separately for each application stage.
         if action == "quiesce":
@@ -523,7 +534,8 @@ class Coordinator:
         if action in {"mains-on", "mains-off"}:
             if action == "mains-off":
                 self.require_mains_acceptance(host)
-                fresh = self.observation(host, self.kube.inventory())
+                latest = self.kube.inventory()
+                fresh = self.observation(host, latest)
                 if (
                     fresh.power != "off"
                     or not fresh.mains_retire
@@ -532,6 +544,7 @@ class Coordinator:
                     or fresh.blockers
                     or not fresh.complete
                     or fresh.maintenance
+                    or self.queue_blocks_retirement(host, latest)
                 ):
                     return "cancel"
             self.mains[host].advance("on" if action == "mains-on" else "off")
@@ -560,7 +573,8 @@ class Coordinator:
         elif action == "stop-worker":
             self.require_acceptance(host)
             # A fresh observation after quiescing closes the submission race.
-            fresh = self.observation(host, self.kube.inventory())
+            latest = self.kube.inventory()
+            fresh = self.observation(host, latest)
             seen = (
                 self.journal.read("gateway-activity.json", {})
                 if fresh.applications
@@ -577,6 +591,7 @@ class Coordinator:
                 or not fresh.complete
                 or not fresh.retirement_ready
                 or not fresh.quiesced
+                or self.queue_blocks_retirement(host, latest)
             ):
                 return "cancel"
             self.interlocks[host].begin("stop-worker")
@@ -655,6 +670,14 @@ class Coordinator:
             "shutdown_hosts", []
         ):
             raise RuntimeError("Automatic shutdown acceptance is incomplete")
+
+    def observation_failed(self, host, error):
+        state = self.states[host]
+        state.idle_since = None
+        if host in self.mains:
+            self.mains[host].off_since = self.mains[host].last_off_sample = None
+        state.reason = "Observation failed: " + type(error).__name__
+        self.persist(host)
 
     def tick(self):
         for host, state in self.states.items():
@@ -759,17 +782,74 @@ class Coordinator:
                     self.persist(target)
                 seen[key] = activity
         self.journal.write("gateway-activity.json", seen)
-        observed, ready = {}, set()
+        observations, starting = {}, set()
         for host in INVENTORY:
             self.command(host)
-            state = self.states[host]
             try:
                 obs = self.observation(host, objects)
-                observed[host] = asdict(obs)
-                observe_off(state, obs)
+                observe_off(self.states[host], obs)
                 self.reconcile_protection(host, objects, obs)
                 protected = self.interlocks[host].read()
                 obs.maintenance = bool(protected["holds"] or protected["pending"])
+                pending_action = (protected["pending"] or {}).get("action")
+                if (
+                    self.states[host].phase in {"waking", "restoring"}
+                    and not protected["holds"]
+                    and pending_action
+                    in {None, "imm-on", "mains-on", "start-worker", "platform-stage"}
+                ):
+                    starting.add(host)
+                observations[host] = obs
+            except Exception as exc:  # noqa: BLE001 - fail closed per host
+                self.observation_failed(host, exc)
+
+        # Compare both freshly observed workers before issuing any generic wake.
+        awake, sleeping, recovering = set(), set(), set()
+        for host, obs in observations.items():
+            state = self.states[host]
+            if (
+                state.paused
+                or state.shutdown_requested
+                or state.phase in {"blocked", "stopping"}
+                or not obs.identity_ok
+            ):
+                continue
+            if host in starting and obs.power in {"on", "off"}:
+                # Count an already committed, bounded start while its interlock
+                # inhibits new effects so another worker need not wake for it.
+                recovering.add(host)
+            elif obs.maintenance or not obs.complete:
+                continue
+            elif obs.power == "on" and obs.ready:
+                awake.add(host)
+            elif self.config["modes"][host] != "observe":
+                if obs.power == "on" and state.phase in {
+                    "waking",
+                    "restoring",
+                    "draining",
+                }:
+                    recovering.add(host)
+                elif obs.power == "off" and (
+                    not obs.mains_transition or obs.cloud_healthy
+                ):
+                    sleeping.add(host)
+        potential = {
+            h: self.journal.read(h + "-capacity.json", {}).get("quotas", {})
+            for h in awake | recovering | sleeping
+        }
+        queue_demand = unreserved_demand(
+            objects,
+            potential,
+            unavailable=INVENTORY.keys() - awake - recovering - sleeping,
+            awake=awake,
+            recovering=recovering,
+        )
+        observed, ready = {}, set()
+        for host, obs in observations.items():
+            state = self.states[host]
+            try:
+                obs.demand |= host in queue_demand
+                observed[host] = asdict(obs)
                 action = decide(
                     state,
                     obs,
@@ -845,16 +925,20 @@ class Coordinator:
                             ],
                         )
             except Exception as exc:  # noqa: BLE001 - fail closed at external-effect boundaries
-                state.idle_since = None
-                if host in self.mains:
-                    self.mains[host].off_since = self.mains[host].last_off_sample = None
-                state.reason = "Observation failed: " + type(exc).__name__
-                self.persist(host)
+                ready.discard(host)
+                self.observation_failed(host, exc)
         if self.config.get("capacity", {}).get("pool", {}).get("dynamic") and any(
             mode != "observe" for mode in self.config["modes"].values()
         ):
             from .kueue import reconcile_quotas
 
+            reserved = set()
+            for workload in objects["workloads"]:
+                try:
+                    reserved.update(assigned_hosts(workload))
+                except ValueError:
+                    # Malformed reservations already block retirement and admission.
+                    continue
             budgets = {}
             for host in INVENTORY:
                 sample = self.journal.read(host + "-capacity.json", {})
@@ -864,13 +948,16 @@ class Coordinator:
                 )
                 if not fresh:
                     ready.discard(host)
-                sleeping = (
-                    observed.get(host, {}).get("power") == "off"
+                retained_reservation = (
+                    host in sleeping
+                    and host in reserved
                     and not self.states[host].paused
                     and self.states[host].phase != "blocked"
                     and not self.states[host].shutdown_requested
                 )
-                budgets[host] = sample.get("quotas", {}) if fresh or sleeping else {}
+                budgets[host] = (
+                    sample.get("quotas", {}) if fresh or retained_reservation else {}
+                )
             reconcile_quotas(self.kube, budgets)
         # Nexus must be healthy before the service host counts as a CI dependency.
         nexus = next(
@@ -882,17 +969,16 @@ class Coordinator:
             ),
             None,
         )
-        if not nexus or nexus.get("status", {}).get("availableReplicas", 0) < 1:
-            ready.discard(SERVICE_HOST)
-        elif SERVICE_HOST in ready:
+        registry_ready = bool(
+            nexus and nexus.get("status", {}).get("availableReplicas", 0) >= 1
+        )
+        if registry_ready and SERVICE_HOST in ready:
             self.milestone(SERVICE_HOST, "nexus_ready")
         for workload in objects["workloads"]:
             if any(
                 c["type"] == "Admitted" and c["status"] == "True"
                 for c in workload.get("status", {}).get("conditions", [])
             ):
-                from .kueue import assigned_hosts
-
                 for host in assigned_hosts(workload):
                     self.milestone(host, "kueue_admitted")
         for pod in objects["pods"]:
@@ -929,7 +1015,9 @@ class Coordinator:
                 h: self.journal.read(h + "-capacity.json", {}).get("quotas", {})
                 for h in ready
             }
-            allowed = admission_budget(objects["workloads"], samples, ready)
+            allowed = admission_budget(
+                objects["workloads"], samples, ready, registry_ready=registry_ready
+            )
         if any(mode != "observe" for mode in self.config["modes"].values()):
             check = self.kube.get("admissionchecks.kueue.x-k8s.io", CHECK)
             if check["spec"]["controllerName"] != CONTROLLER:
@@ -972,17 +1060,27 @@ class Coordinator:
                     ready
                     if allowed is None or workload["metadata"]["uid"] in allowed
                     else set(),
+                    registry_ready=registry_ready,
                 )
                 if patch:
                     self.kube.patch(
                         "workloads.kueue.x-k8s.io", workload, patch, status=True
                     )
+        queue_wait = not queue_demand and any(
+            pending_hosts(w) for w in objects["workloads"]
+        )
         self.journal.write(
             "observations.json",
             {
                 "observed_at": time.time(),
                 "hosts": observed,
                 "admission_ready": sorted(ready),
+                "queue_wake": {
+                    "targets": sorted(queue_demand),
+                    "reason": "No eligible worker with verified free capacity"
+                    if queue_wait
+                    else "",
+                },
             },
         )
 

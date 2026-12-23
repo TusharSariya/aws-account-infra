@@ -7,9 +7,13 @@ storageHeadroom: 0
 # StrictFIFO: the AI runtime needs the whole worker pool; at the head of the queue it blocks new runner
 # admission until admitted instead of being passed indefinitely (playground spec, #255).
 strategy: StrictFIFO
+# Enable only with feasibility and starvation protection (#463, #464).
+backfillSafeguardsReady: false
 power:
   enabled: true
 queues:
   - {namespace: homelab-models, name: ai}
   - {namespace: arc-runners, name: ci}
   - {namespace: homelab-jobs, name: argo}
+  - {namespace: homelab-services, name: homelab-interactive}
+  - {namespace: homelab-services, name: homelab-background}

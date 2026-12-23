@@ -85,8 +85,8 @@ def start(private, ref):
     resources = {'cpu': '1', 'memory': '64Mi', 'ephemeral-storage': '16Mi'}
     pod = {'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': record['blocker'], 'namespace': 'homelab-jobs',
            'labels': {'homelab/acceptance-run': fixture, 'kueue.x-k8s.io/queue-name': 'argo',
-                      'kueue.x-k8s.io/workload-priority-class': 'homelab-compute'}},
-           'spec': {'serviceAccountName': 'homelab-job', 'automountServiceAccountToken': False,
+                      'kueue.x-k8s.io/priority-class': 'homelab-compute'}},
+           'spec': {'priorityClassName': 'homelab-nonpreempting', 'serviceAccountName': 'homelab-job', 'automountServiceAccountToken': False,
                     'restartPolicy': 'Never', 'terminationGracePeriodSeconds': 1, 'activeDeadlineSeconds': 26*3600,
                     'schedulingGates': [{'name': 'kueue.x-k8s.io/admission'}],
                     'securityContext': {'runAsNonRoot': True, 'runAsUser': 8737, 'seccompProfile': {'type': 'RuntimeDefault'}},
