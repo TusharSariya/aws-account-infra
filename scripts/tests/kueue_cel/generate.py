@@ -287,4 +287,98 @@ invalid = copy.deepcopy(batch_pod)
 invalid['metadata']['ownerReferences'][0]['name'] = 'gemini-sync-wrong-role'
 case('Job controller must preserve worker identity', invalid, False, job_controller)
 suite('homelab-gemini-job-pod-admission')
+
+headroom_policies = render_policies('--set', 'interactiveHeadroom.flavorsEnabled=true')
+policies.update({
+    name: policy for name, policy in headroom_policies.items()
+    if name.startswith('homelab-interactive-headroom-')
+})
+marker = {'key': 'homelab.tfdraw.dev/interactive-headroom',
+          'operator': 'Equal', 'value': 'true', 'effect': 'NoSchedule'}
+wildcards = [{'operator': 'Exists'}, {'key': '', 'operator': 'Exists', 'effect': 'NoSchedule'}]
+unrelated = [{'key': 'node.kubernetes.io/not-ready', 'operator': 'Exists', 'effect': 'NoExecute'},
+             {'operator': 'Exists', 'effect': 'NoExecute'}]
+
+protected_pod = app_pod('open-webui')
+protected_pod['spec']['tolerations'] = [marker, *unrelated]
+case('interactive ReplicaSet controller may create the exact Pod marker', protected_pod, True, pod_request)
+case('untrusted user cannot create a Pod with the exact marker and forged owner', protected_pod, False, app_request)
+changed = copy.deepcopy(protected_pod)
+changed['spec']['schedulingGates'] = []
+case('Kueue can remove the admission gate without removing the exact marker', changed, True, kueue_update, protected_pod)
+plain = copy.deepcopy(protected_pod)
+del plain['spec']['tolerations']
+case('an UPDATE cannot introduce the reserved marker', protected_pod, False, kueue_update, plain)
+for toleration in (marker, *wildcards, dict(marker, effect='')):
+    bad = copy.deepcopy(runner)
+    bad['metadata']['labels'][priority_key] = 'homelab-compute'
+    bad['spec']['tolerations'] = [toleration]
+    case('ordinary ARC runner cannot use matching toleration', bad, False, runner_req)
+    without = copy.deepcopy(bad)
+    without['spec']['tolerations'] = unrelated
+    case('ordinary ARC runner may use unrelated tolerations', without, True, runner_req)
+    case('ARC update cannot add a protected match', bad, False, dict(runner_req, operation='UPDATE'), without)
+    bad = copy.deepcopy(protected_pod)
+    bad['spec']['serviceAccountName'] = 'default'
+    case('wrong service account cannot use a matching toleration', bad, False, pod_request)
+for toleration in wildcards:
+    bad = copy.deepcopy(protected_pod)
+    bad['spec']['tolerations'].append(toleration)
+    case('interactive Pod may not carry an additional wildcard match', bad, False, pod_request)
+suite('homelab-interactive-headroom-pods')
+
+foreground = copy.deepcopy(protected_pod)
+del foreground['metadata']['ownerReferences']
+deploy = dict(metadata=dict(name='open-webui', labels=foreground['metadata']['labels']),
+              spec=dict(replicas=1, template=foreground))
+case('Argo CD may set the exact marker on an interactive Deployment', deploy, True, dict(app_request, userInfo=release))
+case('untrusted Deployment submitter cannot set the marker', deploy, False, app_request)
+without = copy.deepcopy(deploy)
+without['spec']['template']['spec']['tolerations'] = unrelated
+case('untrusted UPDATE cannot add the Deployment marker', deploy, False,
+     dict(app_request, operation='UPDATE'), without)
+case('trusted UPDATE may add the Deployment marker', deploy, True,
+     dict(app_request, operation='UPDATE', userInfo=release), without)
+scaled = copy.deepcopy(deploy)
+scaled['spec']['replicas'] = 0
+case('scale UPDATE retains the existing marker', scaled, True, dict(app_request, operation='UPDATE'), deploy)
+bad = copy.deepcopy(deploy)
+bad['spec']['template']['spec']['tolerations'] = wildcards
+case('trusted release cannot smuggle wildcard matches', bad, False, dict(app_request, userInfo=release))
+suite('homelab-interactive-headroom-deployments')
+rs = copy.deepcopy(deploy)
+rs['metadata']['ownerReferences'] = [
+    dict(apiVersion='apps/v1', kind='Deployment', name='open-webui', controller=True),
+]
+case('Deployment controller may create its protected ReplicaSet', rs, True,
+     dict(app_request, userInfo=deployment_controller))
+case('untrusted actor cannot create a protected ReplicaSet with a forged owner', rs, False, app_request)
+suite('homelab-interactive-headroom-replicasets')
+
+for toleration in (marker, *wildcards):
+    bad = copy.deepcopy(batch_job)
+    bad['spec']['template']['spec']['tolerations'] = [toleration]
+    case('native Gemini Job cannot request a protected match before Pod creation', bad, False, dispatcher)
+    case('native Job UPDATE cannot add a protected match', bad, False, kueue_update, batch_job)
+case('standard native Gemini Job cannot spend protected quota and remains accepted', batch_job, True, dispatcher)
+suite('homelab-interactive-headroom-jobs')
+for name, podspec in (
+    ('cronjobs', ('spec', 'jobTemplate', 'spec', 'template', 'spec')),
+    ('workload-templates', ('spec', 'template', 'spec')),
+    ('replicationcontrollers', ('spec', 'template', 'spec')),
+    ('podtemplates', ('template', 'spec')),
+    ('runner-scale-sets', ('spec', 'template', 'spec')),
+    ('ephemeral-runner-sets', ('spec', 'ephemeralRunnerSpec', 'spec')),
+    ('ephemeral-runners', ('spec', 'spec')),
+    ('runner-listeners', ('spec', 'template', 'spec')),
+):
+    for tolerations, allowed in (([marker], False), (wildcards, False), (unrelated, True), ([], True)):
+        obj = {'tolerations': tolerations}
+        for field in reversed(podspec):
+            obj = {field: obj}
+        case(f'{name} template matches only when it has no protected toleration', obj, allowed, runner_req)
+    if name == 'runner-scale-sets':
+        case('ARC runner scale set listener template cannot add a wildcard',
+             {'spec': {'listenerTemplate': {'spec': {'tolerations': wildcards}}}}, False, runner_req)
+    suite('homelab-interactive-headroom-' + name)
 Path(sys.argv[1]).write_text(json.dumps(suites))
