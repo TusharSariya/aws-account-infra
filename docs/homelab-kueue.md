@@ -199,3 +199,37 @@ Unobserved expiry stays unchecked independently of the owner-directed routing se
 
 The local Nexus cache extension is staged, not deployed. See the OpenSpec cache
 rollout tasks and image-inclusive storage evidence before applying these budgets.
+
+### Submission feasibility
+
+The retained queue rejects an impossible Pod or reviewed producer template before
+Kueue can reserve quota. The worker profiles in
+`config/environments/kubernetes/homelab-ci/pool-values.yaml` record allocatable
+CPU, memory, node-local ephemeral storage and Pod slots. The profile-based check
+requires one eligible worker per PodSet. Each PodSet is charged for its minimum
+indivisible replica count, including restartable sidecars, ordered init peaks and
+Pod overhead. The retained flavors do not advertise GPUs. A mismatch reports
+the requested resource and reviewed profile bounds.
+
+Hardware bounds are stable across busy periods and sleep. The coordinator uses
+current measured safe quotas after platform commitments, root/image storage
+usage and eviction headroom, then subtracts existing reservations for wake
+planning. Workers under pressure or maintenance are skipped. A worker with no
+measured quota is held for observation on ordinary startup or operator recovery.
+No workload repeatedly starts a worker just to discover its capacity. Resizing
+hardware requires updating the reviewed profiles and verifying both latest
+allocatable and effective budgets.
+
+The runner catalog and reviewed batch WorkflowTemplates are checked in CI,
+including the Argo executor and runner-side initialization. The initial ordinary
+benchmark uses 75% of the reviewed reference budget, which yields 23.4375 CPU,
+63 GiB of memory and 180 GiB of ephemeral storage. This benchmark is independent
+of a live measurement. Split larger independent work into bounded, explicitly
+sized jobs. A legitimate large job can use a reviewed
+`largeBatchProfiles` entry keyed by template name with its worker and sizing
+justification. Whole-worker requests retain the regular Kueue admission and
+reservation path.
+
+Roll back the profile-based admission change through the protected Helm release
+and coordinator workflow. Profile policy removal does not require recreating a
+worker or modifying an admitted workload.

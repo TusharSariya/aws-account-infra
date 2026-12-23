@@ -497,7 +497,11 @@ class Coordinator:
             for h in INVENTORY.keys() - unavailable
         }
         return host in unreserved_demand(
-            objects, potential, unavailable=unavailable, awake={host}
+            objects,
+            potential,
+            unavailable=unavailable,
+            awake={host},
+            profiles=self.config.get("capacity", {}).get("pool", {}).get("feasibilityProfiles"),
         )
 
     def effect(self, host, action, objects):
@@ -843,6 +847,7 @@ class Coordinator:
             unavailable=INVENTORY.keys() - awake - recovering - sleeping,
             awake=awake,
             recovering=recovering,
+            profiles=self.config.get("capacity", {}).get("pool", {}).get("feasibilityProfiles"),
         )
         observed, ready = {}, set()
         for host, obs in observations.items():
