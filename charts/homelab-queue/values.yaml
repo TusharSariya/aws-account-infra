@@ -29,3 +29,7 @@ power:
 # Keep suspended Job submissions closed until dispatcher and durable-worker gates pass.
 geminiJobs:
   enabled: false
+
+# Stage only the native Job authorization boundary. Requires reviewed lane setup.
+batchAging:
+  nativeGemini: false

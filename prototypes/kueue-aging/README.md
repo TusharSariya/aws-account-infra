@@ -118,3 +118,36 @@ The Cohort proof does not select a production design or satisfy the
   fixed synthetic budgets. Review that migration, the single quota writer,
   capacity gates and normal deployment and rollback plans before changing
   any Helm configuration.
+
+## Native Gemini Job handoff
+
+`check-native.py` exercises the chart's opt-in
+`batchAging.nativeGemini` policy against the pinned Kueue Job integration.
+Use a fresh `kind-aging-464` cluster and the same Kueue installation as above.
+Render the merged chart including the protected-headroom policies from #516.
+
+```sh
+helm template aging charts/homelab-queue \
+  --set batchAging.nativeGemini=true \
+  --set geminiJobs.enabled=true \
+  --set interactiveHeadroom.flavorsEnabled=true > "$scratch/native-aging.yaml"
+PYTHONPATH=controllers/homelab-capacity/src uv run --no-project --with PyYAML \
+  python prototypes/kueue-aging/check-native.py \
+  --kubeconfig "$scratch/kubeconfig" --manifest "$scratch/native-aging.yaml"
+```
+
+The dispatcher identity creates one suspended Job with the exact native
+Kueue gate. The scoped coordinator role claims a ConfigMap grant that records
+both the source Job UID and the Workload UID. A guarded Job patch moves only
+the queue label. The gate stays until the actual Kueue Workload reports the
+protected queue. Another Job writer is refused at both steps. Kueue then
+reserves the experimental protected queue and unsuspends the Job. The fixture
+does not need to execute the container.
+
+The current release does not produce native aging gates. Before introducing
+them, integrate native aging with the coordinator's owned-queue and wake
+checks, the protected per-worker Cohort limits, and the dispatcher's release
+strategy. Do not route gated requests into an unserviced lane. A real lane
+must stop new reservations and drain or cancel its authorized Job before
+clearing its grant or disabling the policy. The sample grant writer rejects
+overwriting an existing grant.
