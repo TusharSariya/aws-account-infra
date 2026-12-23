@@ -188,6 +188,8 @@ def candidates(control, objects, items, workers, observations):
                 obs.power == "off"
                 and saved.get("phase") == "quiesced"
                 and saved.get("id")
+                and saved.get("node", {}).get("metadata", {}).get("uid")
+                == node["metadata"]["uid"]
                 and annotations.get("homelab.tfdraw.dev/power-operation") == saved["id"]
                 and annotations.get("homelab.tfdraw.dev/power-intent") == "sleep"
             ):

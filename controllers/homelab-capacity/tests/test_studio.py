@@ -4,14 +4,12 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
-
 from homelab_capacity import chat, placement, studio
 from homelab_capacity.config import INVENTORY
 from homelab_capacity.errors import RetryObservation
 from homelab_capacity.gateway import Server
 from homelab_capacity.journal import Journal
 from homelab_capacity.lifecycle import Observation, State
-
 from test_chat_placement import inventory
 
 
@@ -267,7 +265,12 @@ def test_sleep_cordon_requires_matching_coordinator_journal(tmp_path):
     roles = studio.deployments(objects)
     assert host not in studio.candidates(control, objects, roles, workers, obs)
     control.journal.write(
-        host + "-platform.json", {"id": "original", "phase": "quiesced"}
+        host + "-platform.json",
+        {
+            "id": "original",
+            "phase": "quiesced",
+            "node": node,
+        },
     )
     assert studio.candidates(control, objects, roles, workers, obs)[0] == host
     node["metadata"]["annotations"]["homelab.tfdraw.dev/power-operation"] = "different"
