@@ -19,6 +19,36 @@ spec = importlib.util.spec_from_file_location("apps", SCRIPTS / "homelab-apps.py
 apps = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(apps)
 SHA = "a" * 40
+SPLIT = ("--set", "groupedAdmission=false,interactiveHeadroom=false")
+
+
+@pytest.fixture
+def split_chat(monkeypatch):
+    """Render the split portable layout that a grouped Chat release rolls back to."""
+    run = ar.run
+
+    def render(*args, **kwargs):
+        if args[:2] == ("helm", "template"):
+            args += SPLIT
+        return run(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ar, "run", render)
+        return ar.render("llm-chat")
+
+
+def test_reviewed_chat_release_is_grouped_at_interactive_priority():
+    docs = ar.render("llm-chat")
+    assert cut.portable(docs) and cut.grouped(docs["Deployment", "open-webui"])
+    pod = docs["Deployment", "open-webui"]["spec"]["template"]["spec"]
+    assert pod["tolerations"] == [
+        {
+            "key": "homelab.tfdraw.dev/interactive-headroom",
+            "operator": "Equal",
+            "value": "true",
+            "effect": "NoSchedule",
+        }
+    ]
 
 
 def test_project_scope_and_adoption():
@@ -427,11 +457,10 @@ def test_first_adoption_checks_hold_placement_backup_and_token_before_retention(
     assert saved == [SHA]
 
 
-def test_portable_chat_preview_retains_rollback_without_mounting_it():
+def test_portable_chat_preview_retains_rollback_without_mounting_it(split_chat):
     import subprocess
 
     unit = "llm-chat"
-    active = ar.render(unit)
     source = ar.application(unit, SHA)["spec"]["source"]
     chart = ar.ROOT / source["path"]
     values = chart / source["helm"]["valueFiles"][0]
@@ -446,12 +475,13 @@ def test_portable_chat_preview_retains_rollback_without_mounting_it():
                 ar.NS,
                 "-f",
                 str(values),
+                *SPLIT,
                 "--set",
                 "portable=false",
             ]
         )
     )
-    preview = active
+    preview = split_chat
     assert set(preview) == set(legacy)
     for key in preview:
         if key[0] != "Deployment" and key != ("NetworkPolicy", "open-webui"):
@@ -501,7 +531,7 @@ def test_portable_chat_preview_retains_rollback_without_mounting_it():
 def test_portable_embeddings_use_only_the_verified_image_cache():
     pod = ar.render("llm-chat")["Deployment", "open-webui"]["spec"]["template"]["spec"]
     seed = next(c for c in pod["initContainers"] if c["name"] == "seed-embedding-cache")
-    (app,) = pod["containers"]
+    app = next(c for c in pod["containers"] if c["name"] == "open-webui")
     (cache,) = [v for v in pod["volumes"] if v["name"] == "embedding-cache"]
     path = "/opt/offline-embeddings"
     assert seed["image"] == app["image"]
@@ -532,12 +562,12 @@ def test_portable_embeddings_use_only_the_verified_image_cache():
     )
 
 
-def test_chat_migration_pod_isolation():
+def test_chat_migration_pod_isolation(split_chat):
     from copy import deepcopy
 
     import chat_cutover as cut
 
-    docs = ar.render("llm-chat")
+    docs = split_chat
     assert cut.portable(docs)
     original = deepcopy(docs)
     for mode in ("transfer", "probe"):
@@ -850,12 +880,12 @@ def test_protected_parked_release_keeps_fence_and_checks_storage(monkeypatch, gr
 
 
 @pytest.mark.parametrize("grouped", [True, False])
-def test_snapshot_checks_real_parked_chart_inventory(monkeypatch, parked_chat, grouped):
+def test_snapshot_checks_real_parked_chart_inventory(monkeypatch, parked_chat, split_chat, grouped):
     from copy import deepcopy
 
     _, objects = parked_chat
     run = ar.run
-    split = ar.render("llm-chat")
+    split = split_chat
     if grouped:
         monkeypatch.setattr(
             ar,
