@@ -151,6 +151,8 @@ resource "aws_rolesanywhere_profile" "gemini_catalog_backup" {
 }
 
 output "gemini_catalog_backup" {
+  description = "Roles Anywhere coordinates for protected Studio catalog backup credential configuration."
+  sensitive   = true
   value = { for key in keys(local.gemini_catalog_backup) : key => {
     profile      = aws_rolesanywhere_profile.gemini_catalog_backup[key].arn
     trust_anchor = aws_rolesanywhere_trust_anchor.gemini_catalog_backup[key].arn
