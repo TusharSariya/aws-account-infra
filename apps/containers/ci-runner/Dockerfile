@@ -1,5 +1,5 @@
 # Existing ARC runner version and verified base digest.
-FROM ghcr.io/actions/actions-runner:2.337.0@sha256:e5496277be5d09bc968b3d64911b74e219ac4a3f2edce956a3ecf9271bea1ef4
+FROM ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
 USER root
 # Union of recurring prerequisites declared by talos-runner-setup callers.
 # APT retains repository signature verification. The published image is pinned by digest.
