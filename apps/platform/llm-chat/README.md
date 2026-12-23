@@ -57,6 +57,26 @@ settings, authentication and association records and an empty initialized
 vector table. Startup output stays on tmpfs. This does not test a live user
 login, remote S3 access or a worker failover.
 
+## Offline document embedding rehearsal
+
+Run `./rehearse.sh --offline-embeddings` with Docker and amd64 support.
+It needs no snapshot or credentials. It seeds two independent model caches
+from the pinned app image. A synthetic account uploads and indexes a text
+file against disposable PostgreSQL 17 and pgvector. A fresh WebUI container
+with fresh app storage signs in and retrieves that passage from the same
+database using the persisted local embedding settings. The app and database
+share an isolated loopback interface. Use the existing S3 verification for
+object storage acceptance.
+
+The chart takes its read-only cache from the verified
+[Apache-2.0 MiniLM revision](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/tree/1110a243fdf4706b3f48f1d95db1a4f5529b4d41)
+in the pinned Open WebUI image. The retained settings are the local
+SentenceTransformer engine and `sentence-transformers/all-MiniLM-L6-v2`.
+An image or model update requires checking the snapshot, file digests and
+license, then rerunning the offline rehearsal. The protected rollout should
+check the memory request on both eligible workers, observe the seed and
+readiness times, and confirm the persisted model and engine settings.
+
 ## File transfer during the protected cutover
 
 Use objects.transfer_s3 only inside the drained transfer with a fresh verified

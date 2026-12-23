@@ -483,7 +483,7 @@ def test_portable_chat_preview_retains_rollback_without_mounting_it():
         assert env["VECTOR_DB"]["value"] == "pgvector"
         assert env["PGVECTOR_CREATE_EXTENSION"]["value"] == "false"
         assert not any(k.startswith("AWS_ACCESS") for k in env)
-        (init,) = pod["initContainers"]
+        init = next(c for c in pod["initContainers"] if c["name"] == "install-helper")
         assert init["image"] == c["image"]
         assert {v["name"] for v in init["volumeMounts"]} == {"tools"}
         compile(init["args"][0], "install_helper.py", "exec")
@@ -496,8 +496,43 @@ def test_portable_chat_preview_retains_rollback_without_mounting_it():
         }
 
 
+def test_portable_embeddings_use_only_the_verified_image_cache():
+    pod = ar.render("llm-chat")["Deployment", "open-webui"]["spec"]["template"]["spec"]
+    seed = next(c for c in pod["initContainers"] if c["name"] == "seed-embedding-cache")
+    (app,) = pod["containers"]
+    (cache,) = [v for v in pod["volumes"] if v["name"] == "embedding-cache"]
+    path = "/opt/offline-embeddings"
+    assert seed["image"] == app["image"]
+    assert (
+        seed["args"][0]
+        == (ar.ROOT / "charts/homelab-llm-chat/seed_embedding_cache.py").read_text()
+    )
+    assert seed["args"][1] == path
+    assert "env" not in seed and "envFrom" not in seed
+    assert seed["securityContext"]["runAsNonRoot"]
+    assert seed["securityContext"]["readOnlyRootFilesystem"]
+    assert seed["volumeMounts"] == [{"name": "embedding-cache", "mountPath": path}]
+    assert {"name": "embedding-cache", "mountPath": path, "readOnly": True} in app[
+        "volumeMounts"
+    ]
+    assert cache["emptyDir"]["sizeLimit"] == "128Mi"
+    assert app["resources"]["requests"]["memory"] == "1152Mi"
+    env = {item["name"]: item.get("value") for item in app["env"]}
+    assert env["OFFLINE_MODE"] == "true"
+    assert env["HF_HUB_OFFLINE"] == env["TRANSFORMERS_OFFLINE"] == "1"
+    assert env["SENTENCE_TRANSFORMERS_HOME"] == path
+    assert env["RAG_EMBEDDING_ENGINE"] == ""
+    assert env["RAG_EMBEDDING_MODEL"] == "sentence-transformers/all-MiniLM-L6-v2"
+    assert (
+        env["RAG_EMBEDDING_MODEL_AUTO_UPDATE"]
+        == env["RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE"]
+        == "false"
+    )
+
+
 def test_chat_migration_pod_isolation():
     from copy import deepcopy
+
     import chat_cutover as cut
 
     docs = ar.render("llm-chat")
