@@ -84,6 +84,43 @@ Use the [Gemini Studio inventory procedure](gemini-inventory.md) to establish a 
 
 ## Backup and recovery
 
+The scheduled and pre-drain catalog receipts cover SQLite, saved chats,
+favorites and selected metadata. They omit pending original and encoded
+payloads. Keep both claims available for rollback and use the full recovery
+procedure below to validate a protection point for the active claim before
+moving Gemini data or changing writers.
+
+### Full active-claim recovery
+
+Use the reviewed procedure in the private Studio checkout under
+`cluster/full-recovery.md` for [#443](https://github.com/TusharSariya/aws-account-infra/issues/443).
+Inventory the claims separately and record which volume receives writes.
+Fence all writers and checkpoint SQLite before capturing the filesystem
+boundary. Use the same boundary for the catalog and saved chats. Record the
+application release and configuration revisions. Keep the age recovery
+identity and required authentication and signing material in separate
+protected custody.
+
+Full-generation capture writes age-encrypted chunks to the existing versioned
+S3 catalog prefix using conditional Standard uploads. It publishes an
+immutable manifest with exact S3 version IDs only after S3 confirms all
+chunks. Review the byte budget, versioning and lifecycle before use. Retain
+the earlier verified recovery reference if a new capture fails.
+
+Give the independent restore operator read-only version access. Restore
+into a new directory on an isolated machine without the production mounts
+or write credentials. Compare catalog integrity, chats, pending payload
+hashes, remote references and deletion records with the private inventory.
+Approve representative archive retrieval separately. Keep production and
+historical claims fenced from rehearsal. Record sanitized evidence in
+[#443](https://github.com/TusharSariya/aws-account-infra/issues/443).
+
+An isolated fixture rehearsal verifies tooling. A scheduled full protection
+point, independent freshness alert and off-site restore remain separate
+acceptance checks for the 24-hour objective.
+
+### Catalog-only recovery
+
 The sync role writes conditional encrypted Standard objects under v1/catalog/. OpenTofu expires only that prefix after 30 days. One completed JSON manifest references all SHA-256 checked chunks of a gzip tar bundle. Ignore incomplete bundles. Daily backup runs when Studio is awake. A fresh snapshot gates each coordinator drain. Keep the retained PVC for pending source and encoded bytes.
 
 Run these operations in the private checkout with an independent S3 recovery profile and S3_BUCKET set. Use a new restore directory. Inspect pending uploads against the retained volume before starting any workers.
