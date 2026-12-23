@@ -51,6 +51,8 @@ and the enrolled `gemini-sync` leaf.
 | `archive` | `GEMINI_ARCHIVE_CREDENTIAL_BUNDLE` | `gemini-portable-archive` |
 | `writer` | `GEMINI_WRITER_CREDENTIAL_BUNDLE` | `gemini-backup-writer` |
 | `monitor` | `GEMINI_MONITOR_CREDENTIAL_BUNDLE` | `gemini-recovery-monitor` |
+| `portable-writer` | `GEMINI_PORTABLE_WRITER_CREDENTIAL_BUNDLE` | `gemini-portable-backup-writer` |
+| `portable-verifier` | `GEMINI_PORTABLE_VERIFIER_CREDENTIAL_BUNDLE` | `gemini-portable-backup-verifier` |
 
 From `main`, dispatch **Gemini runtime credentials** with `plan` for the selected
 target and review the redacted server dry run. Dispatch `apply` through the same
@@ -63,9 +65,82 @@ procedure and verify issuance before retiring the former generation. Keep
 Google generation federation and all independent restore identities in
 their separate protected custody paths.
 
-Portable mode also mounts Secrets that this workflow does not deliver:
-`gemini-ghcr`, the three `*-database` Secrets, `gemini-generation-api`,
-`gemini-background`, `gemini-portable-transfer` and `gemini-portable-mega`.
+The portable backup bundles use the `gemini_portable_backup` output
+coordinates and the active bucket. The other Secrets that portable mode mounts
+come from [Release Secret delivery](#release-secret-delivery).
+
+## Release Secret delivery
+
+**Gemini release secrets** creates or rotates one object per dispatch, from
+`main` only, through the `prod` environment. Each run receives only the inputs
+of its selected target.
+
+| Target | `prod` environment secrets | Kubernetes Secret and keys |
+| --- | --- | --- |
+| `runtime-database` | `SUPABASE_GEMINI_PROD_RUNTIME_PASSWORD` | `gemini-studio-database`, `gemini-generation-database`, `gemini-sync-owner-database`: `url`, `ca.crt` |
+| `backlog-observer` | `SUPABASE_GEMINI_PROD_BACKLOG_PASSWORD` | `homelab-platform/gemini-backlog-observer`: `url`, `ca.crt` |
+| `backup-database` | `SUPABASE_GEMINI_PROD_RECOVERY_PASSWORD` | `gemini-portable-backup-database`: `url`, `ca.crt` |
+| `backup-custody` | `GEMINI_PORTABLE_LEDGER_KEY`, `GEMINI_PORTABLE_VERIFY_IDENTITY` | `gemini-portable-backup-custody`: `ledger.key`, `verify.agekey` |
+| `generation-api` | `GEMINI_GENERATION_API_TOKEN` | `gemini-generation-api`: `token` |
+| `background` | `GEMINI_BACKGROUND_COMPRESSION_TOKEN`, `GEMINI_BACKGROUND_SYNC_TOKEN` | `gemini-background`: `compression`, `sync` |
+| `portable-transfer` | `GEMINI_PORTABLE_TRANSFER_TOKEN` | `gemini-portable-transfer`: `token` |
+| `portable-mega` | `GEMINI_PORTABLE_MEGA_SESSION` | `gemini-portable-mega`: `session` |
+| `image-pull` | `GHCR_READ_USER`, `GHCR_READ_TOKEN` | `gemini-ghcr`: `.dockerconfigjson` |
+| `owner-access` | `GEMINI_ACCESS_LOGIN` | `gemini-access`: `login` |
+
+Objects are in `homelab-services` unless shown otherwise. Tokens and database
+passwords are 32 to 256 URL-safe characters. The ledger key is 64 lowercase hex
+characters. The verification identity is a dedicated age identity, never the
+offline recovery identity.
+
+Dispatch `plan`, review the object names, key names and actions, then dispatch
+`apply` with the printed `plan_digest`. The digest is keyed, binds the revision,
+the input values and the live object version, and reveals none of them. A
+database target first signs in with the new value and stops if that fails. Apply
+is a server-side apply that deletes nothing and then verifies the key names.
+`backup-custody` is create-only: replacing the ledger key orphans the ledger and
+its retained points.
+
+An update never leaves a Secret missing, but it is not a full rotation:
+
+- Environment-variable tokens are read at Pod start. Restart both ends together.
+- A database role has one password. Changing it in the database stops new
+  sign-ins until the Secret is applied and the Pods restart.
+- The API, background and transfer tokens have no previous-token acceptance.
+- An object first created by hand may report a field ownership conflict. Review
+  it rather than forcing.
+
+## Portable backup
+
+`gemini-portable-backup` is a small Deployment on the always-on control plane. It
+is disabled by default, never wakes a worker, and nothing in Studio waits for
+it. Cadence, budgets, health and restore are documented in the private
+repository's `docs/PORTABLE_DATABASE_RECOVERY.md`.
+
+Objects live under `v1/catalog/portable/` in the versioned active bucket. The
+writer can only create them, the verifier and restore identities only read, and
+the bucket policy refuses their deletion and every other principal's access.
+Versioning keeps an overwritten or delete-marked object recoverable. It does not
+stop an administrator from changing the policy and deleting versions; there is
+no Object Lock and no second copy.
+
+Activation, each step reviewed on its own:
+
+1. Issue three identities with `gemini-active-storage.py issue --group portable`
+   and `portable-public-input`, set `GEMINI_PORTABLE_BACKUP`, and run the Gemini
+   storage rollout. Keep it set afterwards.
+2. Deliver `portable-writer`, `portable-verifier`, `backup-database`,
+   `backup-custody` and `image-pull`.
+3. Add `platform/main-control-plane/portable-backup-volume.yaml` to the control
+   plane's machine configuration, extend the storage guard in
+   `scripts/talos-ci.py` to expect it, confirm the DNS disk has 512 MiB free,
+   then set `geminiPortableBackupVolume.enabled` in the always-on release.
+4. Confirm the control plane has 768 MiB of memory headroom.
+5. Allow the four new objects in the Argo CD release checks and add the scrape
+   job and alerts, then set `portableBackup.enabled`, the image digest and the
+   public recovery recipient.
+6. Initialize the ledger once inside the Pod, run one capture, and restore it
+   with the offline identity before relying on it.
 
 ### Generation leaf
 
