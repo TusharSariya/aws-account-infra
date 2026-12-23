@@ -169,6 +169,12 @@ def render(unit):
         if n.startswith("gemini") == (unit == "gemini")
     }
     require(set(docs) == allowed, "Unexpected or missing chart resources")
+    if unit == "llm-chat":
+        labels = docs["Deployment", "open-webui"]["metadata"].get("labels", {})
+        require(
+            "kueue.x-k8s.io/queue-name" not in labels,
+            "Grouped Chat requires a reviewed parked release and rollback preflight",
+        )
     portable = unit == "llm-chat" and cutover.portable(docs)
     for (kind, name), obj in docs.items():
         options = (

@@ -78,7 +78,7 @@ def online(objects, host):
 
 def controller(tmp_path):
     def patch(resource, obj, changes):
-        (change,) = changes
+        change, *additional = changes
         if resource == "nodes":
             labels = obj["metadata"]["labels"]
             if change["op"] == "remove":
@@ -86,10 +86,18 @@ def controller(tmp_path):
             else:
                 assert change["value"] == "true"
                 labels[p.OWNER] = "true"
+        elif resource == chat.LEASE:
+            assert change["path"].endswith("chat-drain")
+            obj["metadata"]["annotations"][chat.DRAIN] = change["value"]
         else:
             assert resource == "deployments"
             assert change["path"] == "/spec/replicas"
             obj["spec"]["replicas"] = change["value"]
+            for pin in additional:
+                assert pin["path"].endswith("kubernetes.io~1hostname")
+                obj["spec"]["template"]["spec"]["nodeSelector"][p.HOSTNAME] = pin[
+                    "value"
+                ]
 
     return SimpleNamespace(
         states={k: State(phase="off") for k in INVENTORY},
@@ -296,3 +304,106 @@ def test_capture_moves_only_the_chat_pair(tmp_path):
 
     assert captured("primary") == {"gemini-studio"}
     assert captured("secondary") == set(p.NAMES)
+
+
+@pytest.mark.parametrize("host", ["primary", "secondary"])
+@pytest.mark.parametrize("times_out", [True, False])
+def test_grouped_start_is_fenced_and_retires_failed_pod(tmp_path, host, times_out):
+    objects = inventory()
+    control = controller(tmp_path)
+    web, legacy = objects["deployments"]
+    labels = {p.QUEUE: p.INTERACTIVE}
+    web["metadata"]["labels"] = labels
+    template = web["spec"]["template"]
+    template["metadata"] = {"labels": labels}
+    template["spec"]["containers"] = [{"name": name} for name in p.NAMES]
+    workers, _ = p.registered(objects)
+    workers[host]["metadata"]["labels"][p.OWNER] = "true"
+    for other in set(workers) - {host}:
+        control.states[other].paused = True
+    seen = {chat.NAMESPACE + "/" + chat.GATEWAY: time.time() - 1}
+    annotations = objects["leases"][0]["metadata"]["annotations"]
+
+    p.reconcile(control, objects, seen)
+    token = annotations[chat.DRAIN]
+    assert token.startswith(chat.STARTUP_PREFIX)
+    p.reconcile(control, objects, seen)
+    assert web["spec"]["replicas"] == 0
+    annotations[chat.STARTUP_ACK] = token
+    p.reconcile(control, objects, seen)
+    assert web["spec"]["replicas"] == 1
+    assert legacy["spec"]["replicas"] == 0
+    assert template["spec"]["nodeSelector"][p.HOSTNAME] == INVENTORY[host]["node"]
+    assert not any(state.wake_requested for state in control.states.values())
+    assert p.startup_fenced(control)
+
+    pod = {
+        "metadata": {
+            "namespace": chat.NAMESPACE,
+            "uid": "web-pod",
+            "labels": {"app": "open-webui"},
+        },
+        "spec": {"nodeName": INVENTORY[host]["node"]},
+    }
+    objects["pods"].append(pod)
+    online(objects, host)
+    control.states[host].phase = "ready"
+
+    if times_out:
+        record = control.journal.read(p.INTENT)
+        record["startup_deadline"] = time.time() - 1
+        control.journal.write(p.INTENT, record)
+        p.reconcile(control, objects, seen)
+        assert web["spec"]["replicas"] == 0
+        p.reconcile(control, objects, seen)
+        assert p.startup_fenced(control)
+        objects["pods"].pop()
+        objects["workloads"] = [
+            {
+                "metadata": {"ownerReferences": [{"kind": "Pod", "uid": "web-pod"}]},
+                "status": {"admission": {"clusterQueue": "homelab-compute"}},
+            }
+        ]
+        p.reconcile(control, objects, seen)
+        assert p.startup_fenced(control)
+        objects["workloads"].clear()
+        p.reconcile(control, objects, seen)
+        assert web["spec"]["replicas"] == 0
+    else:
+        web["status"] = {"readyReplicas": 1}
+        p.reconcile(control, objects, seen)
+        assert p.startup_fenced(control)
+        pod["status"] = {"conditions": [{"type": "Ready", "status": "True"}]}
+        p.reconcile(control, objects, seen)
+        assert p.startup_fenced(control)
+        flavors = {"primary": "homelab-worker", "secondary": "homelab-secondary"}
+        other = next(h for h in flavors if h != host)
+        assignment = {"flavors": {"cpu": flavors[other]}}
+        objects["workloads"] = [
+            {
+                "metadata": {"ownerReferences": [{"kind": "Pod", "uid": "web-pod"}]},
+                "status": {
+                    "admission": {
+                        "clusterQueue": "homelab-compute",
+                        "podSetAssignments": [assignment],
+                    },
+                    "conditions": [{"type": "Admitted", "status": "True"}],
+                },
+            }
+        ]
+        p.reconcile(control, objects, seen)
+        assert p.startup_fenced(control)
+        assignment["flavors"]["cpu"] = flavors[host]
+        p.reconcile(control, objects, seen)
+        assert web["spec"]["replicas"] == 1
+    assert not p.startup_fenced(control)
+    assert legacy["spec"]["replicas"] == 0
+
+
+def test_grouped_mode_rejects_running_legacy_proxy():
+    objects = inventory()
+    web, legacy = objects["deployments"]
+    web["metadata"]["labels"] = {p.QUEUE: p.INTERACTIVE}
+    legacy["spec"]["replicas"] = 1
+    with pytest.raises(RetryObservation, match="Incomplete grouped Chat rollout"):
+        p.deployments(objects)

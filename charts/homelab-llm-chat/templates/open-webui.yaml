@@ -1,3 +1,9 @@
+{{- if and .Values.groupedAdmission (not .Values.portable) }}
+{{- fail "groupedAdmission requires portable Chat storage and ownership" }}
+{{- end }}
+{{- if and .Values.groupedAdmission (eq (int .Values.openWebui.port) (int .Values.litellm.port)) }}
+{{- fail "groupedAdmission requires distinct Open WebUI and LiteLLM ports" }}
+{{- end }}
 {{- $webuiImage := required "openWebui.image is required" .Values.openWebui.image }}
 {{- if not (contains "@sha256:" $webuiImage) }}
 {{- fail "openWebui.image must carry an immutable @sha256: digest" }}
@@ -23,8 +29,13 @@ kind: Deployment
 metadata:
   name: open-webui
   namespace: {{ .Release.Namespace }}
+  {{- if .Values.groupedAdmission }}
+  labels:
+    kueue.x-k8s.io/queue-name: homelab-interactive
+    kueue.x-k8s.io/priority-class: homelab-interactive
+  {{- end }}
 spec:
-  replicas: 1
+  replicas: {{ ternary 0 1 .Values.groupedAdmission }}
   strategy:
     type: Recreate
   selector:
@@ -34,9 +45,22 @@ spec:
     metadata:
       labels:
         app: open-webui
+        {{- if .Values.groupedAdmission }}
+        kueue.x-k8s.io/queue-name: homelab-interactive
+        kueue.x-k8s.io/priority-class: homelab-interactive
+        {{- end }}
       annotations:
         checksum/activity: {{ .Files.Get "chat_activity.py" | sha256sum }}
+        {{- if .Values.groupedAdmission }}
+        checksum/litellm-config: {{ include "homelab-chat.litellmConfig" . | sha256sum }}
+        {{- end }}
     spec:
+      {{- if .Values.groupedAdmission }}
+      serviceAccountName: open-webui
+      priorityClassName: homelab-nonpreempting
+      schedulingGates:
+        - name: kueue.x-k8s.io/admission
+      {{- end }}
       automountServiceAccountToken: false
       nodeSelector:
       {{- if .Values.portable }}
@@ -138,7 +162,11 @@ spec:
             - name: ENABLE_OPENAI_API
               value: "true"
             - name: OPENAI_API_BASE_URL
+              {{- if .Values.groupedAdmission }}
+              value: {{ printf "http://127.0.0.1:%d/v1" (int .Values.litellm.port) | quote }}
+              {{- else }}
               value: {{ printf "http://litellm.%s.svc.cluster.local:%d/v1" .Release.Namespace (int .Values.litellm.port) | quote }}
+              {{- end }}
             - name: OPENAI_API_KEY
               valueFrom:
                 secretKeyRef:
@@ -207,7 +235,18 @@ spec:
               mountPath: /app/backend/data
             - name: tmp
               mountPath: /tmp
+      {{- if .Values.groupedAdmission }}
+{{ include "homelab-chat.litellmContainer" (dict "values" .Values "grouped" true) | indent 8 }}
+      {{- end }}
       volumes:
+        {{- if .Values.groupedAdmission }}
+        - name: config
+          configMap:
+            name: litellm-config
+        - name: litellm-tmp
+          emptyDir:
+            sizeLimit: 128Mi
+        {{- end }}
         - name: activity
           configMap:
             name: open-webui-activity

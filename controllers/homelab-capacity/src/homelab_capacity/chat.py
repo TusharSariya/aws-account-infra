@@ -14,6 +14,10 @@ REGISTRY = {
 APPLICATIONS = {(NAMESPACE, name) for group in REGISTRY.values() for name in group}
 DRAIN = "homelab.tfdraw.dev/chat-drain"
 STATUS = "homelab.tfdraw.dev/chat-status"
+STARTUP_ACK = "homelab.tfdraw.dev/chat-startup-ack"
+STARTUP_PREFIX = "startup:"
+STARTUP_ACK = "homelab.tfdraw.dev/chat-startup-ack"
+STARTUP_PREFIX = "startup:"
 LEASE = "leases.coordination.k8s.io"
 
 

@@ -677,3 +677,16 @@ def test_live_placement_respects_argo_ownership(monkeypatch, tmp_path):
     shutil.copytree(ar.TF / "transfers", tmp_path / "transfers")
     (tmp_path / "llm-chat.tf").write_text("pre-adoption")
     assert entry["managed"](original, tmp_path) == original
+
+
+def test_grouped_chat_release_requires_reviewed_parked_preflight(monkeypatch):
+    run = ar.run
+
+    def render(*args, **kwargs):
+        if args[:2] == ("helm", "template"):
+            args += ("--set", "groupedAdmission=true")
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(ar, "run", render)
+    with pytest.raises(ValueError, match="reviewed parked release"):
+        ar.render("llm-chat")
