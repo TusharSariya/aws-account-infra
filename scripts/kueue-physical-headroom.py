@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Review and run one cache-only, deny-all exact-image startup fixture."""
+"""Review and run one deny-all, digest-pinned startup fixture."""
 
 import argparse
 import hashlib
@@ -25,6 +25,7 @@ LABEL = "homelab.tfdraw.dev/headroom-measurement"
 HOSTS = {"talos-worker-01": "primary", "talos-worker-02": "secondary"}
 RESOURCES = ("cpu", "memory", "ephemeral-storage")
 STUDIO = CANARY["PINNED_IMAGE"]
+ROLES = ("chat-web", "litellm", "studio-web", "mock-generation")
 
 PROVIDER = """
 const http=require('node:http');
@@ -46,14 +47,22 @@ http.createServer((req,res)=>{
 LITELLM = """
 import json, os
 with open('/tmp/models.json','w') as config:
-    json.dump({'model_list':[{'model_name':'fixture','litellm_params':{'model':'openai/fixture','api_base':'http://127.0.0.1:3004/v1','api_key':'unused-synthetic'}}]},config)
+    json.dump({
+        'model_list':[{'model_name':'fixture','litellm_params':{
+            'model':'openai/fixture','api_base':'http://127.0.0.1:3004/v1',
+            'api_key':'unused-synthetic',
+        }}],
+        'general_settings':{'master_key':'os.environ/LITELLM_MASTER_KEY'},
+    },config)
 os.execvp('litellm',['litellm','--config','/tmp/models.json','--host','127.0.0.1','--port','4000'])
 """
 DRIVE = """
-import json, urllib.request, time
+import json, os, urllib.request, time
 def fetch(port,path,body=None):
     data=json.dumps(body).encode() if body else None
     headers={'Content-Type':'application/json'}
+    if port == 4000:
+        headers['Authorization']='Bearer '+os.environ['OPENAI_API_KEY']
     with urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{port}{path}',data,headers),timeout=3) as r:
         return r.read(32768)
 for i in range(8):
@@ -99,6 +108,8 @@ def objects(run, node):
         "PYTHONDONTWRITEBYTECODE": "1",
         "NO_PROXY": "127.0.0.1,localhost",
     }
+    # This key only authorizes the disposable proxy on this Pod's loopback.
+    proxy_key = "sk-headroom-fixture-" + run
     roles = [
         (
             "chat-web",
@@ -117,7 +128,9 @@ def objects(run, node):
             ],
             common
             | {
-                "DATA_DIR": "/tmp/data",
+                "DATA_DIR": "/app/backend/data",
+                "DATABASE_URL": "sqlite:////app/backend/data/webui.db",
+                "WEBUI_SECRET_KEY": "headroom-webui-fixture-" + run,
                 "WEBUI_AUTH": "false",
                 "ENABLE_SIGNUP": "false",
                 "ENABLE_OLLAMA_API": "false",
@@ -125,8 +138,9 @@ def objects(run, node):
                 "HF_HUB_OFFLINE": "1",
                 "TRANSFORMERS_OFFLINE": "1",
                 "SCARF_NO_ANALYTICS": "true",
+                "RAG_EMBEDDING_ENGINE": "openai",
                 "OPENAI_API_BASE_URL": "http://127.0.0.1:4000/v1",
-                "OPENAI_API_KEY": "unused-synthetic",
+                "OPENAI_API_KEY": proxy_key,
             },
             chart["openWebui"]["resources"],
         ),
@@ -136,7 +150,14 @@ def objects(run, node):
             65532,
             "/tmp",
             ["python3", "-B", "-c", LITELLM],
-            common | {"LITELLM_TELEMETRY": "False"},
+            common
+            | {
+                "LITELLM_TELEMETRY": "False",
+                "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+                "LITELLM_MASTER_KEY": proxy_key,
+                "XDG_CACHE_HOME": "/tmp/.cache",
+                "TIKTOKEN_CACHE_DIR": "/tmp/tiktoken",
+            },
             chart["litellm"]["resources"],
         ),
         (
@@ -176,6 +197,9 @@ def objects(run, node):
     for role, image, user, cwd, command, env, resources in roles:
         need(re.search(r"@sha256:[a-f0-9]{64}$", image), "Image pin must be immutable")
         mounts = [{"name": role, "mountPath": "/tmp"}]
+        if role == "chat-web":
+            volumes.append({"name": "chat-data", "emptyDir": {"sizeLimit": "128Mi"}})
+            mounts.append({"name": "chat-data", "mountPath": "/app/backend/data"})
         if role == "studio-web":
             for volume, path in (
                 ("images", "/app/generated-images"),
@@ -195,7 +219,9 @@ def objects(run, node):
             {
                 "name": role,
                 "image": canonical_image(image),
-                "imagePullPolicy": "Never",
+                "imagePullPolicy": "IfNotPresent"
+                if role in {"studio-web", "mock-generation"}
+                else "Never",
                 "workingDir": cwd,
                 "command": command,
                 "env": [{"name": k, "value": v} for k, v in env.items()],
@@ -233,6 +259,7 @@ def objects(run, node):
         NS,
         spec={
             "serviceAccountName": name,
+            "imagePullSecrets": [{"name": CANARY["PULL_SECRET"]}],
             "automountServiceAccountToken": False,
             "enableServiceLinks": False,
             "activeDeadlineSeconds": 150,
@@ -664,6 +691,44 @@ def sample(kube, worker, name, uid):
     return result or None
 
 
+def startup_reasons(status):
+    waiting_categories = {
+        "ErrImageNeverPull": "image-unavailable-under-pull-policy",
+        "ErrImagePull": "image-pull-failed",
+        "ImagePullBackOff": "image-pull-backoff",
+        "InvalidImageName": "invalid-image-reference",
+        "CreateContainerConfigError": "container-config-error",
+        "CreateContainerError": "container-create-error",
+        "RunContainerError": "container-run-error",
+    }
+    results = []
+    for container in status.get("containerStatuses", []):
+        name = container.get("name")
+        if name not in ROLES:
+            continue
+        state = container.get("state", {})
+        waiting = state.get("waiting", {})
+        if "terminated" in state:
+            terminated = state["terminated"]
+            if terminated.get("reason") == "OOMKilled":
+                category = "container-out-of-memory"
+            elif terminated.get("exitCode") == 0:
+                category = "unexpected-process-completion"
+            else:
+                category = "nonzero-process-exit"
+        else:
+            category = waiting_categories.get(waiting.get("reason"))
+        if category:
+            results.append(f"{name}={category}")
+    return ", ".join(sorted(results))
+
+
+def verify_runtime_pins(statuses, containers):
+    pinned = {c["name"]: c["image"].rsplit("@", 1)[-1] for c in containers}
+    actual = {s["name"]: s.get("imageID", "").rsplit("@", 1)[-1] for s in statuses}
+    need(actual == pinned, "Runtime image IDs do not match the reviewed pins")
+
+
 def execute(kube, plan, digest, expected):
     EXEC["require_reviewed_digest"](digest, expected)
     worker, pod = plan["worker"], plan["pod"]
@@ -714,35 +779,26 @@ def execute(kube, plan, digest, expected):
         readiness = (
             "import urllib.request;"
             " [urllib.request.urlopen('http://127.0.0.1:'+p,timeout=1).close()"
-            " for p in ('8080/health','4000/health/liveness','3000/live','3004/health')]"
+            " for p in ('8080/health','4000/health/liveliness','3000/live','3004/health')]"
         )
         while time.monotonic() - start < 90:
             check_boundary(uid)
             current = kube.get("pod", name, NS)
             verified(current, pod)
             need(current["metadata"]["uid"] == uid, "Fixture UID changed")
+            status = current.get("status", {})
             need(
-                current.get("status", {}).get("phase") not in {"Failed", "Succeeded"},
-                "A fixture process exited",
+                status.get("phase") not in {"Failed", "Succeeded"},
+                startup_reasons(status) or "fixture-terminated",
             )
             measured = sample(kube, worker, name, uid)
             if measured:
                 samples["startup"].append(measured)
-            statuses = current.get("status", {}).get("containerStatuses", [])
+            statuses = status.get("containerStatuses", [])
             if len(statuses) == len(pod["spec"]["containers"]) and all(
                 stat["ready"] and stat["restartCount"] == 0 for stat in statuses
             ):
-                pinned = {
-                    c["name"]: c["image"].rsplit("@", 1)[-1]
-                    for c in pod["spec"]["containers"]
-                }
-                need(
-                    all(
-                        s["imageID"].rsplit("@", 1)[-1] == pinned[s["name"]]
-                        for s in statuses
-                    ),
-                    "Runtime image IDs do not match the reviewed pins",
-                )
+                verify_runtime_pins(statuses, pod["spec"]["containers"])
                 try:
                     kube.call(*commands, readiness, timeout=10)
                 except RuntimeError:
@@ -752,7 +808,7 @@ def execute(kube, plan, digest, expected):
             time.sleep(1)
         else:
             raise ValueError(
-                "Exact-image fixture did not become ready within its startup window"
+                startup_reasons(status) or "fixture-loopback-readiness-timeout"
             )
         ready_seconds = round(time.monotonic() - start, 3)
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -791,7 +847,7 @@ def execute(kube, plan, digest, expected):
             "peak_sampled": peak,
             "frames": {key: len(value) for key, value in samples.items()},
             "verified_local_rounds": 8,
-            "source": "credential-free single-Pod exact-image fixture",
+            "source": "disposable single-Pod exact-image fixture",
         }
     finally:
         # Any ownership or cleanup failure leaves the deny policy in place.

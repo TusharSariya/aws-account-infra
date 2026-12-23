@@ -1,12 +1,15 @@
 # Physical interactive image measurement
 
-This #459 workflow stages a single credential-free Pod on one already
+This #459 workflow stages a single disposable Pod on one already
 available worker. It uses the exact configured Open WebUI and LiteLLM images
 and the reviewed Gemini web image. It uses the web image to host the local
 generation stub. The application processes run against new emptyDir volumes,
 with loopback requests and no external database, object storage or provider.
-The Pod uses cache-only image policy and carries no pull secret, API token,
-or application credential.
+The worker checks each digest in its cache. The two private Studio containers
+use `IfNotPresent` and reference the existing `gemini-ghcr` pull secret so
+the kubelet can authorize the private image. Application containers receive
+no production credentials or Kubernetes API token. LiteLLM and Open WebUI
+share a fixture-only key over loopback.
 
 ## Review and run
 
@@ -49,6 +52,10 @@ connection. Cleanup deletes only matching run names and creation UIDs, with
 fresh resource-version preconditions. It keeps the deny policy until the
 Pod is gone. If cleanup fails, inspect the exact run and retained policy
 before retrying. The existing operator freeze stays in place.
+
+Startup failures report fixed categories for known image pull, container
+configuration, process exit and readiness states. The workflow omits raw
+kubelet messages and application logs.
 
 The workflow uses the protected production environment and the shared
 `tofu-apply` concurrency group. It runs on GitHub-hosted Ubuntu or the separate

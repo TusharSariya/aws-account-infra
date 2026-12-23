@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Plan or apply one credential-free physical measurement
+        description: Plan or apply one disposable exact-image measurement
         type: choice
         options: [plan, apply]
         default: plan
