@@ -23,3 +23,6 @@ queues:
 # Enable only after the always-on admission controller has passed wake-only acceptance.
 power:
   enabled: true
+# Keep suspended Job submissions closed until dispatcher and durable-worker gates pass.
+geminiJobs:
+  enabled: false
