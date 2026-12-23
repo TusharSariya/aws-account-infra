@@ -63,6 +63,10 @@ spec:
           'init': has(s.template.spec.initContainers) ? dyn(s.template.spec.initContainers) : [],
           'count': has(s.minCount) ? s.minCount : s.count})
         {{- end }}
+    - name: hosts
+      expression: >-
+        variables.podsets.map(p, variables.profiles.filter(h,
+          {{- include "homelab-queue.profile-host" . | nindent 10 }}))
     {{- range $index, $resource := $resources }}
     - name: demand{{ $index }}
       expression: >-
@@ -74,33 +78,49 @@ spec:
     {{- end }}
   validations:
     - expression: >-
+        variables.podsets.all(p, size(p.spec.containers) > 0 &&
+          !has(p.spec.resources) &&
+          (p.spec.containers + p.init).all(c, has(c.resources) && has(c.resources.requests) &&
+            ['cpu', 'memory', 'ephemeral-storage'].all(r,
+              r in c.resources.requests && sign(quantity(c.resources.requests[r])) == 1)))
+      message: Declare positive CPU, memory and ephemeral-storage requests on every compute container. Container requests determine the retained reservation.
+    - expression: >-
         variables.podsets.all(p, (p.spec.containers + p.init).all(c,
           !has(c.resources) || !has(c.resources.requests) ||
           c.resources.requests.all(r, r in {{ $resources | toJson }} ||
-            quantity(c.resources.requests[r]).asApproximateFloat() == 0.0)))
+            sign(quantity(c.resources.requests[r])) == 0)) &&
+          (!has(p.spec.overhead) || p.spec.overhead.all(r, r in {{ $resources | toJson }} ||
+            sign(quantity(p.spec.overhead[r])) == 0)))
       message: The retained worker profiles do not advertise GPU or other extended resources. Submit on a queue with the required device profile.
     - expression: >-
-        variables.podsets.all(p, variables.profiles.exists(h,
-          {{- include "homelab-queue.profile-host" . | nindent 10 }}))
+        variables.hosts.all(eligible, size(eligible) > 0)
       message: No retained worker profile matches required hostname placement. Choose talos-worker-01 or talos-worker-02, or remove incompatible hostname constraints.
     {{- range $index, $resource := $resources }}
     - expression: >-
-        variables.podsets.all(p, !variables.profiles.exists(h,
-          {{- include "homelab-queue.profile-host" . | nindent 10 }}) ||
-          variables.profiles.exists(h,
-            ({{- include "homelab-queue.profile-host" . | nindent 10 }}) &&
+        variables.podsets.all(p, size(variables.hosts[variables.podsets.indexOf(p)]) == 0 ||
+          variables.hosts[variables.podsets.indexOf(p)].exists(h,
             variables.demand{{ $index }}[variables.podsets.indexOf(p)] <= quantity(variables.profiles[h][{{ $resource | quote }}]).asApproximateFloat()))
       messageExpression: >-
         'Requested {{ $resource }} ' + string(variables.demand{{ $index }}.max()) +
         ' exceeds the maximum eligible retained worker profile {{ range $profile := $profileNames }}{{ $profile }}={{ index $.Values.feasibilityProfiles $profile $resource }} {{ end }}. Resize the Pod or split into independent work.'
     {{- end }}
     - expression: >-
-        variables.podsets.all(p, variables.profiles.exists(h,
-          ({{- include "homelab-queue.profile-host" . | nindent 10 }}) &&
+        variables.podsets.all(p, variables.hosts[variables.podsets.indexOf(p)].exists(h,
           {{- range $index, $resource := $resources }}{{ if $index }} &&{{ end }}
           variables.demand{{ $index }}[variables.podsets.indexOf(p)] <= quantity(variables.profiles[h][{{ $resource | quote }}]).asApproximateFloat()
           {{- end }}))
       message: No single eligible retained worker profile fits the combined requests. Resize the Pod or split independent work across workers.
+    {{- if eq $kind.name "workload" }}
+    {{- range $index, $resource := $resources }}
+    - expression: >-
+        variables.demand{{ $index }}.sum() <= variables.profiles.map(h,
+          quantity(variables.profiles[h][{{ $resource | quote }}]).asApproximateFloat()).sum() &&
+        variables.profiles.all(h, variables.podsets.filter(p, variables.hosts[variables.podsets.indexOf(p)] == [h]).map(p,
+          variables.demand{{ $index }}[variables.podsets.indexOf(p)]).sum() <=
+          quantity(variables.profiles[h][{{ $resource | quote }}]).asApproximateFloat())
+      message: Grouped {{ $resource }} requests exceed the retained pool or the single worker required by placement. Resize or split into independent Workloads.
+    {{- end }}
+    {{- end }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

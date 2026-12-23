@@ -47,6 +47,9 @@ def generate():
     case("pod", "48 CPU", pod("48"), False)
     case("pod", "full worker", pod("31250m", memory="77Gi"), True)
     case("pod", "exact 37.95 CPU cap", pod("37950m"), True)
+    missing = pod()
+    del missing["spec"]["containers"][0]["resources"]["requests"]["ephemeral-storage"]
+    case("pod", "require explicit scratch", missing, False)
     case("pod", "unsupported GPU", pod(**{"nvidia.com/gpu": "1"}), False)
     case("pod", "conflicting hostname", pod(node="control-plane"), False)
     case("pod", "scratch fits only large worker", pod(**{"ephemeral-storage": "400Gi"}), True)
@@ -72,8 +75,8 @@ def generate():
     case("pod", "conflicting required node affinity", affinity, False)
     sidecar = pod("34")
     sidecar["spec"]["initContainers"] = [
-        {"name": "sidecar", "restartPolicy": "Always", "resources": {"requests": {"cpu": "1"}}},
-        {"name": "init", "resources": {"requests": {"cpu": "36.5"}}},
+        {"name": "sidecar", "restartPolicy": "Always", "resources": {"requests": {"cpu": "1", "memory": "1Gi", "ephemeral-storage": "16Mi"}}},
+        {"name": "init", "resources": {"requests": {"cpu": "36.5", "memory": "1Gi", "ephemeral-storage": "16Mi"}}},
     ]
     sidecar["spec"]["overhead"] = {"cpu": "1"}
     case("pod", "restartable init charged against subsequent init plus overhead", sidecar, False)
@@ -97,6 +100,13 @@ def generate():
         {"name": "left", "template": pod("21"), "count": 1},
         {"name": "right", "template": pod("21"), "count": 1},
     ), True)
+    case("workload", "sets pinned to the same worker need combined room", workload(
+        {"name": "left", "template": pod("21", node="talos-worker-01"), "count": 1},
+        {"name": "right", "template": pod("21", node="talos-worker-01"), "count": 1},
+    ), False)
+    case("workload", "whole-group demand exceeds both workers combined", workload(
+        *({"name": f"podset-{index}", "template": pod("26"), "count": 1} for index in range(3))
+    ), False)
     return [dict(policies[kind], cases=cases[kind]) for kind in cases]
 
 
