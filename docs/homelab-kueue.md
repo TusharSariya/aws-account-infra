@@ -64,8 +64,11 @@ existing Chat owner still requires confirmed isolation.
 Deploy the alias-aware coordinator before introducing the closed protected
 flavors. The flavor opt-in installs admission policies for Pod and producer
 templates, including native Jobs and ARC runner templates. A trusted release
-may add the exact toleration to an approved interactive Deployment. Its
-Deployment and ReplicaSet controllers carry it through to the Pod. The
+may add the exact toleration to an approved interactive Deployment. The
+`interactiveHeadroom: true` app value enables it for grouped Chat or for
+portable Studio web and generation. Enable it only after the protected
+flavors and their admission policies are in place. Deployment and ReplicaSet
+controllers carry it through to the Pod. The
 policies reject the reserved key and matching wildcard tolerations for
 standard work. Argo's plain-Pod admission checks the generated Pod before
 Kueue can reserve capacity for it.

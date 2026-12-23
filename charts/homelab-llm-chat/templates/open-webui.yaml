@@ -1,3 +1,6 @@
+{{- if and .Values.interactiveHeadroom (not .Values.groupedAdmission) }}
+{{- fail "interactiveHeadroom requires grouped Chat admission" }}
+{{- end }}
 {{- if and .Values.groupedAdmission (not .Values.portable) }}
 {{- fail "groupedAdmission requires portable Chat storage and ownership" }}
 {{- end }}
@@ -62,6 +65,13 @@ spec:
       priorityClassName: homelab-nonpreempting
       schedulingGates:
         - name: kueue.x-k8s.io/admission
+      {{- if .Values.interactiveHeadroom }}
+      tolerations:
+        - key: homelab.tfdraw.dev/interactive-headroom
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      {{- end }}
       {{- end }}
       automountServiceAccountToken: false
       nodeSelector:

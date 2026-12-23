@@ -19,7 +19,7 @@ def encode(obj):
     return base64.b64encode(json.dumps(obj).encode()).decode()
 
 
-def render_chart(portable, grouped=False):
+def render_chart(portable, grouped=False, headroom=False):
     rendered = subprocess.check_output(
         [
             'helm',
@@ -32,6 +32,7 @@ def render_chart(portable, grouped=False):
             str(ROOT / 'config/environments/kubernetes/homelab/llm-chat-values.yaml'),
             '--set', 'portable=' + str(portable).lower(),
             '--set', 'groupedAdmission=' + str(grouped).lower(),
+            '--set', 'interactiveHeadroom=' + str(headroom).lower(),
         ],
         text=True,
     )
@@ -195,3 +196,22 @@ def test_grouped_chat_render_has_one_gated_pod_and_separate_credentials():
 def test_grouped_chat_refuses_worker_local_storage():
     with pytest.raises(subprocess.CalledProcessError):
         render_chart(False, grouped=True)
+
+
+def test_protected_headroom_is_opt_in_on_grouped_chat_only():
+    marker = {
+        "key": "homelab.tfdraw.dev/interactive-headroom",
+        "operator": "Equal",
+        "value": "true",
+        "effect": "NoSchedule",
+    }
+    for enabled in (False, True):
+        pods = {
+            d["metadata"]["name"]: d["spec"]["template"]["spec"]
+            for d in render_chart(True, grouped=True, headroom=enabled)
+            if d["kind"] == "Deployment"
+        }
+        assert pods["open-webui"].get("tolerations", []) == ([marker] if enabled else [])
+        assert not pods["litellm"].get("tolerations")
+    with pytest.raises(subprocess.CalledProcessError):
+        render_chart(True, headroom=True)

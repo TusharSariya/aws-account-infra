@@ -423,3 +423,28 @@ def test_portable_generation_and_mega_identity_boundaries():
         all(key not in template for key in ("STUDIO_DATABASE_URL", "gemini-generation-federation", "gemini-portable-transfer"))
         for template in jobs.values()
     )
+
+
+def test_protected_headroom_is_opt_in_on_portable_interactive_roles_only():
+    marker = {
+        "key": "homelab.tfdraw.dev/interactive-headroom",
+        "operator": "Equal",
+        "value": "true",
+        "effect": "NoSchedule",
+    }
+    for enabled in (False, True):
+        docs = render(**portable_values(), interactiveHeadroom=enabled)
+        pods = {
+            name: docs["Deployment", name]["spec"]["template"]["spec"]
+            for name in ("gemini-studio", "gemini-generation", "gemini-sync-owner")
+        }
+        for name in ("gemini-studio", "gemini-generation"):
+            assert pods[name].get("tolerations", []) == ([marker] if enabled else [])
+        assert not pods["gemini-sync-owner"].get("tolerations")
+        jobs = docs["ConfigMap", "gemini-background-jobs"]["data"]
+        for role in ("compression", "sync"):
+            for extension in ("yaml", "json"):
+                pod = yaml.safe_load(jobs[f"{role}.{extension}"])["spec"]["template"]["spec"]
+                assert not pod.get("tolerations")
+    with pytest.raises(subprocess.CalledProcessError):
+        render(enabled=True, interactiveHeadroom=True)
