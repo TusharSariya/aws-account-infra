@@ -69,9 +69,9 @@ The hosted workflow runs the [aging fixture](../kueue-aging/README.md) in a
 separate kind cluster for worker-local aging and mixed-size backfill. Rehearse actual gateway fencing, coordinator
 restart and persisted ownership, service startup and sustained pressure with
 the reviewed workload images and measured worker budgets. Verify the
-protected-toleration authorization with the final producer policy. The fixture
-adds the protected toleration for test subjects because the current candidate
-producer charts do not add it. Provider idempotency is in-memory here.
+protected-toleration authorization during the protected deployment. The fixture
+uses the exact tolerations rendered by the opt-in grouped Chat and portable
+Studio producers. Provider idempotency is in-memory here.
 Production provider deduplication, durable output recovery, and physical boot
 and wake remain separate checks. Keep #461 open until the required cutover
 evidence is recorded.

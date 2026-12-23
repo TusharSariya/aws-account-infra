@@ -544,7 +544,7 @@ class Coordinator:
                 and self.application_route(g, objects) == host
             ]
             if gateways:
-                seen = self.journal.read("gateway-activity.json", {})
+                seen = self.journal.read(placement.ACTIVITY_JOURNAL, {})
                 # Close every admission gate in this reconciliation, even if one is busy.
                 acknowledgements = [
                     studio.drained(
@@ -614,7 +614,7 @@ class Coordinator:
             latest = self.kube.inventory()
             fresh = self.observation(host, latest)
             seen = (
-                self.journal.read("gateway-activity.json", {})
+                self.journal.read(placement.ACTIVITY_JOURNAL, {})
                 if fresh.applications
                 else {}
             )
@@ -770,29 +770,52 @@ class Coordinator:
                     and token in lock.read()["holds"]
                 ):
                     lock.release(token)
-        seen = self.journal.read("gateway-activity.json", {})
+        seen = self.journal.read(placement.ACTIVITY_JOURNAL, {})
         portable = placement.deployments(objects)
+        if portable and not any(
+            chat.enabled(g) and g["name"] == chat.GATEWAY
+            for g in self.config.get("gateways", [])
+        ):
+            raise RetryObservation("Missing portable gateway activity policy")
+
+        observations, starting = {}, set()
+        for host in INVENTORY:
+            self.command(host)
+            try:
+                obs = self.observation(host, objects)
+                observe_off(self.states[host], obs)
+                self.reconcile_protection(host, objects, obs)
+                protected = self.interlocks[host].read()
+                obs.maintenance = bool(protected["holds"] or protected["pending"])
+                pending_action = (protected["pending"] or {}).get("action")
+                if (
+                    self.states[host].phase in {"waking", "restoring"}
+                    and not protected["holds"]
+                    and pending_action
+                    in {None, "imm-on", "mains-on", "start-worker", "platform-stage"}
+                ):
+                    starting.add(host)
+                observations[host] = obs
+            except Exception as exc:  # noqa: BLE001 - fail closed per host
+                self.observation_failed(host, exc)
+
         placement_wait = False
         if portable:
-            if not any(
-                chat.enabled(g) and g["name"] == chat.GATEWAY
-                for g in self.config.get("gateways", [])
-            ):
-                raise RetryObservation("Missing portable gateway activity policy")
             try:
-                placement.reconcile(self, objects, seen)
+                placement.reconcile(self, objects, seen, observations)
             except (PowerBlocked, RetryObservation) as exc:
                 placement_wait = True
                 # Keep observing host power even when no worker is eligible.
                 print(
                     json.dumps(
-                        {"event": "chat-placement-wait", "reason": type(exc).__name__}
+                        {"event": "chat-placement-wait", "reason": str(exc)}
                     ),
                     flush=True,
                 )
         for gateway in self.config.get("gateways", []):
             if studio.enabled(gateway):
                 continue  # Studio verifies activity and owns its separate request cursor.
+            portable_chat = portable and gateway["name"] == chat.GATEWAY
             target = placement.route(gateway, objects)
             if target is None or (placement_wait and gateway["name"] == chat.GATEWAY):
                 continue
@@ -827,32 +850,12 @@ class Coordinator:
                 if (
                     activity > seen.get(key, 0)
                     and (key in seen or 0 <= time.time() - activity <= 30)
-                    and not (portable and gateway["name"] == chat.GATEWAY)
+                    and not portable_chat
                 ):
                     self.states[target].wake_requested = True
                     self.persist(target)
-                seen[key] = activity
-        self.journal.write("gateway-activity.json", seen)
-        observations, starting = {}, set()
-        for host in INVENTORY:
-            self.command(host)
-            try:
-                obs = self.observation(host, objects)
-                observe_off(self.states[host], obs)
-                self.reconcile_protection(host, objects, obs)
-                protected = self.interlocks[host].read()
-                obs.maintenance = bool(protected["holds"] or protected["pending"])
-                pending_action = (protected["pending"] or {}).get("action")
-                if (
-                    self.states[host].phase in {"waking", "restoring"}
-                    and not protected["holds"]
-                    and pending_action
-                    in {None, "imm-on", "mains-on", "start-worker", "platform-stage"}
-                ):
-                    starting.add(host)
-                observations[host] = obs
-            except Exception as exc:  # noqa: BLE001 - fail closed per host
-                self.observation_failed(host, exc)
+                seen[key] = max(seen.get(key, 0), activity) if portable_chat else activity
+        self.journal.write(placement.ACTIVITY_JOURNAL, seen)
 
         if studio.deployments(objects):
             if not any(studio.enabled(g) for g in self.config.get("gateways", [])):
@@ -916,7 +919,7 @@ class Coordinator:
             key = chat.NAMESPACE + "/" + studio.GATEWAY
             if key in obs.applications:
                 seen[key] = obs.applications[key]["last_activity"]
-        self.journal.write("gateway-activity.json", seen)
+        self.journal.write(placement.ACTIVITY_JOURNAL, seen)
         observed, ready = {}, set()
         for host, obs in observations.items():
             state = self.states[host]
