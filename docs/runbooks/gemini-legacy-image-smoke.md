@@ -1,9 +1,9 @@
 # Gemini legacy image smoke
 
 Use the [protected legacy image smoke workflow](../../.github/workflows/gemini-legacy-image-smoke.yml)
-on `main` before rolling Studio to private source `bf3c3c6`. The exact Linux
-amd64 role manifests come from [Studio publication 51256636514](https://github.com/TusharSariya/googleCloudAgentPlatformStudio/actions/runs/51256636514).
-The web manifest for the monitor also matches the two-worker storage canary.
+on `main` before rolling Studio to private source `8ea88de`. The exact Linux
+amd64 role manifests come from [Studio publication 51413797788](https://github.com/TusharSariya/googleCloudAgentPlatformStudio/actions/runs/51413797788).
+The monitor uses the web manifest from the same publication.
 
 1. Reserve a fresh 32-character lowercase hexadecimal run ID. Confirm both
    workers are normally available and held through execution. The workflow

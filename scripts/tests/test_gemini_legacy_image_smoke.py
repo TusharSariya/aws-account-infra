@@ -144,8 +144,8 @@ def test_plan_binds_role_images_and_physical_nodes():
     assert not kube.events
     assert len(plan["nodes"]) == 3
     assert len(plan["pods"]) == 5
-    assert plan["source"] == "bf3c3c630bcd3c6beba4419d542c288884fd9ffc"
-    assert plan["publication"] == "51256636514"
+    assert plan["source"] == "8ea88dea3f17ff441afa37abe425d9636397ac29"
+    assert plan["publication"] == "51413797788"
     assert {item["kind"] for item in plan["setup"]} == {
         "NetworkPolicy",
         "ServiceAccount",
