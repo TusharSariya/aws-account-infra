@@ -101,7 +101,7 @@ class ActiveStorageTest(unittest.TestCase):
     def protected_run(
         self, raw, actions, catalog="", override=False, *, digest=None,
         address=FIXTURE_ADDRESS, before=None, after=SENTINEL, revision=FIXTURE_REVISION,
-        failure_phase="", failure_message="", saved_profile="",
+        failure_phase="", failure_message="", saved_profile="", resource_drift=(),
     ):
         with tempfile.TemporaryDirectory(dir=self.root) as directory:
             root = Path(directory)
@@ -133,7 +133,8 @@ class ActiveStorageTest(unittest.TestCase):
                 "    if os.environ['OVERRIDE'] == '1':\n"
                 "        variables['gemini_catalog_backup']['value'] = {}\n"
                 "    change = json.loads(os.environ['CHANGE'])\n"
-                "    print(json.dumps({'variables': variables, 'resource_changes': [change]}))\n"
+                "    drift = json.loads(os.environ['RESOURCE_DRIFT'])\n"
+                "    print(json.dumps({'variables': variables, 'resource_changes': [change], 'resource_drift': drift}))\n"
             )
             fake.chmod(0o700)
             env = {
@@ -145,6 +146,7 @@ class ActiveStorageTest(unittest.TestCase):
                     "address": address,
                     "change": {"actions": actions, "before": before, "after": after, "after_unknown": {}},
                 }),
+                "RESOURCE_DRIFT": json.dumps(resource_drift),
                 "FAILURE_PHASE": failure_phase,
                 "FAILURE_MESSAGE": failure_message,
                 "SAVED_PROFILE": saved_profile,
@@ -271,3 +273,41 @@ class ActiveStorageTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"`create` `{address}`", result.stdout)
         self.assertEqual(calls, ["init False False", "plan True False", "show True False"])
+
+    def test_protected_drift_and_unrelated_action_are_reported_separately(self):
+        profile = 'aws_rolesanywhere_profile.gemini_catalog_backup["writer"]'
+        drift = [{
+            "address": profile,
+            "change": {
+                "actions": ["update"],
+                "before": {"enabled": False, "tags": {}, "id": "constant", "private_field_name": "old"},
+                "after": {
+                    "enabled": True,
+                    "tags": {"private_tag_name": "private_value"},
+                    "id": "constant",
+                    "private_field_name": SENTINEL,
+                },
+            },
+        }]
+        result, calls = self.protected_run(
+            self.input, ["create"], address="aws_iam_role.unrelated_private_name", resource_drift=drift,
+            digest="a" * 64,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, ["init False False", "plan True False", "show True False"])
+        self.assertIn(f"Protected resource drift · `update` `{profile}` · `enabled`, `tags`", result.stdout)
+        self.assertIn("Unrelated resource action · `create`", result.stdout)
+        for forbidden in ("private_", "constant", "Review digest"):
+            self.assertNotIn(forbidden, result.stdout + result.stderr)
+
+    def test_unrelated_drift_redacts_resource_and_actions_outside_enum(self):
+        drift = [{
+            "address": "aws_iam_role.unrelated_private_name",
+            "change": {"actions": [SENTINEL], "before": {}, "after": {"private_field_name": SENTINEL}},
+        }]
+        result, calls = self.protected_run(self.input, ["no-op"], resource_drift=drift)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, ["init False False", "plan True False", "show True False"])
+        self.assertIn("Unrelated resource drift · `unsupported`", result.stdout)
+        self.assertNotIn("private_", result.stdout + result.stderr)
+        self.assertNotIn("Review digest", result.stdout)
