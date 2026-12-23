@@ -101,8 +101,9 @@ application release and configuration revisions. Keep the age recovery
 identity and required authentication and signing material in separate
 protected custody.
 
-Full-generation capture writes age-encrypted chunks to the existing versioned
-S3 catalog prefix using conditional Standard uploads. It publishes an
+Full-generation capture writes age-encrypted chunks under `v1/catalog/`
+on the versioned Studio active-storage bucket using conditional Standard
+uploads. It publishes an
 immutable manifest with exact S3 version IDs only after S3 confirms all
 chunks. Review the byte budget, versioning and lifecycle before use. Retain
 the earlier verified recovery reference if a new capture fails.
@@ -122,11 +123,11 @@ support. Leave `fullBackup.enabled` disabled until the active inventory,
 write barrier, budget and restore rehearsal are reviewed. Set the public age
 recipient, maximum input and encrypted output bytes, and the three immutable
 recovery configuration revisions. Keep the recovery private key off the
-cluster. The worker uses its existing conditional catalog writer. Verify
-bucket versioning and inventory all current and noncurrent Standard versions,
-including earlier attempts and fallback generations. Current-version
-expiration does not retire noncurrent storage. Keep both claims throughout
-rollout.
+cluster. The dedicated backup writer verifies that its target bucket has
+versioning enabled before uploading. Inventory all current and noncurrent
+Standard versions, including prior attempts and fallback generations. Keep
+both claims throughout rollout. Leave the historical archive bucket's
+versioning and lifecycle settings as they are.
 
 Preflight the finite allocation in the private procedure before enabling the
 chart. Estimate the maximum raw and ciphertext bytes per generation and
@@ -167,26 +168,55 @@ sleep is canceled, Studio stores a new awake marker before it resumes writes.
 Sustained capture failures remain visible and block coordinated sleep. Check
 upload time and idle maintenance impact against the measured byte budget.
 
-Provide the control-plane monitor with the dedicated `gemini-recovery-monitor`
-Secret containing `bucket`, a Roles Anywhere `config`, and its credential
-material. Its read-only identity requires `s3:ListBucket` restricted to
-`v1/catalog/full-`, plus `s3:GetObject` restricted to completion and state
-records and `s3:GetObjectVersion` for exact completion and encrypted
-chunk versions under `v1/catalog/full-*` and `v1/catalog/chunk-*`.
-For incremental capture, provision the separately reviewed
-`gemini_archive.verify_incremental_chunks` policy switch. It gives the
-existing sync identity exact-version reads only for incremental ciphertext. The monitor uses HEAD for encrypted chunks.
-It does not need decryption material. Its AWS config uses a
-`[default]` profile and the installed signing helper with explicit
-read-only certificate and key paths under `/recovery-identity`.
+### Backup credentials
+
+Review a protected plan with `gemini_catalog_backup` set to three entries
+named `writer`, `monitor` and `restore`. The active storage stack must already
+define its versioned bucket. Each entry takes one public CA certificate,
+one or two exact role-specific leaf common names, and an `enabled` switch
+that defaults to false. Use separate offline issuers for these roles. Keep
+their private keys in protected custody. Sign each short-lived client leaf
+with its corresponding issuer. Use a leaf common name beginning with
+`gemini-catalog-writer-`, `gemini-catalog-monitor-` or
+`gemini-catalog-restore-` as appropriate. Confirm the issuer fingerprint,
+chain and leaf subject before staging. Keep private keys and credential
+configuration out of Git and plan artifacts.
+
+- The legacy sync Deployment mounts `gemini-backup-writer` at
+  `/backup-identity`. The writer can check bucket versioning, create
+  catalog objects conditionally, and verify exact incremental ciphertext
+  versions. Legacy image archival and v1 catalog writes continue through
+  the separate archive identity.
+- The control-plane monitor mounts `gemini-recovery-monitor` at
+  `/recovery-identity`. Its identity can list only `v1/catalog/full-`, read
+  the current state and completion records, and verify exact encrypted
+  object versions. Keep the decryption key outside the monitor.
+- Give the separate restore operator an exact manifest key and version from
+  the private recovery record. The restore identity can read exact
+  completion and chunk versions. It has no current-object lookup, list,
+  write, delete, or archived-original retrieval permission. Load its leaf
+  and the age identity only on the isolated recovery workstation.
+
+The writer and monitor Secrets each contain the bucket name, an AWS
+`config` file, and their own leaf certificate and key. Stage them through
+the protected credential workflow. The config uses the named profile
+`[profile studio-backup]`, the bucket region, and the pinned
+`aws_signing_helper credential-process`. Set the command's certificate and
+key paths to the respective read-only mount and supply the profile, trust
+anchor, and role from the matching OpenTofu output. Set session duration to
+900 seconds. Verify the same config shape for the restore operator using
+private local paths. Review exact version read permissions and the planned
+policy with IAM Access Analyzer before protected attachment.
+
 Install the reviewed Prometheus discovery policy and confirm
 `GeminiFullBackupUnhealthy` and `GeminiBackupMonitorUnavailable` in the
 private Alertmanager UI. The monitor polls every 30 minutes with at most two
 S3 LIST pages per poll. Account for exact-version HEAD checks as GET-class
 requests. The monitor checks newly referenced chunks and repeats the check
 after six hours, with a maximum of 384 chunks per manifest. Prometheus
-separately detects a broken scrape or a stopped poll. The monitor reports a verified quiesced generation as unchanged
-during sleep and alerts before current-version retention expires. Alertmanager
+separately detects a broken scrape or a stopped poll. The monitor reports a
+verified quiesced generation as unchanged during sleep. Verify that all
+versions referenced by retained completion records remain available. Alertmanager
 in this environment has local UI routing.
 
 An isolated fixture rehearsal verifies tooling. A live run still needs to

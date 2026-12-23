@@ -1,10 +1,9 @@
 # Optional dedicated issuer. Only the public certificate belongs in OpenTofu.
 variable "gemini_archive" {
   type = object({
-    bucket                    = string
-    ca_pem                    = string
-    enabled                   = bool
-    verify_incremental_chunks = optional(bool, false)
+    bucket  = string
+    ca_pem  = string
+    enabled = bool
   })
   default = null
   validation {
@@ -36,7 +35,7 @@ resource "aws_iam_policy" "gemini" {
   name     = "homelab-gemini-upload"
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = concat([{
+    Statement = [{
       Effect   = "Allow"
       Action   = "s3:PutObject"
       Resource = ["arn:aws:s3:::${each.value.bucket}/v1/images/*"]
@@ -58,12 +57,7 @@ resource "aws_iam_policy" "gemini" {
       Action    = "s3:GetObject"
       Resource  = ["arn:aws:s3:::${each.value.bucket}/v1/images/*"]
       Condition = { Bool = { "aws:SecureTransport" = "true" } }
-      }], each.value.verify_incremental_chunks ? [{
-      Effect    = "Allow"
-      Action    = "s3:GetObjectVersion"
-      Resource  = ["arn:aws:s3:::${each.value.bucket}/v1/catalog/chunk-*"]
-      Condition = { Bool = { "aws:SecureTransport" = "true" } }
-    }] : [])
+    }]
   })
 }
 resource "aws_s3_bucket_lifecycle_configuration" "gemini_catalog" {
