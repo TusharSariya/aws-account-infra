@@ -196,3 +196,60 @@ contention have been reviewed. Validate the migration and rollback plans
 against the exact running reservations and grant. Leave the held lane and
 its grant in place during maintenance while the owning Job is still
 pending. Reclaim after cancellation or completion is observed.
+
+## Deployment-owned AI Pods under ARC contention
+
+`batchAging.deployments` is an empty allowlist by default. The chart can
+stage an exact Deployment name and Pod service account in `homelab-models`
+alongside the same per-worker batch lanes. The source Deployment must already
+create fresh single-replica Pods with the exact native aging gate on its Pod
+template. Registration alone never adds gates to old Pods or changes a
+Deployment or ReplicaSet.
+
+The coordinator resolves the current Deployment, ReplicaSet, Pod and
+Workload UIDs. Only an unbound Pod with the Kueue scheduling gate can be
+routed. A live ConfigMap grant binds the Pod and Workload UIDs. The
+coordinator changes only the selected Pod's queue label, waits for the
+same Workload in the protected lane, and then removes the separate native
+aging annotation. Kueue retains control of its scheduling gate. Existing
+admitted Pods and ARC runner claims remain accountable in the shared Cohort.
+
+Fitting gated Pods can use the lane immediately. A temporarily blocked
+source follows the batch aging clock while ARC continues normal backfill.
+The chosen worker must fit the complete request after service and
+interactive headroom. The other worker remains available for overflow.
+Maintenance holds the lane without evicting admitted work. Completion and
+cancellation relinquish the grant only after the selected Pod and its
+Workload stop claiming the lane.
+
+Run the Deployment fixture only in a fresh disposable cluster using the
+pinned Kueue chart and manager above. The fixture uses the normal
+`homelab-models/ai` and `arc-runners/ci` routes with real Deployment and
+Pod controllers and synthetic terminal statuses. Its 31.25 CPU,
+77 GiB memory and 12 GiB scratch request is a near-full-worker regression
+shape on a synthetic feasible Worker 02. It is separate from the sizing
+and owner review of the retained production Deployment. The fixture Pods
+have no matching worker in Kind, so no application or runner executes.
+
+```sh
+scratch="$(mktemp -d)"
+kind create cluster --name deployment-aging-464 --kubeconfig "$scratch/kubeconfig"
+helm install kueue oci://registry.k8s.io/kueue/charts/kueue --version 0.19.4 \
+  --kubeconfig "$scratch/kubeconfig" --kube-context kind-deployment-aging-464 \
+  --namespace kueue-system --create-namespace --wait \
+  --values config/environments/kubernetes/homelab-ci/kueue-values.yaml
+helm template deployment-aging charts/homelab-queue \
+  --set strategy=BestEffortFIFO --set backfillSafeguardsReady=true \
+  --set batchAging.nativeGemini=true --set batchAging.sharedCohort=true \
+  --set geminiJobs.enabled=true --set interactiveHeadroom.flavorsEnabled=true \
+  --set 'batchAging.deployments[0].name=ai-runtime' \
+  --set 'batchAging.deployments[0].serviceAccount=default' > "$scratch/aging.yaml"
+PYTHONPATH=controllers/homelab-capacity/src uv run --no-project --with PyYAML \
+  python prototypes/kueue-aging/check-deployment.py \
+  --kubeconfig "$scratch/kubeconfig" --render "$scratch/aging.yaml"
+```
+
+Keep the production allowlist and rollout flags closed until the retained
+owner and its fresh template are managed by a reviewed release and the
+complete current request fits the reviewed post-headroom worker budget.
+Apply no template or queue changes to running Pods for this adoption.

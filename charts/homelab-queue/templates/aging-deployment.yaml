@@ -1,0 +1,122 @@
+{{- if .Values.batchAging.deployments }}
+{{- if not .Values.batchAging.sharedCohort }}
+{{- fail "Deployment aging requires the staged shared Cohort" }}
+{{- end }}
+{{- range .Values.batchAging.deployments }}
+{{- if not (and .name .serviceAccount) }}
+{{- fail "Deployment aging requires an exact Deployment name and Pod service account" }}
+{{- end }}
+{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: homelab-deployment-aging}
+spec:
+  failurePolicy: Fail
+  paramKind: {apiVersion: v1, kind: ConfigMap}
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: homelab-models}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  variables:
+    - name: controller
+      expression: "request.userInfo.username == 'system:serviceaccount:homelab-platform:retained-host-coordinator'"
+    - name: gate
+      expression: "'kueue.x-k8s.io/admission-gated-by'"
+    - name: queueLabel
+      expression: "'kueue.x-k8s.io/queue-name'"
+    - name: lanes
+      expression: "['homelab-aging-primary', 'homelab-aging-secondary']"
+    - name: oldLabels
+      expression: "oldObject != null && has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}"
+    - name: labels
+      expression: "has(object.metadata.labels) ? object.metadata.labels : {}"
+    - name: oldAnnotations
+      expression: "oldObject != null && has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+    - name: annotations
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+    - name: oldQueue
+      expression: "variables.queueLabel in variables.oldLabels ? variables.oldLabels[variables.queueLabel] : ''"
+    - name: queue
+      expression: "variables.queueLabel in variables.labels ? variables.labels[variables.queueLabel] : ''"
+    - name: wasGated
+      expression: "variables.gate in variables.oldAnnotations && variables.oldAnnotations[variables.gate] == 'homelab.tfdraw.dev/batch-aging'"
+    - name: gated
+      expression: "variables.gate in variables.annotations && variables.annotations[variables.gate] == 'homelab.tfdraw.dev/batch-aging'"
+    - name: source
+      expression: >-
+        request.userInfo.username in ['system:serviceaccount:kube-system:replicaset-controller', 'system:kube-controller-manager'] &&
+        has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(ref,
+          ref.apiVersion == 'apps/v1' && ref.kind == 'ReplicaSet' && has(ref.controller) && ref.controller &&
+          (
+{{- range $index, $deployment := .Values.batchAging.deployments }}
+            {{ if $index }}|| {{ end }}(ref.name.startsWith({{ printf "%s-" $deployment.name | quote }}) &&
+              object.spec.serviceAccountName == {{ $deployment.serviceAccount | quote }})
+{{- end }}
+          ))
+    - name: authorized
+      expression: >-
+        request.operation == 'UPDATE' && variables.controller && variables.wasGated &&
+        'podUID' in params.data && oldObject.metadata.uid == params.data.podUID &&
+        'queue' in params.data && variables.queue == params.data.queue && variables.queue in variables.lanes &&
+        object.spec == oldObject.spec && has(oldObject.spec.schedulingGates) &&
+        oldObject.spec.schedulingGates.exists(g, g.name == 'kueue.x-k8s.io/admission') &&
+        (!has(oldObject.spec.nodeName) || oldObject.spec.nodeName == '') &&
+        object.metadata.ownerReferences == oldObject.metadata.ownerReferences
+    - name: route
+      expression: >-
+        variables.authorized && variables.oldQueue == 'ai' && variables.gated &&
+        variables.annotations == variables.oldAnnotations &&
+        variables.labels.all(k, k == variables.queueLabel ||
+          (k in variables.oldLabels && variables.labels[k] == variables.oldLabels[k])) &&
+        variables.oldLabels.all(k, k in variables.labels)
+    - name: release
+      expression: >-
+        variables.authorized && variables.oldQueue == variables.queue &&
+        variables.labels == variables.oldLabels && !(variables.gate in variables.annotations) &&
+        variables.annotations.all(k, k in variables.oldAnnotations && variables.annotations[k] == variables.oldAnnotations[k]) &&
+        variables.oldAnnotations.all(k, k == variables.gate || k in variables.annotations)
+  validations:
+    - expression: >-
+        request.operation != 'CREATE' || (!(variables.queue in variables.lanes) &&
+          (!variables.gated || (variables.queue == 'ai' && variables.source)))
+      message: Only reviewed ReplicaSet children can carry the Deployment aging gate.
+    - expression: >-
+        request.operation != 'UPDATE' ||
+        (variables.oldQueue == variables.queue && variables.wasGated == variables.gated) ||
+        variables.route || variables.release ||
+        (!(variables.oldQueue in variables.lanes || variables.queue in variables.lanes) &&
+         !variables.wasGated && !variables.gated)
+      message: Only the selected Pod UID can be moved or released by the aging coordinator.
+    - expression: "!variables.controller || variables.route || variables.release"
+      message: The aging coordinator may patch only the selected gated Pod's queue or aging gate.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: homelab-deployment-aging}
+spec:
+  policyName: homelab-deployment-aging
+  paramRef:
+    name: homelab-native-aging-grant
+    namespace: homelab-services
+    parameterNotFoundAction: Deny
+  validationActions: [Deny]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: retained-host-deployment-aging, namespace: homelab-models}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: retained-host-deployment-aging, namespace: homelab-models}
+subjects:
+  - {kind: ServiceAccount, name: retained-host-coordinator, namespace: homelab-platform}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: retained-host-deployment-aging}
+{{- end }}

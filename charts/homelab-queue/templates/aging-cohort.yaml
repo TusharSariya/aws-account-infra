@@ -36,7 +36,10 @@ spec:
     reclaimWithinCohort: Never
     borrowWithinCohort: {policy: Never}
   namespaceSelector:
-    matchLabels: {kubernetes.io/metadata.name: homelab-services}
+    matchExpressions:
+      - key: kubernetes.io/metadata.name
+        operator: In
+        values: {{ if $.Values.batchAging.deployments }}[homelab-services, homelab-models]{{ else }}[homelab-services]{{ end }}
   admissionChecksStrategy:
     admissionChecks: [{name: homelab-host-ready}]
 {{- if $lane }}
@@ -56,6 +59,13 @@ apiVersion: kueue.x-k8s.io/v1beta2
 kind: LocalQueue
 metadata: {name: {{ $name }}, namespace: homelab-services}
 spec: {clusterQueue: {{ $name }}}
+{{- if $.Values.batchAging.deployments }}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata: {name: {{ $name }}, namespace: homelab-models}
+spec: {clusterQueue: {{ $name }}}
+{{- end }}
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

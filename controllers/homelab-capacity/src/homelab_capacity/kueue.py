@@ -1,10 +1,11 @@
 """Kueue admission protocol for retained, bounded worker capacity."""
 
+import time
 from collections import defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal
-import time
 
+from .aging_deployment import MODEL_NAMESPACE
 from .aging_native import LANES
 from .aging_native import NAMESPACE as AGING_NAMESPACE
 from .capacity import quantity, requests
@@ -73,7 +74,7 @@ def owned(workload):
     assigned = workload.get("status", {}).get("admission", {}).get("clusterQueue")
     return assigned == "homelab-compute" or (
         assigned in LANES.values()
-        and workload["metadata"].get("namespace") == AGING_NAMESPACE
+        and workload["metadata"].get("namespace") in {AGING_NAMESPACE, MODEL_NAMESPACE}
         and workload.get("spec", {}).get("queueName") == assigned
     )
 
@@ -265,7 +266,7 @@ def pending_hosts(workload):
     ):
         return set()
     key = (workload["metadata"]["namespace"], workload.get("spec", {}).get("queueName"))
-    if key[0] == AGING_NAMESPACE and key[1] in LANES.values():
+    if key[0] in {AGING_NAMESPACE, MODEL_NAMESPACE} and key[1] in LANES.values():
         return {host for host, queue in LANES.items() if queue == key[1]}
     if key not in {
         ("arc-runners", "ci"),
@@ -496,6 +497,7 @@ def unreserved_demand(
     headroom=None,
     sleep_records=None,
     fitting=None,
+    fitting_workers=None,
     registry_ready=True,
 ):
     """Wake only when reviewed placement and a measured budget both fit."""
@@ -569,7 +571,7 @@ def unreserved_demand(
             (
                 host
                 for host, queue in LANES.items()
-                if workload["metadata"]["namespace"] == AGING_NAMESPACE
+                if workload["metadata"]["namespace"] in {AGING_NAMESPACE, MODEL_NAMESPACE}
                 and workload["spec"].get("queueName") == queue
             ),
             None,
@@ -579,7 +581,10 @@ def unreserved_demand(
             continue
         if fitting is not None:
             fitting.append(workload)
-        demand.update(FLAVORS[f] for f in workers if after[f] is not free[f])
+        assigned = {FLAVORS[f] for f in workers if after[f] is not free[f]}
+        if fitting_workers is not None:
+            fitting_workers[workload["metadata"]["uid"]] = assigned
+        demand.update(assigned)
         if ci:
             demand.add(SERVICE_HOST)
         free = after

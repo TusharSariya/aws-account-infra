@@ -1124,6 +1124,7 @@ class Coordinator:
                         now=time.time(),
                         profiles=pool.get("feasibilityProfiles"),
                         native_only=shared_aging,
+                        deployments=aging.get("deployments", ()),
                         thresholds=thresholds,
                     )
                     aging_state = self.journal.read(JOURNAL, {})
@@ -1152,7 +1153,8 @@ class Coordinator:
 
                 if complete_observations:
                     reconcile_native_aging(self.kube, objects, budgets, headroom, protection, ready,
-                                           profiles=pool.get("feasibilityProfiles"), registry_ready=registry_ready)
+                                           profiles=pool.get("feasibilityProfiles"), registry_ready=registry_ready,
+                                           deployments=aging.get("deployments", ()))
                 else:
                     reconcile_shared_quotas(self.kube, {}, headroom)
         if any(mode != "observe" for mode in self.config["modes"].values()):
