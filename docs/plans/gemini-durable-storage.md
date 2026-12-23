@@ -236,31 +236,31 @@ This is a synthetic retention scenario. Budget using the measured growth
 and peak pending counts before approving capture. Completed versions remain
 retained.
 
-The existing model budgets 4.50 GB for regular monthly Standard object
+The prior model allocated 4.50 GB for regular monthly Standard object
 reads. An additional 1.15 GB Standard restore in the same cycle would bring
 object egress to approximately **5.65 GB**, exceeding the 5 GB policy
-allowance even when the dollar estimate fits. Account for restores in the
-same cycle budget or obtain a separately reviewed allowance. The separate
-2 GB one-time trial envelope includes one bounded download. Keep Deep Archive
+allowance even when the dollar estimate fits. The revised partition below
+reserves recovery bytes within the same cycle. The 2 GB one-time trial
+envelope includes one bounded download. Keep Deep Archive
 and MEGA rehydration, production activation, and paid plan changes outside this
 decision. [Incremental recovery evidence in #443](https://github.com/TusharSariya/aws-account-infra/issues/443).
 
 ### Bounded object reads and a recovery reserve
 
-The gallery virtualizes thumbnail requests and already lazy-loads rows outside
-the visible viewport. The chat picker and gallery consume bounded metadata
-pages. An older gallery deep link can still walk pages sequentially. The durable
-thumbnail route retrieves a verified active S3 preview when one exists.
-Historical rows without a preview return unavailable. Newly active rows
-without a preview can still fetch their full source, up to 50 MiB. Durable
-thumbnail responses use private no-store. A referenced preview stored in S3
-therefore still costs a GET on a repeated view. These are current behaviors.
-[Private catalog and thumbnail adapter](https://github.com/TusharSariya/googleCloudAgentPlatformStudio/blob/2c1ce9d/lib/durable-catalog.ts).
+The existing legacy gallery virtualizes thumbnails and lazy-loads offscreen
+rows. The portable candidate uses a 256-pixel WebP preview, a 128 KiB receipt
+limit, and at most three automatic metadata pages when seeking a file. It
+checks current ownership and tombstones before using its bounded in-process
+cache, and uses only the verified exact active preview version after a miss.
+It reserves one active S3 request and expected bytes before each attempted
+read. The candidate passed hosted disposable and packaging checks. Cold
+worker and representative thumbnail timing remain unverified for this path.
+[Private Studio preview and active-read accounting](https://github.com/TusharSariya/googleCloudAgentPlatformStudio/pull/19).
 
 For review, use a **128 KiB stored preview cap** for the default thumbnail
 path and a **400 S3 preview-miss/day** cold-cache planning case. Over 31 days
 that is at most **1.625 GB** of S3 preview payload before retries. At the
-adapter's existing 2 MiB per-preview maximum the same traffic could use
+legacy import's 2 MiB per-thumbnail maximum the same traffic could use
 26.0 GB. Enforce bytes as well as count. A local test generated six synthetic
 4K sources using structured and noisy textures and passed them through the
 existing WebP thumbnail encoder. The maximum at width 256 was **35,930
@@ -291,10 +291,10 @@ not establish a library-wide distribution.
    including allowed retries and ambiguous attempts. Persist counters across
    restart and ownership changes. Use role ceilings that preserve the read-only
    monitor and independent operator credentials. The existing backup ledger
-   and dashboard are evidence inputs. The application-wide preview budget,
-   original fallback change, and shared accounting are activation
-   prerequisites. Exercise a cold worker, scrolling, a cache-miss burst,
-   retries, and a concurrent bounded restore before approving this profile.
+   and dashboard are evidence inputs. Reconcile the candidate's active
+   counters with the separately metered monitor, backup and recovery
+   operations before activation. Exercise a cold worker, scrolling, a
+   cache-miss burst, retries, and a concurrent bounded restore before approving this profile.
 
 Use **nested limits** for the same billing cycle. The $0.80 recurring ceiling
 and its 10 billing GB-month, 10,000 PUT-class, 100,000 GET-class and 5 GB
@@ -339,6 +339,52 @@ capture or restore. With both limits met, the existing upper costs stay
 $0.770 for the cycle and $0.284 for the trial subset. Charge actual metered
 usage and keep approval for Standard-only activity. [Amazon S3 pricing](https://aws.amazon.com/s3/pricing/).
 
+### Initial activation transfer admission
+
+The 33,258 files in the legacy manifest describe the retained filesystem and
+the backup input. They include SQLite, sidecars and multiple cached
+renditions. Measure the active S3 object count separately. The private
+migration rehearsal has an injected disposable object store. It serializes
+saved chat payloads, stages verified originals still present locally and
+stages verified encoded bytes required by reconciled pending MEGA operations.
+Archived images carry catalog receipts. The legacy fixture additionally
+copies one default thumbnail of up to 2 MiB per matching catalog row.
+Production import remains blocked. The source inventory and fixture lack a
+production importer, a protected migration identity and approved admission.
+
+A clean versioned upload followed by exact readback takes one PUT and one
+GET per new object. Ambiguous attempts and reconciliation HEAD requests add
+to that estimate. A 1.30 GB full readback would be 3.25 times the routine
+worker allocation of 400 MB per UTC month. If a candidate really needed
+33,258 new objects it would exceed 7,600 worker GET-class requests and the
+7,024 shared PUT-class requests remaining after the proposed LIST allowance.
+Even an estimate using 7,051 legacy thumbnails at one request each leaves
+only 549 worker GET-class requests, before chat payloads, other work or
+retries. The count of eligible live default previews and the actual pending
+bytes need fresh measurements.
+
+Use an authenticated local recovery tree to make a dry object plan by
+kind. Report planned puts and full exact-version readback bytes and
+requests, including the baseline, changed delta, retries, retained versions
+and repeat-pass reconciliation. Count a source Standard restore separately.
+Defer cache-only previews during baseline and delta while retaining their
+legacy bytes and the historical image receipts. A later preview batch can
+admit currently live cached defaults within the 128 KiB bound, or produce
+new small previews from already-local bytes. Neither path requires restoring
+historical originals.
+
+Treat required initial object verification as one-time migration spending
+inside the existing cycle limits, with a separately approved, expiring
+reservation. The 1.15 GB representative Standard restore leaves at most
+0.85 GB of the combined 2 GB held-back pool in the same cycle, before other
+debits. A further 1.30 GB verification would exceed that reserve by at
+least 0.45 GB. Compare the narrowed mandatory plan with **actual unused**
+byte, PUT-class, GET-class and retained-storage allowance. Retain the source
+and defer optional work when a partition cannot fit. Additional scheduling
+across billing cycles requires its own reviewed plan and does not replenish
+the one-time trial allowance. Keep the routine worker partition and approved
+overall caps unchanged.
+
 ## Acceptance and rollback
 
 The thresholds below are proposed acceptance targets. Record repetitions, p50/p95 and worst observed value with the reviewed releases and limited fixture in private evidence. Test the same eligible-worker configuration on 02 and 01. Use at least ten samples per warm path and three verified-off cold starts per worker. A missing observation blocks the corresponding claim.
@@ -353,7 +399,7 @@ The thresholds below are proposed acceptance targets. Record repetitions, p50/p9
 
 1. Keep the current writer and both claims intact until #442 inventory, growth, #443 independent backup and #445 disposable access checks are verified. Exercise first-run and repeat plans against exact resources. Verify workload certificates, rotation overlap, denial cases and exact-version reads on both workers with synthetic data before any production credential wiring. Keep raw inventories, paths, remote handles, digests, connection strings, IAM private keys and recovery identities outside Git.
 2. Hold the current worker for the migration window and reconcile all writers, including sync, compression, recovery jobs and old clients. Fence writes, drain or checkpoint, finish the encrypted generation and independently restore it with archive writes and production mounts unavailable. Publish a completion manifest only after verifying every chunk. Compare chat order, library identities, deletion state, checksums, durable jobs and index counts against the source. Keep the last verified generation and current and historical claims.
-3. Stage an idempotent import with exact version receipts. Re-run it with zero duplicate writes before switching. Activate one authoritative writer for each operation, advance the authority generation only after the staged checks pass, then prove streaming, search, gallery, callback fencing and Chat health. Keep replay disabled until pending state, controller intent and ownership agree.
+3. Review the mandatory object plan and its separately reserved migration allowance before any staging. Stage an idempotent import with exact version receipts. Re-run it with zero duplicate writes before switching. Activate one authoritative writer for each operation, advance the authority generation only after the staged checks pass, then prove streaming, search, gallery, callback fencing and Chat health. Keep replay disabled until pending state, controller intent and ownership agree.
 4. Before the new writer accepts changes, revert the reviewed configuration and re-enable the original writer after proving the new one is fenced. After new writes, fence both sides, take a consistent new backup and reconcile all post-cutover mutations, versions and tombstones before pointing traffic back. Keep the forward recovery point if reconciliation cannot be proved. Disable new web credential issuance when needed and preserve the recovery identity, ownership records and bucket versions. A failing capacity, cost, identity, durability or performance gate stops the rollout without deleting data.
 
 [#443 recovery acceptance](https://github.com/TusharSariya/aws-account-infra/issues/443) · [#445 resource acceptance](https://github.com/TusharSariya/aws-account-infra/issues/445) · [Gemini Studio recovery procedure](../runbooks/gemini-studio.md#backup-and-recovery).
