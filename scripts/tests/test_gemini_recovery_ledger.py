@@ -1,6 +1,10 @@
+import base64
 import copy
+import hashlib
 import json
+import os
 import runpy
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -179,3 +183,112 @@ def test_workflow_uses_environment_protection_and_only_sanitized_inputs():
     assert step["env"]["RECOVERY_BUDGET"] == "${{ secrets.GEMINI_RECOVERY_BUDGET_PLAN }}"
     assert step["run"].index("unset RECOVERY_BUDGET") < step["run"].index("python scripts/gemini-recovery-ledger.py")
     assert "${{ inputs." not in step["run"]
+
+
+@pytest.mark.parametrize("operation", ["plan", "apply"])
+def test_workflow_prepares_empty_workspace_before_delivering_budget(tmp_path, operation):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/gemini-recovery-ledger-init.yml").read_text())
+    script = workflow["jobs"]["ledger"]["steps"][-1]["run"]
+    budget = json.dumps(VALID, indent=2)
+    talos_fixture = "isolated fake Talos input\n"
+    (tmp_path / "identity.json").write_text(json.dumps({
+        "secrets_sha256": hashlib.sha256(talos_fixture.encode()).hexdigest(),
+    }))
+    tools = tmp_path / ".cache/aws-account-infra/talos"
+    tools.mkdir(parents=True)
+    (tools / "kubectl-v1.36.3").write_text("local fixture only\n")
+    shim = tmp_path / "uv"
+    shim.write_text(f"#!{sys.executable}\n" + r'''
+import os
+import runpy
+import stat
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "scripts")
+root = Path(os.environ["RUNNER_TEMP"])
+assert "RECOVERY_BUDGET" not in os.environ
+assert sys.argv[1] == "run"
+if sys.argv[2] == "scripts/talos-ci.py":
+    stage, flag, path = sys.argv[3:]
+    assert flag == "--private"
+    talos = runpy.run_path("scripts/talos-ci.py")
+    private = talos["private_dir"](Path(path))
+    assert not (private / "budget.json").exists() or stage == "prepare"
+    if stage == "prepare":
+        scope = talos["prepare"].__globals__
+        scope["INPUTS"] = root
+
+        def generate(argv, env):
+            assert argv[2] == "generate"
+            assert argv[-1] == private / "generated"
+            assert "TALOS_SECRETS_B64" not in env
+
+        scope["run_private"] = generate
+        try:
+            talos["prepare"](private, None)
+        except talos["StageError"] as error:
+            raise SystemExit(str(error)) from None
+    elif stage == "connect":
+        assert "TALOS_SECRETS_B64" not in os.environ
+        assert (private / "talos-secrets.yaml").is_file()
+        session = object.__new__(talos["Session"])
+        session.private = private
+        session.tc = ["fixture-talosctl"]
+
+        def talosctl(argv):
+            assert argv[0] == "fixture-talosctl"
+            if argv[1:] == ["get", "machinestatus", "-o", "yaml"]:
+                return "spec: {stage: running}"
+            if argv[1:] == ["etcd", "members"]:
+                return "isolated fixture member"
+            assert argv[1:] == ["kubeconfig", private / "kubeconfig", "--merge=false", "--force"]
+            (private / "kubeconfig").write_text("clusters: [{cluster: {server: 'https://10.0.0.231:6443'}}]\n")
+
+        session.run = talosctl
+        session.connect()
+    else:
+        raise AssertionError(stage)
+    assert "budget_json" not in os.environ
+else:
+    assert "budget_json" not in os.environ
+    assert sys.argv[2:6] == ["--with", "PyYAML==6.0.3", "python", "scripts/gemini-recovery-ledger.py"]
+    assert "TALOS_SECRETS_B64" not in os.environ
+    ledger = runpy.run_path(sys.argv[5])
+    scope = ledger["main"].__globals__
+
+    def review(kube, run, revision, raw):
+        expected = (root / "fixture-budget").read_bytes()
+        assert raw == expected
+        private = Path(kube.command[2]).parent
+        assert stat.S_IMODE((private / "budget.json").stat().st_mode) == 0o600
+        assert stat.S_IMODE((private / "kubectl").stat().st_mode) == 0o700
+        assert (private / "kubeconfig").read_text().startswith("clusters: ")
+        assert run == os.environ["RUN_ID"] and revision == os.environ["GITHUB_SHA"]
+        return {"fixture": True}
+
+    def execute(_kube, plan, digest, _hold, run):
+        assert plan == {"fixture": True}
+        assert digest == os.environ["REVIEWED_DIGEST"] and run == os.environ["GITHUB_RUN_ID"]
+        (root / "apply-reached").touch()
+
+    scope.update(review=review, execute=execute)
+    sys.argv = sys.argv[5:]
+    raise SystemExit(ledger["main"]())
+''')
+    shim.chmod(0o700)
+    (tmp_path / "fixture-budget").write_text(budget)
+    result = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True, env={
+        "PATH": f"{tmp_path}{os.pathsep}{os.defpath}", "HOME": str(tmp_path),
+        "RUNNER_TEMP": str(tmp_path), "RECOVERY_BUDGET": budget, "budget_json": "inherited fixture",
+        "TALOS_SECRETS_B64": base64.b64encode(talos_fixture.encode()).decode(),
+        "GITHUB_ACTIONS": "true", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": "a" * 40,
+        "GITHUB_REPOSITORY": "TusharSariya/aws-account-infra", "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_RUN_ID": "42", "RUN_ID": RUN, "OPERATION": operation,
+        "REVIEWED_DIGEST": "1" * 64 if operation == "apply" else "",
+    })
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "apply-reached").exists() == (operation == "apply")
+    assert talos_fixture not in result.stdout + result.stderr
+    assert budget not in result.stdout + result.stderr
+    assert not list(tmp_path.glob("gemini-recovery-ledger.*"))
