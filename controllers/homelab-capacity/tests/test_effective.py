@@ -1,8 +1,7 @@
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
-
 from homelab_capacity.effective import commitments, effective
 from homelab_capacity.kueue import (
     admission_budget,
@@ -14,7 +13,7 @@ G = 1024**3
 
 
 def fixture():
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     node = {
         "metadata": {"name": "talos-worker-01"},
         "status": {
@@ -152,7 +151,7 @@ def test_storage_reclaims_without_double_counting_shared_filesystems():
 def test_stale_storage_and_wrong_node_fail_closed():
     node, objects, summary = fixture()
     summary["node"]["fs"]["time"] = (
-        datetime.now(timezone.utc) - timedelta(seconds=31)
+        datetime.now(UTC) - timedelta(seconds=31)
     ).isoformat()
     with pytest.raises(ValueError, match="Fresh"):
         effective(node, objects, summary)
@@ -229,7 +228,7 @@ def test_small_job_bypasses_large_and_cancellation_releases_capacity():
     assert admission_budget([running, small], budget, {"primary"}) == {"b-small"}
 
 
-def test_unreserved_work_wakes_primary_then_secondary_when_primary_full():
+def test_unreserved_work_requires_measured_eligible_capacity():
     node, objects, _ = fixture()
     secondary = deepcopy(node)
     secondary["metadata"]["name"] = "talos-worker-02"
@@ -240,7 +239,7 @@ def test_unreserved_work_wakes_primary_then_secondary_when_primary_full():
     template["spec"].pop("nodeName")
     w["spec"]["podSets"] = [{"count": 1, "template": template}]
     objects["workloads"] = [w]
-    assert unreserved_demand(objects, {}) == {"primary"}
+    assert unreserved_demand(objects, {}) == set()
     quotas = {"cpu": "8", "memory": "8Gi", "ephemeral-storage": "20Gi", "pods": "10"}
     assert unreserved_demand(
         objects, {"primary": dict(quotas, cpu="0"), "secondary": quotas}
@@ -282,7 +281,7 @@ def test_worker02_first_preserves_physical_flavors_and_blocks_unfit_jobs(monkeyp
     w["spec"]["podSets"] = [{"count": 1, "template": template}]
     objects["workloads"] = [w]
     budgets = {h: dict(first["status"]["allocatable"]) for h in kueue.WAKE_ORDER}
-    assert unreserved_demand(objects, {}) == {"secondary"}
+    assert unreserved_demand(objects, {}) == set()
     assert unreserved_demand(objects, budgets) == {"secondary"}
     budgets["secondary"]["cpu"] = "0"
     assert unreserved_demand(objects, budgets) == {"primary"}
@@ -296,3 +295,192 @@ def test_worker02_first_preserves_physical_flavors_and_blocks_unfit_jobs(monkeyp
     w["spec"]["podSets"][0]["count"] = 100
     assert unreserved_demand(objects, {}) == set()
     assert unreserved_demand(objects, budgets) == set()
+
+
+def interactive(workload):
+    workload["spec"].update(
+        priority=1000,
+        priorityClassRef={
+            "group": "kueue.x-k8s.io",
+            "kind": "WorkloadPriorityClass",
+            "name": "homelab-interactive",
+        },
+    )
+    return workload
+
+
+def pending(name, cpu="2", *, hostname=None):
+    w = workload(name)
+    w.pop("status")
+    template = pod(name, cpu=cpu)
+    template["spec"].pop("nodeName")
+    if hostname:
+        template["spec"]["nodeSelector"] = {"kubernetes.io/hostname": hostname}
+    w["spec"]["podSets"] = [{"count": 1, "template": template}]
+    return w
+
+
+def test_valid_interactive_overtakes_older_batch_for_admission():
+    batch, chat = workload("older"), interactive(workload("newer"))
+    batch["metadata"]["creationTimestamp"] = "2026-01-01T00:00:00Z"
+    chat["metadata"]["creationTimestamp"] = "2026-01-02T00:00:00Z"
+    budget = {
+        "primary": {
+            "cpu": "2",
+            "memory": "8Gi",
+            "ephemeral-storage": "20Gi",
+            "pods": "10",
+        }
+    }
+    assert admission_budget([batch, chat], budget, {"primary"}) == {"newer"}
+    chat["spec"]["priorityClassRef"]["kind"] = "PriorityClass"
+    assert admission_budget([chat, batch], budget, {"primary"}) == {"older"}
+
+
+def test_queue_uses_eviction_timestamp_and_uid_tie_break():
+    first, second = workload("a"), workload("b")
+    timestamp = "2026-01-01T00:00:00Z"
+    for w in (first, second):
+        w["metadata"]["creationTimestamp"] = timestamp
+        w["spec"]["priority"] = 0
+    budget = {
+        "primary": {
+            "cpu": "2",
+            "memory": "8Gi",
+            "ephemeral-storage": "20Gi",
+            "pods": "10",
+        }
+    }
+    assert admission_budget([second, first], budget, {"primary"}) == {"a"}
+    first["status"]["conditions"].append(
+        {
+            "type": "Evicted",
+            "status": "True",
+            "reason": "AdmissionCheck",
+            "lastTransitionTime": "2026-01-02T00:00:00Z",
+        }
+    )
+    assert admission_budget([first, second], budget, {"primary"}) == {"b"}
+
+
+def test_pending_priority_uses_awake_capacity_with_overflow_and_cancellation():
+    first, objects, _ = fixture()
+    second = deepcopy(first)
+    second["metadata"]["name"] = "talos-worker-02"
+    objects["nodes"].append(second)
+    batch, chat = (
+        pending("older"),
+        interactive(pending("newer", hostname="talos-worker-02")),
+    )
+    batch["metadata"]["creationTimestamp"] = "2026-01-01T00:00:00Z"
+    chat["metadata"]["creationTimestamp"] = "2026-01-02T00:00:00Z"
+    objects["workloads"] = [batch, chat]
+    capacity = {"cpu": "2", "memory": "8Gi", "ephemeral-storage": "20Gi", "pods": "10"}
+    budgets = {"primary": capacity, "secondary": capacity}
+    assert unreserved_demand(objects, budgets, awake={"secondary"}) == {
+        "primary",
+        "secondary",
+    }
+    assert unreserved_demand(
+        objects, budgets, awake={"secondary"}, unavailable={"primary"}
+    ) == {"secondary"}
+    chat["spec"]["active"] = False
+    assert unreserved_demand(objects, budgets, awake={"secondary"}) == {"secondary"}
+    assert unreserved_demand(objects, budgets, awake={"primary"}) == {"primary"}
+    assert unreserved_demand(objects, budgets) == {"primary"}
+
+
+@pytest.mark.parametrize(
+    "awake,paused,expected,reserve_secondary",
+    [
+        ({"primary"}, set(), [], False),
+        ({"secondary"}, set(), [], False),
+        (set(), set(), ["secondary"], False),
+        (set(), {"secondary"}, ["primary"], False),
+        (set(), {"primary", "secondary"}, [], False),
+        ({"primary"}, set(), [], True),
+        ({"primary"}, {"secondary"}, [], True),
+    ],
+)
+def test_coordinator_restarts_with_measured_budgets_and_wakes_only_when_needed(
+    tmp_path, monkeypatch, awake, paused, expected, reserve_secondary
+):
+    from time import time
+    from types import SimpleNamespace
+
+    from homelab_capacity import kueue
+    from homelab_capacity.coordinator import Coordinator
+    from homelab_capacity.journal import Journal
+    from homelab_capacity.lifecycle import Observation
+
+    monkeypatch.setattr(kueue, "WAKE_ORDER", ("secondary", "primary"))
+    first, objects, _ = fixture()
+    second = deepcopy(first)
+    second["metadata"]["name"] = "talos-worker-02"
+    objects["nodes"].append(second)
+    objects.update(leases=[], workloads=[interactive(pending("chat"))])
+    if reserve_secondary:
+        reserved = workload("protected")
+        assignment = reserved["status"]["admission"]["podSetAssignments"][0]
+        assignment["flavors"] = dict.fromkeys(
+            assignment["flavors"], "homelab-secondary-protected"
+        )
+        objects["workloads"].append(reserved)
+    journal = Journal(str(tmp_path))
+    quota = dict(first["status"]["allocatable"])
+    for host in ("primary", "secondary"):
+        journal.write(host + ".json", {"paused": host in paused})
+        journal.write(host + "-capacity.json", {"quotas": quota, "observed_at": time()})
+    api = SimpleNamespace(
+        inventory=lambda: objects,
+        get=lambda *_: {
+            "spec": {"controllerName": kueue.CONTROLLER},
+            "status": {"conditions": [{"type": "Active", "status": "True"}]},
+        },
+        patch=lambda *_, **_kwargs: None,
+    )
+    controller = Coordinator(
+        {
+            "modes": {"primary": "wake", "secondary": "wake"},
+            "capacity": {"pool": {"dynamic": True}},
+        },
+        kube=api,
+        management=SimpleNamespace(),
+        journal=journal,
+    )
+    monkeypatch.setattr(
+        controller,
+        "observation",
+        lambda host, _: Observation(
+            power="on" if host in awake else "off",
+            identity_ok=True,
+            ready=host in awake,
+            complete=True,
+        ),
+    )
+    effects, advertised = [], {}
+    monkeypatch.setattr(controller, "effect", lambda host, *_: effects.append(host))
+    monkeypatch.setattr(
+        kueue, "reconcile_quotas", lambda _, budgets, **_kwargs: advertised.update(budgets)
+    )
+    controller.tick()
+    assert effects == expected
+    expected_advertised = {
+        host: quota if host in awake else {} for host in ("primary", "secondary")
+    }
+    if reserve_secondary and "secondary" not in paused:
+        expected_advertised["secondary"] = quota
+    assert advertised == expected_advertised
+
+
+def test_unavailable_nexus_blocks_arc_without_blocking_other_reservations():
+    compute, runner = workload("compute"), workload("runner")
+    runner["metadata"]["namespace"] = "arc-runners"
+    quota = {"cpu": "4", "memory": "8Gi", "ephemeral-storage": "20Gi", "pods": "10"}
+    assert admission_budget(
+        [runner, compute], {"primary": quota}, {"primary"}, registry_ready=False
+    ) == {"compute"}
+    patch = admission_patch(runner, {"primary"}, registry_ready=False)
+    check = patch[-1]["value"][0]
+    assert check["state"] == "Pending"
+    assert check["message"] == "Waiting for: ARC registry"

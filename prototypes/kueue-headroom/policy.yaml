@@ -1,0 +1,53 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: headroom-fixture
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: request.operation != 'CREATE' || !has(object.spec.nodeName) || object.spec.nodeName == ''
+      message: Compute Pod cannot specify a node on creation
+    - expression: >-
+        has(object.metadata.labels) &&
+        'kueue.x-k8s.io/queue-name' in object.metadata.labels &&
+        'kueue.x-k8s.io/workload-priority-class' in object.metadata.labels &&
+        (object.metadata.labels['kueue.x-k8s.io/queue-name'] == 'standard' &&
+        object.metadata.labels['kueue.x-k8s.io/workload-priority-class'] == 'standard' ||
+        object.metadata.labels['kueue.x-k8s.io/queue-name'] == 'interactive' &&
+        object.metadata.labels['kueue.x-k8s.io/workload-priority-class'] == 'interactive' &&
+        (request.operation == 'CREATE' &&
+        request.userInfo.username == 'system:serviceaccount:homelab-jobs:interactive' ||
+        request.operation == 'UPDATE' &&
+        oldObject.metadata.labels['kueue.x-k8s.io/queue-name'] == 'interactive' &&
+        oldObject.metadata.labels['kueue.x-k8s.io/workload-priority-class'] == 'interactive'))
+      message: Interactive class requires the interactive producer and queue labels must match
+    - expression: >-
+        (has(object.metadata.labels) &&
+        'kueue.x-k8s.io/queue-name' in object.metadata.labels &&
+        object.metadata.labels['kueue.x-k8s.io/queue-name'] == 'interactive') ||
+        !has(object.spec.tolerations) || !object.spec.tolerations.exists(t,
+          (!has(t.effect) || t.effect == '' || t.effect == 'NoSchedule') &&
+          ((!has(t.key) || t.key == '' || t.key == 'homelab.tfdraw.dev/interactive-headroom') &&
+          has(t.operator) && t.operator == 'Exists' ||
+          has(t.key) && t.key == 'homelab.tfdraw.dev/interactive-headroom' &&
+          (!has(t.operator) || t.operator == '' || t.operator == 'Equal') &&
+          has(t.value) && t.value == 'true'))
+      message: Protected flavor toleration is reserved for interactive fixtures
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: headroom-fixture
+spec:
+  policyName: headroom-fixture
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: homelab-jobs

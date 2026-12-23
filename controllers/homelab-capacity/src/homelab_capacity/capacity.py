@@ -19,6 +19,7 @@ def quantity(value):
         "k": 1000,
         "M": 1000**2,
         "G": 1000**3,
+        "T": 1000**4,
     }
     if unit not in scales:
         raise ValueError("Unsupported Kubernetes quantity suffix: " + unit)
