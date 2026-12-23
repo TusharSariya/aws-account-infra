@@ -51,6 +51,8 @@ def checkout(tmp_path):
     path.parent.mkdir(parents=True)
     path.write_text(VALUES)
     git(tmp_path, "add", ".")
+    # The real checkout already records the private submodule commit.
+    git(tmp_path, "update-index", "--add", "--cacheinfo", "160000," + "b" * 40 + "," + FILL["SUBMODULE"])
     git(tmp_path, "commit", "-qm", "fixture")
     return tmp_path, path, git(tmp_path, "rev-parse", "HEAD")
 
