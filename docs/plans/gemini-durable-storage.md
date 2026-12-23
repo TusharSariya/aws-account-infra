@@ -1,6 +1,6 @@
 # Gemini Studio durable storage decision
 
-Status on 2026-12-23 UTC. The environment split is live, and the active object stack is opt-in and disabled. This decision record proposes bounds for the disposable #445 trial. Moving user data requires the evidence and release gates below. [Storage decision #444](https://github.com/TusharSariya/aws-account-infra/issues/444) · [Stateless Studio #441](https://github.com/TusharSariya/aws-account-infra/issues/441) · [Object stack #505](https://github.com/TusharSariya/aws-account-infra/pull/505).
+Status on 2026-12-23 UTC. The environment split is live. The versioned active bucket passed disposable access checks, and protected readback confirmed that all five profiles and trust anchors were disabled again. Portable Studio and full backup activation remain gated. This record keeps the existing Free and ordinary S3 budgets and holds production data migration pending the evidence below. [Storage decision #444](https://github.com/TusharSariya/aws-account-infra/issues/444) · [Stateless Studio #441](https://github.com/TusharSariya/aws-account-infra/issues/441) · [Object stack #505](https://github.com/TusharSariya/aws-account-infra/pull/505).
 
 ## Durable layout
 
@@ -60,6 +60,157 @@ Stage the approved representative import and restore in isolation. Measure Postg
 
 Supabase Free allows two active projects and has 5 GB/month of uncached egress shared by the organization. Check actual dashboard usage and project health before each rollout. Forecast account-wide uncached use, including both apps and recovery, at no more than **3.5 GB/month** before migration. Projects may pause after a week of low activity. On an unavailable project, halt publication and preserve pending bytes and receipts. Recheck TLS, capacity, authoritative generation and Chat health after operator recovery. A pause drill is outside this decision. [Free plan and egress](https://supabase.com/docs/guides/platform/manage-your-usage/egress) · [Pricing](https://supabase.com/pricing) · [Project pausing](https://supabase.com/docs/guides/platform/free-project-pausing).
 
+### Capacity decision update
+
+**Hold production migration.** The optimized read path fixes the original
+unpaged transfer problem in the synthetic fixture. It leaves room for
+offline rehearsal and review under the existing cost envelope. Growth,
+hosted peak database space, the backup cadence, and combined worker
+performance still determine whether production fits. No user data, cloud
+resources, or settings changed during this update.
+
+#### Database size and 90-day runway
+
+The combined paging candidate was rerun at private Studio revision
+`2c1ce9d` on disposable PostgreSQL 18 with the actual restricted migration
+login. Synthetic counts and history assumptions match the earlier sizing
+record. Size figures below use decimal units. The cluster disk peak includes
+local WAL and engine files. Use it to budget isolated scratch, and measure
+managed project occupancy separately. [Private sizing methodology](https://github.com/TusharSariya/googleCloudAgentPlatformStudio/blob/72b931e/docs/DURABLE_SIZING.md).
+
+| Synthetic load | Final DB size | Local allocated peak | WAL generated | Compressed dump |
+| --- | ---: | ---: | ---: | ---: |
+| 1× inventory | 118.53 MB | 306.74 MB | 148.92 MB | 9.39 MB |
+| 3× inventory | 336.25 MB | 828.98 MB | 444.86 MB | 28.07 MB |
+
+Subtracting the empty fixture baseline of 8.57 MB and adding the existing
+project measurements gives approximately **125.55 MB production** and
+**121.05 MB sandbox** at 1×. At 3× the corresponding estimates are
+**343.28 MB** and **338.78 MB** before overlapping maintenance. Production
+would have about 6.72 MB left against the 350 MB gate at 3×. These synthetic
+scales test capacity sensitivity. Two dated finalized snapshots are still
+needed to forecast 90-day growth.
+
+Use this gate separately for each project.
+
+`existing project bytes + imported Studio bytes + peak overlap bytes + 90 × upper observed daily net growth ≤ 350 MB`
+
+Include existing Chat growth and migration, projection rebuild, restore, and
+index maintenance that could overlap in the same project. As an initial
+stress allowance, reserve 190 MB, rounded up from the difference between the
+1× local allocated peak and its final DB size. Under that allowance, 1× has
+34.45 MB of growth room in production and 38.95 MB in sandbox, or roughly
+0.38 and 0.43 MB/day for 90 days. This uses a local disk measurement to set a
+conservative allowance. Replace it with approved measured hosted peak overlap
+before cutover. Stop if either project would exceed 350 MB. Keep the retained
+claims and versions.
+
+#### Organization egress and recovery
+
+The 23 December dashboard observation covered **All projects**, with
+**0.055 GB uncached** and **0 GB cached** in the 09 December to 09 January
+cycle. The largest bar across the last three activity days was **33 MB**.
+Use **1.023 GB** as a stress allowance for the existing combined workload,
+including Chat, by extending that maximum to all 31 days of an example
+billing month. The partial-cycle observation may lag an hour. Recheck the
+all-project totals and a representative workload window immediately before
+cutover. Cached and uncached egress have separate quotas. [Dashboard evidence in #444](https://github.com/TusharSariya/aws-account-infra/issues/444) · [Supabase egress accounting](https://supabase.com/docs/guides/platform/manage-your-usage/egress).
+
+Bounded 50-item local PostgreSQL responses measured 6.68 KB for search,
+6.58 KB for gallery and 11.88 KB for saved chats at 1×. The original regular
+workload model produced 59.92 MB/month for Studio SQL before shared usage.
+The current image viewer requests 150 items and can walk multiple pages
+when opened on an older image. A fresh 150-item fixture measured 18.68 KB for search and 18.38 KB for a
+gallery page at 1×. With 50 search and 50 gallery pages per day, substituting
+these sizes puts the regular SQL model at about 0.10 GB for 31 days. Reserve
+**0.25 GB/month** for regular SQL traffic, including chats and job queries,
+and **0.30 GB** for repeated full-depth navigation. The second allowance rounds
+up 47 gallery pages per walk at ten walks per day for 31 days. These are
+planning allowances and increase with measured use or catalog growth. The projection fallback
+uses the original full-snapshot path until rebuilding finishes. Verify the
+projection and paged behavior before routing traffic. Keep unbounded API
+calls and bulk export out of the interactive budget.
+
+A 1× independent recovery login exported **74.12 MB** of local PostgreSQL
+response bytes while writing a **9.39 MB** compressed logical artifact.
+The plain SQL artifact was **71.86 MB**. Metering the artifact alone would
+miss most of the response traffic. Budget **0.089 GB per export equivalent**
+with 20% reserve. Define one equivalent as a full catalog read across the
+pooler. Count validation reads and exports against the budget; writes into
+PostgreSQL and a local restore from already downloaded bytes do not generate
+the same database response volume. The fixture excludes hosted TLS, retries
+and provider accounting.
+
+| 31-day scenario | Existing combined allowance | Studio reads including navigation | Migration and independent recovery reads | Recurring full SQL exports | Total uncached |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| One bounded migration cycle with four export-equivalent reads | 1.023 GB | 0.55 GB | 0.356 GB | 0 | 1.929 GB |
+| Same cycle plus up to five full SQL exports | 1.023 GB | 0.55 GB | 0.356 GB | 0.445 GB | 2.374 GB |
+| Same cycle plus one full SQL export each day | 1.023 GB | 0.55 GB | 0.356 GB | 2.759 GB | 4.688 GB |
+
+Daily full SQL exports exceed the 3.5 GB rollout gate in this model.
+The five-export row shows cadence sensitivity. The recovery design must
+still protect changed data within 24 hours and before sleep. Price and
+measure the actual logical export or incremental recovery cadence before
+enabling it. The #443 legacy-filesystem recovery rehearsal exercises a
+separate filesystem data boundary. Measure hosted PostgreSQL transfer independently.
+
+#### Connections, worker performance and remaining gates
+
+The chart's initial allocation is two runtime connections for web, one for
+generation and one for the remote owner. Admitted batch workers use the
+reviewed RPC boundaries. The four-session aggregate fits the Studio role's
+production ceiling of six and exactly fills the sandbox ceiling of four.
+Migration and read-only recovery use their one-session logins separately.
+An independently provisioned backlog observer must be included in the
+project-wide calculation. Verify the 10 unreserved-slot floor under
+combined Chat and Studio demand, including idle sessions, reconnects and
+rolling starts. A sandbox extra runtime connection would exceed the chosen
+allocation. Keep a single owner and preserve existing Chat behavior.
+
+Existing physical #445 evidence verifies one certificate-checked database
+connection on each worker, measured at 623 ms on 01 and 447 ms on 02, and
+separate disposable create-only S3 and exact-version read checks. Concurrent
+peaks, renewal after natural expiry, and issuer overlap remain unverified. Local 1× search, gallery and saved-chat 50-item p50 were
+39.8 ms, 30.6 ms and 3.9 ms. The scaled 3× search and gallery maxima
+exceeded one second. Both figures are local fixtures; record owner-path
+p95 under the existing acceptance protocol before committing to the budget.
+[Physical sandbox evidence and protected disable](https://github.com/TusharSariya/aws-account-infra/issues/445).
+
+The scoped independent recovery login dumped the synthetic schema into a
+second disposable PostgreSQL cluster. The restored catalog retained
+4,270 chat revisions, 9,166 image revisions, 65,590 jobs, 196,514 job events
+and 9,165 gallery projections. Clearing and rebuilding the derived table
+in that disposable restore reproduced the aggregate counts and the digest
+of all projected rows in 46 batches of at most 200. The source fixture stayed
+intact. The local candidate also passed four fault cases and the encrypted
+migration and rollback rehearsal. Its synthetic 4K archive and active download
+test peaked at approximately 334 MiB of local process RSS. The both-worker
+resource gate still requires combined interactive and batch samples. A write-fenced
+representative capture, off-site restore, independent alerts, and
+production-specific recovery access remain required.
+
+Before releasing the production gate, record all of the following together.
+
+1. A fresh aggregate source inventory and two dated finalized snapshots, with
+   growth in catalog, TOAST, indexes, jobs, pending media and all object
+   versions. Use the model above with actual per-project occupancy and
+   measured overlapping rebuild/restore peaks.
+2. An all-project billing recheck, observed page and deep-link transfer, and
+   a measured recovery cadence that keeps uncached traffic at or below
+   3.5 GB per cycle, including Chat. Keep projections fully rebuilt at
+   admission and test fallback behavior after a restore.
+3. Owner-path search, gallery and streaming samples, both-worker cold starts,
+   mixed Chat and Studio peak connections and latency, and 4K CPU, memory and
+   scratch peaks. Use the repaired exact-image fixture on both workers.
+   [Fixture readiness repair #552](https://github.com/TusharSariya/aws-account-infra/pull/552).
+   Check independent writer, monitor and restore identities
+   plus credential refresh and read denial. Confirm the monitored recovery
+   result meets the existing 24-hour protection and 60-minute restore gates.
+4. The bounded Standard storage and restore allowance below, the exact
+   protected release and admission evidence, a fenced rollback rehearsal,
+   and confirmation that all retained source and recovery data remain
+   available.
+
 ## Ordinary S3 cost bounds
 
 Use the existing AWS account and a general-purpose S3 Standard bucket in US East (N. Virginia). The #505 configuration blocks public access, requires TLS, uses SSE-S3 and versioning, and aborts incomplete multipart uploads after seven days. Completed versions remain billable. Count all current and noncurrent versions, retries, listing and range requests. Use only approved free Supabase and ordinary small S3. No new paid SKU, paid certificate authority, storage upgrade or archival retrieval is part of this decision. [S3 pricing](https://aws.amazon.com/s3/pricing/) · [Reviewed object configuration #505](https://github.com/TusharSariya/aws-account-infra/pull/505).
@@ -73,6 +224,26 @@ AWS Price List API on 2026-12-23 UTC returned $0.023 per billing GB-month for S3
 | One Standard restore, included in the one-time row if run as part of it | Already stored | 0 | 20,000 | 2 GB | $0.188 |
 
 Use **$0.80/month recurring** and **$0.30 one-time** as proposed maximum incremental estimates. Track the trial bytes and requests before each batch and reconcile usage after delayed billing data arrives. If a projected restore or retained generation exceeds a bound, stop expansion and keep the existing source of truth. Do not remove data to reach a budget. Do not treat the 10 GB storage bound as permission to seed the historical catalog's media into Standard. Price any later archive recovery using measured bytes and exact object counts per storage class, restore requests, retrieval charges, temporary Standard copies, egress, and existing provider quotas before separate approval. Bulk rehydration remains out of scope. [S3 archive restores](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects.html).
+
+The #443 incremental filesystem proof wrote a 1.148 GB encrypted baseline
+and one 7.30 MB new chunk on the next metadata-only capture, reusing 234
+exact versions. At one such new chunk per capture and two captures per day
+for 90 days, the retained baseline and new chunks would total about 2.46 GB.
+Adding about 1.04 GB of active thumbnails, 0.14 GB of chat payloads and
+0.51 GB of modeled pending payloads gives **4.15 GB of stored-byte exposure**
+before new media, additional changed chunks, retries or noncurrent versions.
+This is a synthetic retention scenario. Budget using the measured growth
+and peak pending counts before approving capture. Completed versions remain
+retained.
+
+The existing model budgets 4.50 GB for regular monthly Standard object
+reads. An additional 1.15 GB Standard restore in the same cycle would bring
+object egress to approximately **5.65 GB**, exceeding the 5 GB policy
+allowance even when the dollar estimate fits. Account for restores in the
+same cycle budget or obtain a separately reviewed allowance. The separate
+2 GB one-time trial envelope includes one bounded download. Keep Deep Archive
+and MEGA rehydration, production activation, and paid plan changes outside this
+decision. [Incremental recovery evidence in #443](https://github.com/TusharSariya/aws-account-infra/issues/443).
 
 ## Acceptance and rollback
 
