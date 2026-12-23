@@ -316,3 +316,36 @@ def test_incremental_configuration_fences_legacy_backup_and_sync():
         assert {"name": "STUDIO_INCREMENTAL_BACKUP", "value": "1"} in env
     compression = docs["Deployment", "gemini-compression"]["spec"]["template"]["spec"]
     assert "STUDIO_INCREMENTAL_BACKUP" not in str(compression)
+
+
+def test_portable_storage_credentials_are_scoped_to_the_consuming_pods():
+    docs = render(**portable_values())
+    allowed = {
+        "gemini-studio": {"gemini-studio-database", "gemini-active-objects"},
+        "gemini-generation": {
+            "gemini-generation-database",
+            "gemini-generation-active-objects",
+        },
+        "gemini-sync-owner": {"gemini-sync-owner-database", "gemini-remote"},
+    }
+    for name, expected in allowed.items():
+        pod = docs["Deployment", name]["spec"]["template"]["spec"]
+        secrets = {
+            volume["secret"]["secretName"]
+            for volume in pod["volumes"]
+            if "secret" in volume
+        }
+        assert secrets == expected
+        env = {entry["name"]: entry for entry in pod["containers"][0]["env"]}
+        assert env["STUDIO_DATABASE_URL"]["valueFrom"]["secretKeyRef"] == {
+            "name": f"{name}-database",
+            "key": "url",
+        }
+        assert {
+            mount["name"]
+            for mount in pod["containers"][0]["volumeMounts"]
+            if mount.get("readOnly") is True
+        } >= {volume["name"] for volume in pod["volumes"] if "secret" in volume}
+        credentials = env["AWS_CONFIG_FILE"]["value"]
+        assert credentials == ("/remote/config" if name == "gemini-sync-owner" else "/objects/config")
+        assert all("recovery" not in secret and "migration" not in secret for secret in secrets)
