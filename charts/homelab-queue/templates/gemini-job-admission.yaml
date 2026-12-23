@@ -81,6 +81,20 @@ spec:
         variables.agingQueue in variables.agingQueues && variables.agingQueue == params.data.queue &&
         variables.agingGate in variables.previousAnnotations &&
         variables.previousAnnotations[variables.agingGate] == variables.agingController
+    - name: standardRelease
+      expression: >-
+        request.operation == 'UPDATE' &&
+        request.userInfo.username == 'system:serviceaccount:homelab-platform:retained-host-coordinator' &&
+        oldObject.spec.suspend && object.spec == oldObject.spec &&
+        variables.previousQueue == 'homelab-background' &&
+        variables.labels == variables.previousLabels &&
+        params.data.jobUID == '' && params.data.workloadUID == '' && params.data.queue == '' &&
+        variables.agingGate in variables.previousAnnotations &&
+        variables.previousAnnotations[variables.agingGate] == variables.agingController &&
+        !(variables.agingGate in variables.jobAnnotations) &&
+        variables.jobAnnotations.all(k, k in variables.previousAnnotations &&
+          variables.jobAnnotations[k] == variables.previousAnnotations[k]) &&
+        variables.previousAnnotations.all(k, k == variables.agingGate || k in variables.jobAnnotations)
     - name: agingTransition
       expression: >-
         variables.agingOwner && (
@@ -130,7 +144,7 @@ spec:
     - expression: >-
         !(variables.managed || variables.wasManaged) || request.operation != 'UPDATE' ||
 {{- if $nativeAging }}
-        variables.agingTransition ||
+        variables.agingTransition || variables.standardRelease ||
 {{- end }}
         (variables.wasManaged && variables.managed &&
          has(oldObject.metadata.labels) && variables.queueKeys.all(k, k in oldObject.metadata.labels &&

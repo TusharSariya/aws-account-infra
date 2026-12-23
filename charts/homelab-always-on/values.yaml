@@ -41,6 +41,7 @@ coordinator:
       outlets: []
 geminiDispatcher:
   enabled: false
+  nativeAging: false
   image: ''
   imagePullSecrets: []
   backlogSecret: gemini-backlog-observer
