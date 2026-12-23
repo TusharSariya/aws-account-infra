@@ -6,7 +6,14 @@ from contextlib import nullcontext
 from . import placement, studio
 from .chat import APPLICATIONS, GATEWAY, NAMESPACE, parked
 from .config import INVENTORY
-from .policy import AWAKE_ONLY, NODES, PLATFORM
+from .policy import (
+    AWAKE_ONLY,
+    NODES,
+    PLATFORM,
+    chat_workloads,
+    done,
+    grouped_chat_pods,
+)
 from .roles import SERVICE_HOST
 
 # Quiesce order. Every Deployment in policy.PLATFORM must appear here or its pods
@@ -134,6 +141,8 @@ class Platform:
                 {"resource": "deployments", "object": d, "portable": True}
                 for d in portable.values()
             )
+            # Remember whose Workload may linger once the Deployment is stopped.
+            record["chat_pods"] = sorted(grouped_chat_pods(host, objects))
         studio_items = studio.deployments(objects)
         if studio_items and studio.owner(objects) == host:
             record["objects"].extend(
@@ -319,8 +328,20 @@ class Platform:
                     lambda entry=entry: self.scale(entry, False),
                 ):
                     return
+                if name == "open-webui" and self.chat_unreleased(record, objects):
+                    return
         record["phase"] = "quiesced"
         self.journal.write(self.record_name(host), record)
+
+    def chat_unreleased(self, record, objects):
+        """Grouped Chat is stopped only after its Pod and quota are both gone."""
+        return any(
+            any(
+                p["metadata"].get("uid") == uid and not done(p) for p in objects["pods"]
+            )
+            or chat_workloads(objects, uid)
+            for uid in record.get("chat_pods", [])
+        )
 
     def shutdown_stage(self, host, obj, resource, callback):
         lock = self.interlocks.get(host)
