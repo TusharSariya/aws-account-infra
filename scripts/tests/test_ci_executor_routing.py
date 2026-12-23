@@ -25,6 +25,8 @@ CIRCULAR = {
     ('homelab-ci-admission', 'admission'),
     ('homelab-worker-maintenance', '*'),
     ('homelab-capacity-host', '*'),
+    # Prove Kueue independently of the production runner admission path.
+    ('kueue-contention', 'fixture'),
     # External coordinator and helpers control the hosts running ARC.
     ('retained-power-deploy', 'deploy'),
     # Initial freeze RBAC must not depend on admission by that coordinator.
@@ -45,6 +47,8 @@ CIRCULAR = {
 }
 # Circular or bootstrap jobs that stay hosted and never use CI_OPERATOR.
 HOSTED_ONLY = {
+    # Docker-hosted kind workers must be independent of homelab admission.
+    ('kueue-contention', 'fixture'),
     # Daily cron must not depend on the operator Mac being awake; age is Linux amd64.
     ('homelab-etcd-backup', '*'),
     # Weekly vulnerability cron stays hosted so it runs even when homelab nodes are asleep.

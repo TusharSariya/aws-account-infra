@@ -61,6 +61,10 @@ The final cleanup checks that Kueue returns to zero reservations.
 
 ## Remaining cutover evidence
 
+The hosted workflow stays independent of homelab runner admission. Draft PRs
+can wait for the candidate dependencies. The workflow runs when a matching PR
+is ready for review or an operator dispatches it on a candidate ref.
+
 The hosted workflow runs the [aging fixture](../kueue-aging/README.md) in a
 separate kind cluster for worker-local aging and mixed-size backfill. Rehearse actual gateway fencing, coordinator
 restart and persisted ownership, service startup and sustained pressure with
