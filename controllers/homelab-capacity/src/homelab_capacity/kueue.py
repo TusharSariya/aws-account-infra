@@ -4,6 +4,8 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from .aging_native import LANES
+from .aging_native import NAMESPACE as AGING_NAMESPACE
 from .capacity import quantity
 from .config import INVENTORY
 from .effective import RESOURCES
@@ -52,7 +54,9 @@ def interactive_headroom(pool):
 
 
 def protected_quota(total, requested):
-    return {r: min(amount, quantity(requested.get(r, 0))) for r, amount in total.items()}
+    return {
+        r: min(amount, quantity(requested.get(r, 0))) for r, amount in total.items()
+    }
 
 
 def finished(workload):
@@ -64,9 +68,11 @@ def finished(workload):
 
 def owned(workload):
     """Only the retained-server queue is inside this controller's power domain."""
-    return (
-        workload.get("status", {}).get("admission", {}).get("clusterQueue")
-        == "homelab-compute"
+    assigned = workload.get("status", {}).get("admission", {}).get("clusterQueue")
+    return assigned == "homelab-compute" or (
+        assigned in LANES.values()
+        and workload["metadata"].get("namespace") == AGING_NAMESPACE
+        and workload.get("spec", {}).get("queueName") == assigned
     )
 
 
@@ -223,6 +229,8 @@ def partition_quotas(queue, budgets, headroom):
 def reconcile_quotas(kube, budgets, headroom=None):
     """Only runtime nominalQuota fields belong to this controller."""
     queue = kube.get("clusterqueues.kueue.x-k8s.io", "homelab-compute")
+    if queue["spec"].get("cohortName"):
+        raise ValueError("Standalone quota writer cannot manage a shared ClusterQueue")
     values = partition_quotas(queue, budgets, headroom or {})
     operations = []
     for gi, group in enumerate(queue["spec"]["resourceGroups"]):
@@ -255,6 +263,8 @@ def pending_hosts(workload):
     ):
         return set()
     key = (workload["metadata"]["namespace"], workload.get("spec", {}).get("queueName"))
+    if key[0] == AGING_NAMESPACE and key[1] in LANES.values():
+        return {host for host, queue in LANES.items() if queue == key[1]}
     if key not in {
         ("arc-runners", "ci"),
         ("homelab-jobs", "argo"),
@@ -371,7 +381,8 @@ def reservation_usage(workloads):
                     continue
                 usage[flavor][resource] += quantity(
                     assignment.get("resourceUsage", {}).get(
-                        resource, assignment.get("count", 1) if resource == "pods" else 0
+                        resource,
+                        assignment.get("count", 1) if resource == "pods" else 0,
                     )
                 )
     return usage
@@ -409,8 +420,12 @@ def unreserved_demand(
     from .feasibility import available_budget, placement
 
     def permits_protected(podset, flavor):
-        return flavor not in PROTECTED_FLAVORS or (
-            protected_producer and tolerates_interactive_headroom(podset["template"])
+        return (aged_host is None or FLAVORS[flavor] == aged_host) and (
+            flavor not in PROTECTED_FLAVORS
+            or (
+                protected_producer
+                and tolerates_interactive_headroom(podset["template"])
+            )
         )
 
     usage = reservation_usage(objects["workloads"])
@@ -418,7 +433,9 @@ def unreserved_demand(
     workers, free = {}, {}
     standard_flavor = {host: flavor for flavor, host in STANDARD_FLAVORS.items()}
     blocked = set(unavailable)
-    ordered_hosts = sorted(WAKE_ORDER, key=lambda host: (host not in awake, host not in recovering))
+    ordered_hosts = sorted(
+        WAKE_ORDER, key=lambda host: (host not in awake, host not in recovering)
+    )
     for host in ordered_hosts:
         name = INVENTORY[host]["node"]
         node, sample = nodes.get(name), potential.get(host)
@@ -465,6 +482,15 @@ def unreserved_demand(
             workload["metadata"]["namespace"] == "homelab-services"
             and workload["spec"].get("queueName") == "homelab-interactive"
             and interactive_priority(workload)
+        )
+        aged_host = next(
+            (
+                host
+                for host, queue in LANES.items()
+                if workload["metadata"]["namespace"] == AGING_NAMESPACE
+                and workload["spec"].get("queueName") == queue
+            ),
+            None,
         )
         after = placement(podsets, workers, free, allows=permits_protected)
         if after is None:

@@ -151,3 +151,48 @@ strategy. Do not route gated requests into an unserviced lane. A real lane
 must stop new reservations and drain or cancel its authorized Job before
 clearing its grant or disabling the policy. The sample grant writer rejects
 overwriting an existing grant.
+
+## Shared Cohort writer trial
+
+The coordinator and queue chart support `batchAging.sharedCohort`. The option
+defaults to false. The chart stages the Cohort and both native lanes at zero,
+with the lanes held. It refuses to migrate while the old standard
+ClusterQueue still has nominal quota. On adoption, the shared writer is the
+only quota writer. It rejects unexpected Cohort members, additive standard
+nominal quota, changed interactive ceilings, and unapproved preemption
+policies.
+
+Each worker's standard quota is written once in the Cohort. The normal and
+protected queues borrow from that same flavor. Interactive aliases keep
+their reviewed, non-lendable ceiling. Even while an alias is closed, the
+configured interactive share is kept out of the standard pool. The writer
+first holds inactive lanes, then restores standard borrowing safely while
+any admitted protected claim remains accountable in the Cohort. It waits
+for Kueue to report the relevant queue generation before handing off a
+gated Job. Pending quota still needs the existing host-readiness check.
+Maintenance or cancellation holds the lane. The grant stays assigned until
+Kueue observes the hold and a complete inventory confirms that the source
+Job and all related or lane reservations have finished or gone away.
+
+Run the quota writer integration in a fresh local Kind cluster using the
+same pinned manager. It tests real Kueue quota reservations under
+asymmetric capacity and admits the protected fixture via the production
+host-readiness patch before testing rollback.
+
+```sh
+PYTHONPATH=controllers/homelab-capacity/src python3 \
+  prototypes/kueue-aging/check-writer.py --kubeconfig "$scratch/kubeconfig"
+```
+
+It is separate from `check-native.py`. The writer fixture uses synthetic
+Workloads and terminal status. The native fixture tests the dispatcher,
+UID grant, Job guard and actual Kueue release boundary. Neither fixture
+executes the application payload. Both require their own fresh cluster or
+fresh sandbox namespace and queue objects.
+
+Before a protected release, stop new gated producer submissions first. Keep
+the old chart gate closed until producer integration and operational
+contention have been reviewed. Validate the migration and rollback plans
+against the exact running reservations and grant. Leave the held lane and
+its grant in place during maintenance while the owning Job is still
+pending. Reclaim after cancellation or completion is observed.

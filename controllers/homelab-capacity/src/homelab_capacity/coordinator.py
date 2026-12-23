@@ -730,7 +730,12 @@ class Coordinator:
             ):
                 from .kueue import reconcile_quotas
 
-                reconcile_quotas(self.kube, {})
+                if pool.get("batchAging", {}).get("sharedCohort"):
+                    from .aging_quota import reconcile_shared_quotas
+
+                    reconcile_shared_quotas(self.kube, {}, interactive_headroom(pool))
+                else:
+                    reconcile_quotas(self.kube, {})
                 for workload in self.kube.get("workloads.kueue.x-k8s.io")["items"]:
                     patch = admission_patch(workload, set())
                     if patch:
@@ -1025,7 +1030,8 @@ class Coordinator:
                 budgets[host] = (
                     sample.get("quotas", {}) if fresh or retained_reservation else {}
                 )
-            reconcile_quotas(self.kube, budgets, headroom=headroom)
+            if not pool.get("batchAging", {}).get("sharedCohort"):
+                reconcile_quotas(self.kube, budgets, headroom=headroom)
         # Nexus must be healthy before the service host counts as a CI dependency.
         nexus = next(
             (
@@ -1090,13 +1096,17 @@ class Coordinator:
             complete_observations = observations.keys() == INVENTORY.keys() and all(
                 obs.complete for obs in observations.values()
             )
-            if aging.get("observe") and complete_observations:
+            shared_aging = aging.get("sharedCohort") and any(
+                mode != "observe" for mode in self.config["modes"].values()
+            )
+            protection = None
+            if (aging.get("observe") or shared_aging) and complete_observations:
                 from .aging import JOURNAL, Thresholds, observe_batch_protection
 
                 partition = pool.get("interactiveHeadroom", {})
                 try:
                     previous = self.journal.read(JOURNAL, {}).get("lastMissedTarget")
-                    observe_batch_protection(
+                    protection = observe_batch_protection(
                         self.journal,
                         objects,
                         samples,
@@ -1106,6 +1116,7 @@ class Coordinator:
                         else {},
                         now=time.time(),
                         profiles=pool.get("feasibilityProfiles"),
+                        native_only=shared_aging,
                         thresholds=Thresholds(**aging.get("thresholdsSeconds", {})),
                     )
                     missed = self.journal.read(JOURNAL, {}).get("lastMissedTarget")
@@ -1126,6 +1137,13 @@ class Coordinator:
                         json.dumps({"event": "kueue-aging-observation-skipped"}),
                         flush=True,
                     )
+            if shared_aging:
+                from .aging_quota import reconcile_native_aging, reconcile_shared_quotas
+
+                if complete_observations:
+                    reconcile_native_aging(self.kube, objects, budgets, headroom, protection, ready)
+                else:
+                    reconcile_shared_quotas(self.kube, {}, headroom)
         if any(mode != "observe" for mode in self.config["modes"].values()):
             check = self.kube.get("admissionchecks.kueue.x-k8s.io", CHECK)
             if check["spec"]["controllerName"] != CONTROLLER:

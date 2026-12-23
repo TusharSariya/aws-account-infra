@@ -85,6 +85,33 @@ class Contracts(unittest.TestCase):
              'autoscalinglisteners'}, covered,
         )
 
+    def test_shared_batch_cohort_is_opt_in_and_starts_closed(self):
+        chart = str(ROOT / 'charts/homelab-queue')
+        defaults = self.render('charts/homelab-queue')
+        self.assertFalse(any(obj['kind'] == 'Cohort' for obj in defaults))
+        args = ['helm', 'template', 'test', chart, '--set', 'batchAging.sharedCohort=true']
+        guarded = subprocess.run(args, capture_output=True, text=True)
+        self.assertNotEqual(guarded.returncode, 0)
+        self.assertIn('requires native Job authorization', guarded.stderr)
+        rendered = subprocess.check_output([
+            *args, '--set', 'batchAging.nativeGemini=true', '--set', 'geminiJobs.enabled=true',
+            '--set', 'interactiveHeadroom.flavorsEnabled=true',
+        ])
+        objects = [obj for obj in yaml.safe_load_all(rendered) if obj]
+        cohort = next(obj for obj in objects if obj['kind'] == 'Cohort')
+        self.assertEqual(cohort['metadata']['name'], 'homelab-batch-capacity')
+        queues = {obj['metadata']['name']: obj['spec'] for obj in objects if obj['kind'] == 'ClusterQueue'}
+        self.assertEqual(queues['homelab-compute']['queueingStrategy'], 'StrictFIFO')
+        for name, spec in queues.items():
+            self.assertEqual(spec['cohortName'], cohort['metadata']['name'])
+            if name.startswith('homelab-aging-'):
+                self.assertEqual(spec['stopPolicy'], 'Hold')
+            for group in spec['resourceGroups']:
+                for flavor in group['flavors']:
+                    for resource in flavor['resources']:
+                        self.assertEqual(resource['nominalQuota'], '0')
+                        self.assertEqual(resource['borrowingLimit'], '0')
+
     def test_pool_values_select_strict_fifo_and_register_the_operational_gateways(self):
         pool = yaml.safe_load((ROOT/'config/environments/kubernetes/homelab-ci/pool-values.yaml').read_text())
         self.assertEqual(pool['strategy'], 'StrictFIFO')

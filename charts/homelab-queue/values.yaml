@@ -33,3 +33,4 @@ geminiJobs:
 # Stage only the native Job authorization boundary. Requires reviewed lane setup.
 batchAging:
   nativeGemini: false
+  sharedCohort: false
