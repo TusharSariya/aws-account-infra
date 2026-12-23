@@ -17,8 +17,10 @@ from pathlib import Path
 import yaml
 
 import chat_cutover as cutover
+import gemini_legacy_release as legacy_studio
 import gemini_portable_release as studio
 from main_cluster_guard import SERVICE_HOST, service_node
+from gemini_legacy_release import release_phase
 
 ROOT = Path(__file__).resolve().parents[1]
 ARGO = ROOT / "kubernetes/platform/main/argocd"
@@ -125,6 +127,20 @@ def run(*args, data=None, env=None):
     result = subprocess.run(
         args, check=False, input=data, capture_output=True, timeout=90, env=env
     )
+    if result.returncode and args[:7] == (
+        "kubectl", "-n", NS, "--request-timeout=30s", "patch", "lease", legacy_studio.GATEWAY,
+    ):
+        # Recognize a definite server-side compare-and-swap rejection. A transport
+        # failure or a rejected UID/owner test leaves the hold for investigation.
+        error = result.stderr.decode(errors="replace").strip()
+        if (
+            error.startswith("Error from server (Conflict):")
+            and error.endswith("the object has been modified; please apply your changes to the latest version and try again")
+        ) or (
+            error.startswith(("Error from server (Invalid):", "Error from server (BadRequest):"))
+            and error.endswith("testing value /metadata/resourceVersion failed: test failed")
+        ):
+            raise legacy_studio.LeaseVersionConflict("Studio Lease resource version changed")
     require(
         result.returncode == 0,
         f"{args[0]} {args[1]} failed, private diagnostics suppressed",
@@ -545,6 +561,10 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
                 "Chat Service did not converge",
             )
         if kind == "Deployment":
+            if unit == "gemini" and name in legacy_studio.NAMES:
+                evidence.setdefault("studio_roles", {})[name] = legacy_studio.role_snapshot(
+                    live, obj, after=after
+                )
             if parked:
                 require(
                     live["metadata"]["uid"] == parked["deployments"][name],
@@ -552,6 +572,8 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
                 )
                 continue
             pods = kube("get", "pods", "-l", "app=" + name)["items"]
+            if unit == "gemini" and name in legacy_studio.NAMES:
+                pods = legacy_studio.nonterminal_pods(pods)
             if backup_resource and not after and live["spec"]["replicas"] == 0:
                 require(not pods, "Staged backup monitor must be stopped")
                 continue
@@ -820,6 +842,19 @@ def changed(unit, paths):
     )
 
 
+def check_release_hold(hold, run_id):
+    lease = kube("get", "lease", hold["name"], ns="homelab-platform")
+    require(
+        lease["metadata"]["uid"] == hold["uid"]
+        and lease["spec"]["holderIdentity"] == "github-" + run_id
+        and hold["hosts"] == SERVICE_HOST
+        and lease["metadata"]["labels"]["homelab.tfdraw.dev/power-hold"] == "true"
+        and lease["metadata"]["annotations"]["homelab.tfdraw.dev/hosts"]
+        == SERVICE_HOST,
+        "Worker hold missing",
+    )
+
+
 def prepare(private, summary, credentials):
     units = transferred()
     if not units:
@@ -840,16 +875,7 @@ def prepare(private, summary, credentials):
         "Checkout revision mismatch",
     )
     hold = json.loads((private / "power-hold.json").read_text())
-    lease = kube("get", "lease", hold["name"], ns="homelab-platform")
-    require(
-        lease["metadata"]["uid"] == hold["uid"]
-        and lease["spec"]["holderIdentity"] == "github-" + os.environ["GITHUB_RUN_ID"]
-        and hold["hosts"] == SERVICE_HOST
-        and lease["metadata"]["labels"]["homelab.tfdraw.dev/power-hold"] == "true"
-        and lease["metadata"]["annotations"]["homelab.tfdraw.dev/hosts"]
-        == SERVICE_HOST,
-        "Worker hold missing",
-    )
+    check_release_hold(hold, os.environ["GITHUB_RUN_ID"])
     paths = (
         run("git", "diff", "--name-only", "-z", "HEAD^1", "HEAD").decode().split("\0")
     )
@@ -931,6 +957,20 @@ def prepare(private, summary, credentials):
                     "Stop the backup monitor before disabling FullBackup",
                 )
         before = snapshot(unit, adopting)
+        if current and unit == "gemini" and any(
+            role["images"] != role["target"] for role in before.get("studio_roles", {}).values()
+        ):
+            require(
+                healthy(current, previous)
+                and current["metadata"].get("uid")
+                and all(item["actions"] == ["no-op"] for item in summary),
+                "Studio Recreate release requires the healthy previous revision and a no-op infrastructure plan",
+            )
+            legacy_studio.require_recreate(before["studio_roles"])
+            before["studio_recreate"] = {
+                "app_uid": current["metadata"]["uid"], "previous": previous, "hold": hold,
+                "run_id": os.environ["GITHUB_RUN_ID"], "receipt": private / "gemini-release-fence.json",
+            }
         if before.get("grouped"):
             desired = application(unit, sha, grouped=True)
         kube("apply", "--dry-run=server", "-f", "-", ns="argocd", obj=desired)
@@ -954,6 +994,10 @@ def prepare(private, summary, credentials):
         pending.append((unit, desired, adopting, before))
     if not pending:
         return []
+    require(
+        len(pending) == 1 or not any(b.get("studio_recreate") for _, _, _, b in pending),
+        "Isolate the Studio Recreate image release",
+    )
     require(
         len(pending) == 1 or not any(b.get("parked") for _, _, _, b in pending),
         "Isolate the parked Chat release",
@@ -980,6 +1024,29 @@ def finish(pending, token):
     for unit, desired, adopting, before in pending:
         sha = desired["spec"]["source"]["targetRevision"]
         name = desired["metadata"]["name"]
+        recreate = before.get("studio_recreate")
+        fence = None
+        if recreate:
+            require(unit == "gemini" and not adopting and len(pending) == 1, "Unsafe Studio image release")
+            with release_phase("prior-application"):
+                current = kube("get", "applications.argoproj.io", name, ns="argocd")
+                require(
+                    current["metadata"]["uid"] == recreate["app_uid"]
+                    and current["spec"] == application(unit, recreate["previous"])["spec"]
+                    and healthy(current, recreate["previous"]),
+                    "Studio Application changed before release fencing",
+                )
+            with release_phase("workload-snapshot"):
+                fresh = snapshot(unit, adopting)
+                require(
+                    fresh == {key: value for key, value in before.items() if key != "studio_recreate"},
+                    "Studio workload or storage evidence changed before release fencing",
+                )
+            with release_phase("power-hold"):
+                check_release_hold(recreate["hold"], recreate["run_id"])
+            with release_phase("workload-ownership"):
+                legacy_studio.verify_pods(kube, fresh["studio_roles"])
+            fence = legacy_studio.begin(kube, recreate["receipt"], recreate["run_id"])
         if before.get("cutover"):
             require(
                 unit == "llm-chat" and not adopting and len(pending) == 1,
@@ -994,57 +1061,81 @@ def finish(pending, token):
             require(fresh == before, "Chat maintenance evidence changed before sync")
             if before["live_grouped"] and not before["grouped"]:
                 cutover.clear_parked_pin(kube, before["parked"])
-        kube("apply", "-f", "-", ns="argocd", obj=desired)
-        live = api(token, name)
-        require(
-            live["spec"] == desired["spec"]
-            and not live["metadata"].get("finalizers")
-            and not live.get("operation"),
-            "Refusing unsafe synchronization",
-        )
+        with release_phase("argo-apply", enabled=bool(recreate)):
+            kube("apply", "-f", "-", ns="argocd", obj=desired)
+            live = api(token, name)
+            require(
+                live["spec"] == desired["spec"]
+                and not live["metadata"].get("finalizers")
+                and not live.get("operation"),
+                "Refusing unsafe synchronization",
+            )
+            if fence:
+                require(live["metadata"]["uid"] == recreate["app_uid"], "Studio Application identity changed")
+                check_release_hold(recreate["hold"], recreate["run_id"])
+                legacy_studio.wait_drained(kube, fence, legacy_studio.CLOSED)
         if before.get("backup_bootstrap"):
             bootstrap_full_backup(unit, before)
-        api(
-            token,
-            name,
-            {
-                "revision": sha,
-                "prune": False,
-                "dryRun": False,
-                "syncOptions": {"items": desired["spec"]["syncPolicy"]["syncOptions"]},
-            },
-        )
-        deadline = time.monotonic() + 900
-        while time.monotonic() < deadline:
-            app = kube("get", "applications.argoproj.io", name, ns="argocd")
-            operation = app.get("status", {}).get("operationState", {})
-            if healthy(app, sha):
-                break
-            if not app.get("operation") and operation.get("phase") in {
-                "Failed",
-                "Error",
-            }:
-                raise ValueError(
-                    "Argo CD sync failed, freeze releases and follow recovery procedure"
-                )
-            time.sleep(5)
-        else:
-            raise ValueError("Timed out waiting for the pinned revision")
+        with release_phase("argo-sync-request", enabled=bool(recreate)):
+            api(
+                token,
+                name,
+                {
+                    "revision": sha,
+                    "prune": False,
+                    "dryRun": False,
+                    "syncOptions": {"items": desired["spec"]["syncPolicy"]["syncOptions"]},
+                },
+            )
+        with release_phase("argo-sync-wait", enabled=bool(recreate)):
+            deadline = time.monotonic() + 900
+            while time.monotonic() < deadline:
+                app = kube("get", "applications.argoproj.io", name, ns="argocd")
+                operation = app.get("status", {}).get("operationState", {})
+                if healthy(app, sha):
+                    break
+                if not app.get("operation") and operation.get("phase") in {
+                    "Failed",
+                    "Error",
+                }:
+                    raise ValueError(
+                        "Argo CD sync failed, freeze releases and follow recovery procedure"
+                    )
+                time.sleep(5)
+            else:
+                raise ValueError("Timed out waiting for the pinned revision")
         if before.get("cutover"):
             cutover.activate(kube, run)
-        if before.get("parked"):
-            after = snapshot(unit, adopting, after=True, parked_release=True)
+        with release_phase("post-sync-snapshot", enabled=bool(recreate)):
+            if before.get("parked"):
+                after = snapshot(unit, adopting, after=True, parked_release=True)
+                require(
+                    after["parked"] == before["parked"]
+                    and after["chat_credentials"] == before["chat_credentials"],
+                    "Chat maintenance fence or credential identities changed during synchronization",
+                )
+            else:
+                after = snapshot(unit, adopting, after=True)
             require(
-                after["parked"] == before["parked"]
-                and after["chat_credentials"] == before["chat_credentials"],
-                "Chat maintenance fence or credential identities changed during synchronization",
+                after["storage"] == before["storage"] and (not adopting or before == after),
+                "Identity changed during synchronization",
             )
-        else:
-            after = snapshot(unit, adopting, after=True)
-        require(
-            after["storage"] == before["storage"] and (not adopting or before == after),
-            "Identity changed during synchronization",
-        )
+            if fence:
+                require(
+                    app["metadata"]["uid"] == recreate["app_uid"]
+                    and all(
+                        after["studio_roles"][role]["uid"] == before["studio_roles"][role]["uid"]
+                        and after["studio_roles"][role]["replicas"] == before["studio_roles"][role]["replicas"]
+                        and after["studio_roles"][role]["node"] == before["studio_roles"][role]["node"]
+                        and after["studio_roles"][role]["images"] == before["studio_roles"][role]["target"]
+                        for role in legacy_studio.NAMES
+                    ),
+                    "Studio release changed workload ownership, placement, or image intent",
+                )
+                legacy_studio.verify_pods(kube, after["studio_roles"])
+                check_release_hold(recreate["hold"], recreate["run_id"])
+                with release_phase("gateway-release"):
+                    legacy_studio.finish(kube, fence, after=time.time())
         print(f"{name} Synced and Healthy at {sha}")
 
 
