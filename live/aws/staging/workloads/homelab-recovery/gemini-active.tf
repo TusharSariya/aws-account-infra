@@ -142,6 +142,7 @@ resource "aws_s3_bucket_policy" "gemini_active" {
           ArnNotEquals = { "aws:PrincipalArn" = concat(
             [for role in aws_iam_role.gemini_active : role.arn],
             [for role in aws_iam_role.gemini_catalog_backup : role.arn],
+            [for role in aws_iam_role.gemini_portable_backup : role.arn],
           ) }
         }
       },
@@ -152,12 +153,13 @@ resource "aws_s3_bucket_policy" "gemini_active" {
         Action    = "s3:PutObject"
         Resource  = "${local.gemini_active_bucket_arn}/*"
         Condition = {
-          ArnNotEquals = jsondecode(var.gemini_catalog_backup == null && length(local.gemini_migration_prefixes) == 0
+          ArnNotEquals = jsondecode(var.gemini_catalog_backup == null && var.gemini_portable_backup == null && length(local.gemini_migration_prefixes) == 0
             ? jsonencode({ "aws:PrincipalArn" = aws_iam_role.gemini_active["web"].arn })
             : jsonencode({ "aws:PrincipalArn" = concat(
               [aws_iam_role.gemini_active["web"].arn],
               [for key, role in aws_iam_role.gemini_active : role.arn if key == "migration"],
               [for key, role in aws_iam_role.gemini_catalog_backup : role.arn if key == "writer"],
+              [for key, role in aws_iam_role.gemini_portable_backup : role.arn if key == "writer"],
             ) })
           )
         }
@@ -196,7 +198,10 @@ resource "aws_s3_bucket_policy" "gemini_active" {
           Action    = ["s3:GetObject", "s3:GetObjectVersion"]
           Resource  = "${local.gemini_active_bucket_arn}/v1/catalog/*"
           Condition = {
-            ArnNotEquals = { "aws:PrincipalArn" = [for role in aws_iam_role.gemini_catalog_backup : role.arn] }
+            ArnNotEquals = { "aws:PrincipalArn" = concat(
+              [for role in aws_iam_role.gemini_catalog_backup : role.arn],
+              [for role in aws_iam_role.gemini_portable_backup : role.arn],
+            ) }
           }
         },
         {
@@ -206,10 +211,56 @@ resource "aws_s3_bucket_policy" "gemini_active" {
           Action    = "s3:PutObject"
           Resource  = "${local.gemini_active_bucket_arn}/v1/catalog/*"
           Condition = {
-            ArnNotEquals = { "aws:PrincipalArn" = try(aws_iam_role.gemini_catalog_backup["writer"].arn, "") }
+            # A single writer stays a string, as before portable backup existed.
+            ArnNotEquals = jsondecode(var.gemini_portable_backup == null
+              ? jsonencode({ "aws:PrincipalArn" = try(aws_iam_role.gemini_catalog_backup["writer"].arn, "") })
+              : jsonencode({ "aws:PrincipalArn" = concat(
+                [for key, role in aws_iam_role.gemini_catalog_backup : role.arn if key == "writer"],
+                [for key, role in aws_iam_role.gemini_portable_backup : role.arn if key == "writer"],
+              ) })
+            )
           }
         },
-    ] : statement if var.gemini_catalog_backup != null])
+        ] : statement if var.gemini_catalog_backup != null], [for statement in [
+        {
+          Sid         = "DenyPortableIdentitiesElsewhere"
+          Effect      = "Deny"
+          Principal   = "*"
+          Action      = ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"]
+          NotResource = local.gemini_portable_objects
+          Condition = {
+            ArnEquals = { "aws:PrincipalArn" = [for role in aws_iam_role.gemini_portable_backup : role.arn] }
+          }
+        },
+        {
+          Sid       = "DenyOtherPortableReaders"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = ["s3:GetObject", "s3:GetObjectVersion"]
+          Resource  = local.gemini_portable_objects
+          Condition = {
+            ArnNotEquals = { "aws:PrincipalArn" = [for role in aws_iam_role.gemini_portable_backup : role.arn] }
+          }
+        },
+        {
+          Sid       = "DenyOtherPortableWriters"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:PutObject"
+          Resource  = local.gemini_portable_objects
+          Condition = {
+            ArnNotEquals = { "aws:PrincipalArn" = try(aws_iam_role.gemini_portable_backup["writer"].arn, "") }
+          }
+        },
+        {
+          # Removing a recovery point first requires an administrator to change this policy.
+          Sid       = "DenyPortableDeletion"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = ["s3:DeleteObject", "s3:DeleteObjectVersion"]
+          Resource  = local.gemini_portable_objects
+        },
+    ] : statement if var.gemini_portable_backup != null])
   })
 }
 

@@ -18,6 +18,7 @@ import tempfile
 ROLE_GROUPS = {
     "active": ("web", "recovery", "migration"),
     "catalog": ("writer", "monitor", "restore"),
+    "portable": ("writer", "verifier", "restore"),
 }
 # The one-time stager is absent from ordinary configurations.
 OPTIONAL_ROLES = {"migration"}
@@ -26,6 +27,7 @@ GENERATION_SUBJECT = "gemini-active-web-generation-"
 INPUTS = {
     "active": ("GEMINI_ACTIVE_STORAGE", "TF_VAR_gemini_active_storage"),
     "catalog": ("GEMINI_CATALOG_BACKUP", "TF_VAR_gemini_catalog_backup"),
+    "portable": ("GEMINI_PORTABLE_BACKUP", "TF_VAR_gemini_portable_backup"),
 }
 NAME_SUFFIX = r"[a-z0-9][a-z0-9-]{0,31}"
 CERTIFICATE = re.compile(r"-----BEGIN CERTIFICATE-----\s+([A-Za-z0-9+/=\s]+?)\s+-----END CERTIFICATE-----")
@@ -270,18 +272,19 @@ ACTION_LABELS = {
     ("forget",): "forget",
     ("create", "forget"): "create/forget",
 }
-OUTPUTS = {"gemini_active_storage", "gemini_catalog_backup"}
+OUTPUTS = {"gemini_active_storage", "gemini_catalog_backup", "gemini_portable_backup"}
 SAFE_ACTIONS = {("create",), ("update",)}
 
 
 def protected_address(address):
-    match = re.fullmatch(r'(aws_[a-z0-9_]+)\.(gemini_active|gemini_catalog_backup)\[(0|"[a-z]+")\]', address)
+    match = re.fullmatch(r'(aws_[a-z0-9_]+)\.(gemini_active|gemini_catalog_backup|gemini_portable_backup)\[(0|"[a-z]+")\]', address)
     if not match:
         return False
     resource, kind, index = match.groups()
     if resource in STORAGE_FIELDS:
         return kind == "gemini_active" and index == "0"
-    group = {"gemini_active": "active", "gemini_catalog_backup": "catalog"}.get(kind)
+    group = {"gemini_active": "active", "gemini_catalog_backup": "catalog",
+             "gemini_portable_backup": "portable"}.get(kind)
     return resource in IDENTITY_FIELDS and index.strip('"') in ROLE_GROUPS[group]
 
 
@@ -649,8 +652,9 @@ def protected_rollout(args):
                 configs[group] = public_config(raw, group)
             except (ValueError, OSError):
                 raise RolloutFailure(f"Protected input: invalid {group} configuration") from None
-    if "catalog" in configs and "active" not in configs:
-        raise RolloutFailure("Protected input: catalog requires active storage configuration")
+    for group in ("catalog", "portable"):
+        if group in configs and "active" not in configs:
+            raise RolloutFailure(f"Protected input: {group} requires active storage configuration")
     issuers = [
         ssl.PEM_cert_to_DER_cert(role["ca_pem"].strip())
         for config in configs.values() for role in config.values()
@@ -716,7 +720,8 @@ def main():
     command.add_argument("--issuer-directory", type=Path, help="Sign another leaf with this role's existing issuer")
     command.add_argument("--issuer-pass-file", type=Path, required=True)
     command.add_argument("--leaf-pass-file", type=Path, required=True)
-    for group, name in (("active", "public-input"), ("catalog", "catalog-public-input")):
+    for group, name in (("active", "public-input"), ("catalog", "catalog-public-input"),
+                        ("portable", "portable-public-input")):
         command = commands.add_parser(name)
         command.set_defaults(action=write_public_input, group=group)
         for role in ROLE_GROUPS[group]:

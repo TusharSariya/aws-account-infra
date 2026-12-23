@@ -176,7 +176,7 @@ class ActiveStorageTest(unittest.TestCase):
         self, raw, actions, catalog="", override=False, *, digest=None,
         address=FIXTURE_ADDRESS, before=None, after=SENTINEL, revision=FIXTURE_REVISION,
         failure_phase="", failure_message="", saved_profile="", resource_drift=(),
-        mode=None, refresh=None, comparison=None,
+        mode=None, refresh=None, comparison=None, portable="",
     ):
         with tempfile.TemporaryDirectory(dir=self.root) as directory:
             root = Path(directory)
@@ -188,6 +188,7 @@ class ActiveStorageTest(unittest.TestCase):
                 "command = sys.argv[2]\n"
                 "assert 'GEMINI_ACTIVE_STORAGE' not in os.environ\n"
                 "assert 'GEMINI_CATALOG_BACKUP' not in os.environ\n"
+                "assert 'GEMINI_PORTABLE_BACKUP' not in os.environ\n"
                 "assert 'TF_LOG_CORE' not in os.environ\n"
                 "config = os.environ.get('TF_VAR_gemini_active_storage', '')\n"
                 "catalog = os.environ.get('TF_VAR_gemini_catalog_backup', '')\n"
@@ -210,6 +211,8 @@ class ActiveStorageTest(unittest.TestCase):
                 "    }\n"
                 "    if os.environ['OVERRIDE'] == '1':\n"
                 "        variables['gemini_catalog_backup']['value'] = {}\n"
+                "    portable = os.environ.get('TF_VAR_gemini_portable_backup', '')\n"
+                "    variables['gemini_portable_backup'] = {'value': json.loads(portable or 'null')}\n"
                 "    change = json.loads(os.environ['CHANGE'])\n"
                 "    drift = json.loads(os.environ['RESOURCE_DRIFT'])\n"
                 "    fixture = 'ORDINARY_FIXTURE' if pathlib.Path(sys.argv[-1]).name == 'ordinary' else 'REFRESH_FIXTURE'\n"
@@ -239,6 +242,7 @@ class ActiveStorageTest(unittest.TestCase):
                 "TF_LOG_CORE": "TRACE",
                 "GEMINI_ACTIVE_STORAGE": raw,
                 "GEMINI_CATALOG_BACKUP": catalog,
+                "GEMINI_PORTABLE_BACKUP": portable,
             }
             args = ["protected-rollout", "--directory", root, "--var-file", "test.tfvars", "--revision", revision]
             args.extend(["--mode", mode or ("plan" if digest is None else "apply")])
@@ -312,6 +316,41 @@ class ActiveStorageTest(unittest.TestCase):
         catalog["writer"]["ca_pem"] = json.loads(self.input)["web"]["ca_pem"]
         result, calls = self.protected_run(self.input, ["no-op"], catalog=json.dumps(catalog))
         self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+
+    def test_portable_identities_are_staged_and_protected_like_the_catalog_ones(self):
+        roles = ("writer", "verifier", "restore")
+        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+            root = Path(directory)
+            options = []
+            for role in roles:
+                for component in ("issuer", "leaf"):
+                    pin = root / f"{role}-{component}.pin"
+                    pin.write_text(f"disposable-portable-{role}-{component}\n")
+                    pin.chmod(0o600)
+                result = self.invoke(
+                    "issue", "--group", "portable", "--role", role, "--suffix", "fixture", "--directory", root / role,
+                    "--issuer-pass-file", root / f"{role}-issuer.pin", "--leaf-pass-file", root / f"{role}-leaf.pin",
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                options.extend([f"--{role}-issuer", root / role / "issuer.pem", f"--{role}-leaf", root / role / "leaf.pem"])
+            output = root / "portable.json"
+            result = self.invoke("portable-public-input", *options, "--output", output)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            portable = output.read_text()
+        self.assertEqual(
+            {role: config["allowed_names"] for role, config in json.loads(portable).items()},
+            {role: [f"gemini-portable-{role}-fixture"] for role in roles},
+        )
+        address = 'aws_iam_role.gemini_portable_backup["writer"]'
+        result, calls = self.protected_run(self.input, ["create"], portable=portable, address=address)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(address, result.stdout)
+        result, calls = self.protected_run(self.input, ["delete"], portable=portable, address=address)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("apply True False", calls)
+        result, calls = self.protected_run("", ["no-op"], portable=portable)
+        self.assertIn("portable requires active storage", result.stderr)
         self.assertEqual(calls, [])
 
     def test_checked_in_override_would_never_apply(self):
