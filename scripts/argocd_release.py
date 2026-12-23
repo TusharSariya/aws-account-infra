@@ -44,10 +44,17 @@ def transferred(root=TF):
     return units
 
 
-def application(unit, sha):
+def application(unit, sha, *, grouped=False):
     require(re.fullmatch("[0-9a-f]{40}", sha), "Expected a full Git SHA")
     obj = yaml.safe_load((ARGO / "applications" / (unit + ".yaml")).read_text())
     obj["spec"]["source"]["targetRevision"] = sha
+    if grouped:
+        require(unit == "llm-chat", "Only Chat has a runtime-managed hostname")
+        for entry in obj["spec"]["ignoreDifferences"]:
+            if entry["name"] == "open-webui":
+                entry["jsonPointers"].append(
+                    "/spec/template/spec/nodeSelector/kubernetes.io~1hostname"
+                )
     require(
         obj["metadata"].get("namespace") == "argocd"
         and not obj["metadata"].get("finalizers")
@@ -185,8 +192,10 @@ def render(unit):
             require(
                 portable
                 or (
-                    pod["nodeSelector"].get("homelab.tfdraw.dev/worker-role") == SERVICE_HOST
-                    and pod["nodeSelector"].get("kubernetes.io/hostname") == service_node()[0]
+                    pod["nodeSelector"].get("homelab.tfdraw.dev/worker-role")
+                    == SERVICE_HOST
+                    and pod["nodeSelector"].get("kubernetes.io/hostname")
+                    == service_node()[0]
                 ),
                 "Worker placement changed",
             )
@@ -203,29 +212,44 @@ def release_worker(portable):
     return cutover.owner(kube) if portable else service_node()[0]
 
 
-def snapshot(unit, adopting, after=False):
+def snapshot(unit, adopting, after=False, *, parked_release=False):
     """Verify retained release, API-defaulted dry run, protected identities and credentials."""
     app = application(unit, "0" * 40)
     release = app["metadata"]["name"]
     docs = render(unit)
     portable = unit == "llm-chat" and cutover.portable(docs)
+    parked = None
     if portable:
         require(not adopting, "Adopt primary before portable release")
-        live_selectors = [
-            kube("get", "deployment", n)["spec"]["template"]["spec"]["nodeSelector"]
-            for n in ("litellm", "open-webui")
-        ]
+        chat_deployments = {
+            name: kube("get", "deployment", name) for name in cutover.NAMES
+        }
+        grouped = cutover.grouped(docs["Deployment", "open-webui"])
+        live_grouped = cutover.grouped(chat_deployments["open-webui"])
         first = not after and all(
-            s == {"homelab.tfdraw.dev/worker-role": "primary"} for s in live_selectors
+            d["spec"]["template"]["spec"]["nodeSelector"]
+            == {"homelab.tfdraw.dev/worker-role": "primary"}
+            for d in chat_deployments.values()
         )
         require(
-            first or all(s == cutover.SELECTOR for s in live_selectors),
+            (first and not grouped)
+            or cutover.live_portable(chat_deployments, grouped_mode=live_grouped),
             "Ambiguous Chat placement",
         )
+        if grouped or live_grouped or parked_release:
+            require(
+                not after or grouped == live_grouped,
+                "Chat scheduling layout did not converge",
+            )
+            parked = cutover.parked(kube, chat_deployments)
+            if grouped:
+                cutover.grouped_policy(kube)
     retained = run("helm", "get", "manifest", release, "-n", NS)
     old = documents(retained)
     require(old.keys() == docs.keys(), "Retained Helm inventory differs")
     evidence = {"helm": hashlib.sha256(retained).hexdigest(), "storage": {}, "pods": {}}
+    if parked:
+        evidence.update(parked=parked, grouped=grouped, live_grouped=live_grouped)
     for key, obj in docs.items():
         kind, name = key
         live = kube("get", kind, name)
@@ -272,7 +296,7 @@ def snapshot(unit, adopting, after=False):
                     {
                         "key": "kubernetes.io/hostname",
                         "operator": "In",
-                        "values": [service_node()[0]],
+                        "values": [cutover.TARGET if parked else service_node()[0]],
                     }
                     in t.get("matchExpressions", [])
                     for t in terms
@@ -285,7 +309,24 @@ def snapshot(unit, adopting, after=False):
                 spec["volumeName"],
                 volume["metadata"]["uid"],
             ]
+            if parked:
+                evidence["storage"]["chat_retained_binding"] = cutover.retained_binding(
+                    kube
+                )
+        if parked and after and kind == "Service" and name in cutover.NAMES:
+            require(
+                live["spec"]["selector"] == obj["spec"]["selector"]
+                and [p["targetPort"] for p in live["spec"]["ports"]]
+                == [p["targetPort"] for p in obj["spec"]["ports"]],
+                "Chat Service did not converge",
+            )
         if kind == "Deployment":
+            if parked:
+                require(
+                    live["metadata"]["uid"] == parked["deployments"][name],
+                    "Chat Deployment identity changed",
+                )
+                continue
             pods = kube("get", "pods", "-l", "app=" + name)["items"]
             if unit == "llm-chat" and not portable:
                 require(
@@ -328,9 +369,20 @@ def snapshot(unit, adopting, after=False):
         if unit == "gemini"
         else {"llm-chat-secrets": ["WEBUI_SECRET_KEY", "LITELLM_MASTER_KEY"]}
     )
+    if parked:
+        keys["llm-chat-storage"] = ["password", "tls.crt", "tls.key", "ca.crt"]
+        evidence["chat_credentials"] = {}
     for secret, names in keys.items():
-        data = kube("get", "secret", secret)["data"]
-        require(all(data.get(k) for k in names), f"Missing inputs in {secret}")
+        resource = kube("get", "secret", secret)
+        require(
+            all(resource["data"].get(k) for k in names), f"Missing inputs in {secret}"
+        )
+        if parked:
+            meta = resource["metadata"]
+            evidence["chat_credentials"][secret] = [
+                meta["uid"],
+                meta["resourceVersion"],
+            ]
     if unit == "gemini":
         require(
             kube("get", "configmap", "gemini-federation")["data"].get("project"),
@@ -559,7 +611,8 @@ def prepare(private, summary, credentials):
         and lease["spec"]["holderIdentity"] == "github-" + os.environ["GITHUB_RUN_ID"]
         and hold["hosts"] == SERVICE_HOST
         and lease["metadata"]["labels"]["homelab.tfdraw.dev/power-hold"] == "true"
-        and lease["metadata"]["annotations"]["homelab.tfdraw.dev/hosts"] == SERVICE_HOST,
+        and lease["metadata"]["annotations"]["homelab.tfdraw.dev/hosts"]
+        == SERVICE_HOST,
         "Worker hold missing",
     )
     paths = (
@@ -603,7 +656,14 @@ def prepare(private, summary, credentials):
             require(
                 not current["metadata"].get("finalizers")
                 and not current.get("operation")
-                and current["spec"] == application(unit, previous)["spec"],
+                and (
+                    current["spec"] == application(unit, previous)["spec"]
+                    or (
+                        unit == "llm-chat"
+                        and current["spec"]
+                        == application(unit, previous, grouped=True)["spec"]
+                    )
+                ),
                 "Unexpected live Application policy",
             )
             if adopting_any:
@@ -618,9 +678,11 @@ def prepare(private, summary, credentials):
                 continue
             if not changed(unit, paths):
                 continue
-        kube("apply", "--dry-run=server", "-f", "-", ns="argocd", obj=desired)
         before = snapshot(unit, adopting)
-        if before.get("cutover"):
+        if before.get("grouped"):
+            desired = application(unit, sha, grouped=True)
+        kube("apply", "--dry-run=server", "-f", "-", ns="argocd", obj=desired)
+        if before.get("cutover") or before.get("parked"):
             require(
                 not pending and all(item["actions"] == ["no-op"] for item in summary),
                 "The Chat migration requires an empty infrastructure plan",
@@ -635,6 +697,10 @@ def prepare(private, summary, credentials):
         pending.append((unit, desired, adopting, before))
     if not pending:
         return []
+    require(
+        len(pending) == 1 or not any(b.get("parked") for _, _, _, b in pending),
+        "Isolate the parked Chat release",
+    )
     require(
         credentials["ARGOCD_AUTH_TOKEN"] and credentials["HOMELAB_RELEASE_TOKEN"],
         "Missing release credentials",
@@ -658,6 +724,11 @@ def finish(pending, token):
                 "Isolate the Chat transfer",
             )
             cutover.migrate(kube, run, render(unit))
+        if before.get("parked"):
+            fresh = snapshot(unit, adopting)
+            require(fresh == before, "Chat maintenance evidence changed before sync")
+            if before["live_grouped"] and not before["grouped"]:
+                cutover.clear_parked_pin(kube, before["parked"])
         kube("apply", "-f", "-", ns="argocd", obj=desired)
         live = api(token, name)
         require(
@@ -694,7 +765,15 @@ def finish(pending, token):
             raise ValueError("Timed out waiting for the pinned revision")
         if before.get("cutover"):
             cutover.activate(kube, run)
-        after = snapshot(unit, adopting, after=True)
+        if before.get("parked"):
+            after = snapshot(unit, adopting, after=True, parked_release=True)
+            require(
+                after["parked"] == before["parked"]
+                and after["chat_credentials"] == before["chat_credentials"],
+                "Chat maintenance fence or credential identities changed during synchronization",
+            )
+        else:
+            after = snapshot(unit, adopting, after=True)
         require(
             after["storage"] == before["storage"] and (not adopting or before == after),
             "Identity changed during synchronization",

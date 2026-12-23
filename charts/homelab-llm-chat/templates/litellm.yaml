@@ -1,12 +1,4 @@
-{{- $litellmImage := required "litellm.image is required" .Values.litellm.image }}
-{{- if not (contains "@sha256:" $litellmImage) }}
-{{- fail "litellm.image must carry an immutable @sha256: digest" }}
-{{- end }}
-{{- $configYaml := dict
-  "model_list" .Values.litellm.models
-  "general_settings" (dict "master_key" "os.environ/LITELLM_MASTER_KEY")
-  "litellm_settings" (dict "drop_params" true)
-  | toYaml }}
+{{- $configYaml := include "homelab-chat.litellmConfig" . }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -22,7 +14,7 @@ metadata:
   name: litellm
   namespace: {{ .Release.Namespace }}
 spec:
-  replicas: 1
+  replicas: {{ ternary 0 1 .Values.groupedAdmission }}
   strategy:
     type: Recreate
   selector:
@@ -59,70 +51,7 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: litellm
-          image: {{ $litellmImage | quote }}
-          args:
-            - --config
-            - /etc/litellm/config.yaml
-            - --port
-            - {{ .Values.litellm.port | quote }}
-            - --host
-            - "0.0.0.0"
-          ports:
-            - name: http
-              containerPort: {{ .Values.litellm.port }}
-          env:
-            - name: HOME
-              value: /tmp
-            - name: TMPDIR
-              value: /tmp
-            - name: XDG_CACHE_HOME
-              value: /tmp/.cache
-            - name: TIKTOKEN_CACHE_DIR
-              value: /tmp/tiktoken
-            - name: LITELLM_TELEMETRY
-              value: "False"
-            - name: LITELLM_LOG
-              value: INFO
-          {{- if .Values.portable }}
-            {{- range list "LITELLM_MASTER_KEY" "OPENAI_API_KEY" "DEEPSEEK_API_KEY" "GEMINI_API_KEY" "ANTHROPIC_API_KEY" }}
-            - name: {{ . }}
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $.Values.secretName }}
-                  key: {{ . }}
-                  optional: {{ ne . "LITELLM_MASTER_KEY" }}
-            {{- end }}
-          {{- else }}
-          envFrom:
-            - secretRef:
-                name: {{ .Values.secretName }}
-          {{- end }}
-          resources:
-{{ toYaml .Values.litellm.resources | indent 12 }}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-                - ALL
-          readinessProbe:
-            httpGet:
-              path: /health/liveliness
-              port: http
-            initialDelaySeconds: 10
-            periodSeconds: 10
-          livenessProbe:
-            httpGet:
-              path: /health/liveliness
-              port: http
-            initialDelaySeconds: 20
-            periodSeconds: 20
-          volumeMounts:
-            - name: config
-              mountPath: /etc/litellm
-              readOnly: true
-            - name: tmp
-              mountPath: /tmp
+{{ include "homelab-chat.litellmContainer" (dict "values" .Values "grouped" false) | indent 8 }}
       volumes:
         - name: config
           configMap:
@@ -139,8 +68,8 @@ metadata:
 spec:
   type: ClusterIP
   selector:
-    app: litellm
+    app: {{ ternary "open-webui" "litellm" .Values.groupedAdmission }}
   ports:
     - name: http
       port: {{ .Values.litellm.port }}
-      targetPort: http
+      targetPort: {{ ternary "litellm-http" "http" .Values.groupedAdmission }}

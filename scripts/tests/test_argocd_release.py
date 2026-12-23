@@ -1,6 +1,7 @@
 """Exercise rendered releases and fail-closed transfer and sync gates without credentials."""
 
 import importlib.util
+import json
 import shutil
 import sys
 import time
@@ -12,6 +13,7 @@ import yaml
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import argocd_release as ar
+import chat_cutover as cut
 
 spec = importlib.util.spec_from_file_location("apps", SCRIPTS / "homelab-apps.py")
 apps = importlib.util.module_from_spec(spec)
@@ -677,3 +679,288 @@ def test_live_placement_respects_argo_ownership(monkeypatch, tmp_path):
     shutil.copytree(ar.TF / "transfers", tmp_path / "transfers")
     (tmp_path / "llm-chat.tf").write_text("pre-adoption")
     assert entry["managed"](original, tmp_path) == original
+
+
+def test_grouped_chat_can_render_but_cannot_run_the_storage_importer(monkeypatch):
+    run = ar.run
+
+    def render(*args, **kwargs):
+        if args[:2] == ("helm", "template"):
+            args += ("--set", "groupedAdmission=true")
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(ar, "run", render)
+    docs = ar.render("llm-chat")
+    assert cut.portable(docs)
+    assert cut.grouped(docs["Deployment", "open-webui"])
+    with pytest.raises(ValueError, match="Invalid transfer mode"):
+        cut.worker(docs, "private-rehearsal", "transfer")
+    pointers = ar.application("llm-chat", SHA, grouped=True)["spec"][
+        "ignoreDifferences"
+    ]
+    assert pointers[0]["jsonPointers"] == [
+        "/spec/replicas",
+        "/spec/template/spec/nodeSelector/kubernetes.io~1hostname",
+    ]
+    assert pointers[1]["jsonPointers"] == ["/spec/replicas"]
+
+
+@pytest.fixture
+def parked_chat():
+    from datetime import datetime, timezone
+
+    token = cut.PARKED_PREFIX + "reviewed"
+    deployed = {
+        n: {
+            "metadata": {"uid": n, "generation": 2, "resourceVersion": "15"},
+            "spec": {
+                "replicas": 0,
+                "template": {"spec": {"nodeSelector": {**cut.SELECTOR}}},
+            },
+            "status": {"observedGeneration": 2},
+        }
+        for n in cut.NAMES
+    }
+    objects = {
+        ("get", "service", cut.GATEWAY): {
+            "metadata": {"uid": "service"},
+            "spec": {"selector": cut.FENCE.copy()},
+        },
+        ("get", "lease", cut.GATEWAY): {
+            "metadata": {
+                "uid": "lease",
+                "annotations": {
+                    cut.DRAIN: token,
+                    cut.PARKED_ACK: token,
+                    cut.STARTUP_ACK: token,
+                    "homelab.tfdraw.dev/active": "0",
+                },
+            },
+            "spec": {
+                "renewTime": datetime.now(timezone.utc).isoformat(),
+                "holderIdentity": "gateway-pod",
+            },
+        },
+        ("get", "pods", "-l", "app=" + cut.GATEWAY): {
+            "items": [
+                {
+                    "metadata": {"uid": "gateway-pod"},
+                    "status": {"conditions": [{"type": "Ready", "status": "True"}]},
+                }
+            ]
+        },
+        ("get", "endpointslices", "-l", "kubernetes.io/service-name=" + cut.GATEWAY): {
+            "items": []
+        },
+        ("get", "workloads.kueue.x-k8s.io"): {"items": []},
+        **{("get", "deployment", n): dep for n, dep in deployed.items()},
+        **{("get", "pods", "-l", "app=" + n): {"items": []} for n in cut.NAMES},
+    }
+    return deployed, objects
+
+
+def test_parked_chat_requires_both_acknowledgements_and_quota_cleanup(parked_chat):
+    deployed, objects = parked_chat
+    assert cut.parked(lambda *a: objects[a], deployed)["deployments"] == {
+        name: name for name in cut.NAMES
+    }
+    annotations = objects["get", "lease", cut.GATEWAY]["metadata"]["annotations"]
+    token = annotations.pop(cut.PARKED_ACK)
+    with pytest.raises(ValueError, match="acknowledged maintenance fence"):
+        cut.parked(lambda *a: objects[a], deployed)
+    annotations[cut.PARKED_ACK] = token
+    objects["get", "workloads.kueue.x-k8s.io"]["items"] = [
+        {
+            "metadata": {
+                "ownerReferences": [{"kind": "Pod", "name": "open-webui-old"}]
+            },
+        }
+    ]
+    with pytest.raises(ValueError, match="quota cleanup"):
+        cut.parked(lambda *a: objects[a], deployed)
+
+
+def test_rollback_clears_only_parked_runtime_hostname(parked_chat):
+    deployed, objects = parked_chat
+    evidence = cut.parked(lambda *a: objects[a], deployed)
+    selector = deployed["open-webui"]["spec"]["template"]["spec"]["nodeSelector"]
+    selector[cut.HOSTNAME] = cut.TARGET
+    patches = []
+
+    def kube(*args):
+        if args[0] == "patch":
+            patches.append(json.loads(args[-1]))
+            return None
+        return objects[args]
+
+    cut.clear_parked_pin(kube, evidence)
+    assert patches[0][:-1] == [
+        {"op": "test", "path": "/metadata/uid", "value": "open-webui"},
+        {"op": "test", "path": "/metadata/resourceVersion", "value": "15"},
+        {"op": "test", "path": "/spec/replicas", "value": 0},
+        {"op": "test", "path": patches[0][-1]["path"], "value": cut.TARGET},
+    ]
+    assert patches[0][-1] == {
+        "op": "remove",
+        "path": "/spec/template/spec/nodeSelector/kubernetes.io~1hostname",
+    }
+    deployed["open-webui"]["spec"]["replicas"] = 1
+    with pytest.raises(ValueError, match="fully parked"):
+        cut.clear_parked_pin(kube, evidence)
+    assert len(patches) == 1
+
+
+@pytest.mark.parametrize("grouped", [True, False])
+def test_protected_parked_release_keeps_fence_and_checks_storage(monkeypatch, grouped):
+    desired = ar.application("llm-chat", SHA, grouped=grouped)
+    before = {
+        "parked": {"token": "parked:reviewed"},
+        "grouped": grouped,
+        "live_grouped": not grouped,
+        "storage": {"claim": ["old", "retained"]},
+        "chat_credentials": {"llm-chat-storage": ["storage", "4"]},
+    }
+    calls = []
+
+    def snapshot(unit, adopting, after=False, *, parked_release=False):
+        assert (unit, adopting) == ("llm-chat", False)
+        calls.append(("snapshot", after, parked_release))
+        return before | ({"live_grouped": grouped} if after else {})
+
+    monkeypatch.setattr(ar, "snapshot", snapshot)
+    monkeypatch.setattr(ar, "healthy", lambda app, sha: sha == SHA)
+    monkeypatch.setattr(ar, "kube", lambda *a, **kw: calls.append((a[0],)) or {})
+    monkeypatch.setattr(
+        ar, "api", lambda *a, **kw: {"spec": desired["spec"], "metadata": {}}
+    )
+    monkeypatch.setattr(
+        cut, "clear_parked_pin", lambda *a: calls.append(("clear_pin",))
+    )
+    monkeypatch.setattr(
+        cut, "activate", lambda *a: pytest.fail("Parked releases leave ingress closed")
+    )
+    monkeypatch.setattr(
+        cut, "migrate", lambda *a: pytest.fail("Parked releases never import storage")
+    )
+    ar.finish([("llm-chat", desired, False, before)], "token")
+    expected = [("snapshot", False, False)]
+    if not grouped:
+        expected.append(("clear_pin",))
+    assert calls == expected + [("apply",), ("get",), ("snapshot", True, True)]
+
+
+@pytest.mark.parametrize("grouped", [True, False])
+def test_snapshot_checks_real_parked_chart_inventory(monkeypatch, parked_chat, grouped):
+    from copy import deepcopy
+
+    _, objects = parked_chat
+    run = ar.run
+    split = ar.render("llm-chat")
+    if grouped:
+        monkeypatch.setattr(
+            ar,
+            "run",
+            lambda *args, **kw: run(*args, "--set", "groupedAdmission=true", **kw),
+        )
+        desired = ar.render("llm-chat")
+    else:
+        desired = split
+
+    # Before activation and after rollback the live layout is split, but the
+    # operator has parked both writers under the same fenced Lease.
+    live = deepcopy(split)
+    for (kind, name), obj in live.items():
+        meta = obj["metadata"]
+        group = obj["apiVersion"].split("/")[0] if "/" in obj["apiVersion"] else ""
+        meta.update(
+            uid=name,
+            generation=2,
+            resourceVersion="42",
+            annotations=meta.get("annotations", {})
+            | {
+                ar.TRACKING: f"homelab-llm-chat:{group}/{kind}:{ar.NS}/{name}",
+                "meta.helm.sh/release-name": "homelab-llm-chat",
+                "meta.helm.sh/release-namespace": ar.NS,
+            },
+        )
+        if kind == "Deployment":
+            obj["spec"]["replicas"] = 0
+            obj["status"] = {"observedGeneration": 2}
+        if kind == "PersistentVolumeClaim":
+            obj["spec"]["volumeName"] = cut.RETAINED_COPY
+            obj["status"] = {"phase": "Bound"}
+        objects["get", kind, name] = obj
+        objects["get", kind.lower(), name] = obj
+
+    objects["get", "pv", cut.RETAINED_COPY] = {
+        "metadata": {"uid": "retained-volume"},
+        "spec": {
+            "storageClassName": "worker-local-retain",
+            "persistentVolumeReclaimPolicy": "Retain",
+            "claimRef": {"uid": cut.CLAIM, "namespace": ar.NS, "name": cut.CLAIM},
+            "nodeAffinity": {
+                "required": {
+                    "nodeSelectorTerms": [
+                        {
+                            "matchExpressions": [
+                                {
+                                    "key": "kubernetes.io/hostname",
+                                    "operator": "In",
+                                    "values": [cut.TARGET],
+                                }
+                            ]
+                        }
+                    ]
+                }
+            },
+        },
+        "status": {"phase": "Bound"},
+    }
+    objects["get", "pvc", cut.CLAIM] = live["PersistentVolumeClaim", cut.CLAIM]
+    objects["get", "pv", cut.VOLUME] = {
+        "metadata": {"uid": "original-volume"},
+        "spec": {
+            "persistentVolumeReclaimPolicy": "Retain",
+            "claimRef": {
+                "uid": "released-claim",
+                "namespace": ar.NS,
+                "name": cut.CLAIM,
+            },
+        },
+        "status": {"phase": "Released"},
+    }
+    for name, keys in {
+        "llm-chat-secrets": ["WEBUI_SECRET_KEY", "LITELLM_MASTER_KEY"],
+        "llm-chat-storage": ["password", "tls.crt", "tls.key", "ca.crt"],
+    }.items():
+        objects["get", "secret", name] = {
+            "metadata": {"uid": name, "resourceVersion": "42"},
+            "data": dict.fromkeys(keys, "fixture"),
+        }
+
+    def kube(*args, obj=None, **kw):
+        return live["PersistentVolumeClaim", cut.CLAIM] if obj else objects[args]
+
+    policy_checks = []
+    monkeypatch.setattr(ar, "render", lambda unit: desired)
+    monkeypatch.setattr(
+        ar, "run", lambda *args: yaml.safe_dump_all(split.values()).encode()
+    )
+    monkeypatch.setattr(ar, "kube", kube)
+    monkeypatch.setattr(cut, "grouped_policy", lambda k: policy_checks.append(k))
+    evidence = ar.snapshot(
+        "llm-chat", False, after=not grouped, parked_release=not grouped
+    )
+    assert evidence["grouped"] == grouped
+    assert evidence["storage"][cut.CLAIM] == [
+        cut.CLAIM,
+        cut.RETAINED_COPY,
+        "retained-volume",
+    ]
+    assert evidence["storage"]["chat_retained_binding"] == [
+        cut.CLAIM,
+        "retained-volume",
+        "original-volume",
+    ]
+    assert evidence["parked"]["deployments"] == dict(zip(cut.NAMES, cut.NAMES))
+    assert len(policy_checks) == int(grouped)
