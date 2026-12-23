@@ -170,8 +170,11 @@ def test_possible_owner_loss_requires_isolation_then_rotates_fence(tmp_path):
     studio.reconcile(control, objects, obs)
     record = control.journal.read(studio.JOURNAL)
     record["starting"] = False
-    record["activity"] = time.time() - 1
     control.journal.write(studio.JOURNAL, record)
+    # Publish fresh demand regardless of how long the first journal write took.
+    objects["leases"][0]["metadata"]["annotations"][placement.ACTIVITY] = str(
+        max(time.time(), record["activity"] + 0.001)
+    )
     obs["primary"].ready = False
     obs["secondary"].power = "on"
     obs["secondary"].ready = True

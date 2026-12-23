@@ -52,3 +52,34 @@ tests:
       - expr: count(ALERTS{alertname="GeminiFullBackupUnhealthy",alertstate="firing"})
         eval_time: 7m
         exp_samples: [{labels: '{}', value: 1}]
+  - name: Alert for fresh eligible age and for stale collection independently
+    interval: 1m
+    input_series:
+      - series: 'up{job="retained-queue",instance="fresh"}'
+        values: '1+0x8'
+      - series: 'up{job="retained-queue",instance="stale"}'
+        values: '1+0x8'
+      - series: 'homelab_kueue_observed_timestamp_seconds{job="retained-queue",instance="fresh"}'
+        values: '0+60x8'
+      - series: 'homelab_kueue_observed_timestamp_seconds{job="retained-queue",instance="stale"}'
+        values: '0+0x8'
+      - series: 'homelab_kueue_aging_alert_threshold_seconds{job="retained-queue",instance="fresh"}'
+        values: '1800+0x8'
+      - series: 'homelab_kueue_aging_alert_threshold_seconds{job="retained-queue",instance="stale"}'
+        values: '1800+0x8'
+      - series: 'homelab_kueue_oldest_wait_seconds{job="retained-queue",instance="fresh",role="compression",stage="eligible_unreserved"}'
+        values: '1560+60x8'
+      - series: 'homelab_kueue_oldest_wait_seconds{job="retained-queue",instance="fresh",role="ci",stage="unreserved"}'
+        values: '2000+0x8'
+      - series: 'homelab_kueue_oldest_wait_seconds{job="retained-queue",instance="stale",role="sync",stage="eligible_unreserved"}'
+        values: '1900+0x8'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RetainedQueueAgingTargetMissed",alertstate="firing"})
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="RetainedQueueAgingTargetMissed",role="compression",alertstate="firing"})
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="RetainedQueueTelemetryStale",instance="stale",alertstate="firing"})
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 1}]

@@ -122,14 +122,23 @@ private workflow before use.
 
 For a handoff rehearsal, also pass `--portable-review` with private JSON
 evidence and `--portable-plan` with the exact reviewed binary OpenTofu plan.
-The record binds `head`, `reviewedAt` (epoch seconds) and `planSha256`.
-Its `frozen` object contains `legacy_deployments`, `pods`, `endpoints`,
+The record binds `head`, `reviewedAt` (epoch seconds), `planSha256` and
+`candidateSha256` for the exact rendered values file. After closing ingress,
+record `observedAt` from the fresh freeze observation and the
+`gemini-gateway` Service as `gateway`. Require
+`homelab.tfdraw.dev/gemini-cutover: closed` as its entire selector and verify
+that it selects no Pods. Its `frozen` object contains `legacy_deployments`, `pods`, `endpoints`,
 `claims` and `volumes` from a fresh read after closing ingress. Map deployments
 and claims by name and volumes by PV name. Include both Retain bindings from
 the pre-freeze record as `originalBindings` keyed by claim name, with values
-containing claim UID, PV name and PV UID. Do not include Secret data. The
-preview validates a fresh no-op plan, zero legacy writers and matching
-rollback volume identities. It neither grants release authorization nor
+containing claim UID, PV name and PV UID. Record the previous SHA-pinned Argo
+revision as `legacyRevision` and the exact staged rollback Application as
+`rollbackApplication`. Include the live legacy-only objects as
+`legacyParking`. With legacy full backup enabled, include all four backup
+resources and the stopped monitor in the freeze inventory as well.
+Keep the receipt private and omit Secret data.
+The preview validates a fresh no-op plan, a closed gateway, zero legacy
+writers, exact parking ownership and matching rollback volume identities. It neither grants release authorization nor
 runs production operations.
 
 The staged Argo Application uses the existing name, explicit synchronization
@@ -138,8 +147,30 @@ replicas, the selected hostname and the two coordinator generation
 annotations. Legacy policy remains unchanged. The destination overlay grants
 only named patch permissions to the Argo controller and stays outside the
 active install. Argo cannot create missing resources under this policy.
-Bootstrap the reviewed named objects at zero replicas in a separate protected
-promotion after proving single ownership and freeze.
+Bootstrap only the eight reviewed candidate additions after proving single
+ownership and freeze. The two new Deployments must start at zero replicas.
+Keep the global no-prune and no-delete options. For forward sync, park only
+the two old background Deployments, the old sync Service, the legacy Ingress
+and the two retained claims. For an active legacy full backup, also park its
+ConfigMap, Service, NetworkPolicy and stopped monitor Deployment as one set.
+For rollback, freeze the portable writers and dispatcher, park only the eight
+portable additions and remove the parking annotation from the legacy inventory
+before sync. Hold the legacy backup monitor at zero through the rollback sync
+with the exact monitor-only replica ignore in the staged rollback Application.
+Reconcile the normal monitor policy only after standalone backup verification
+and an explicit protected release. Parking uses tracked object identity,
+resource version, `IgnoreExtraneous` and an object-level `Prune=false,Delete=false`
+hold. Unparking removes only the hold added by the parking operation. Pre-existing
+protection and health checks remain enforced.
+[Argo CD compare options](https://argo-cd.readthedocs.io/en/stable/user-guide/compare-options/)
+
+The isolated Argo v3.5.3 rehearsals used local fixture Git endpoints and
+synthetic bound Retain volumes. Forward sync and rollback in each legacy mode
+reached Synced and Healthy with object-level no-prune holds, zero Studio pods
+or Jobs, a closed gateway and unchanged claim and volume UIDs. The backup
+monitor remained at zero replicas through full-backup rollback. The fixture supplied synthetic Ingress
+status in place of a Tailscale controller. Real ingress, private image
+startup, data transfer and recovery remain cutover acceptance checks.
 
 Production requires the existing protected owner event, current exact
 checkout and reviewed plan, protected immutable release tag, power holds and
