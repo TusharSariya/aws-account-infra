@@ -158,6 +158,10 @@ A full capture reserves the complete generation. Both paths reserve each
 state marker before upload. Ambiguous or failed attempts keep the reservation. Backup-specific S3 calls make
 one SDK attempt. A fresh app process opens the existing ledger. Preserve it
 independently across rollbacks and never recreate it to extend a trial.
+When changing to the dedicated backup bucket, start with a fresh reviewed
+allocation or reconcile the ledger against exact versions in the new
+bucket. A receipt issued by the historical destination cannot establish
+that a chunk exists in the dedicated bucket.
 
 An enabled web process admits traffic only after its awake marker is stored.
 The active timer runs at startup and after 12 hours. It fences web and codec
@@ -204,8 +208,10 @@ the protected credential workflow. The config uses the named profile
 `aws_signing_helper credential-process`. Set the command's certificate and
 key paths to the respective read-only mount and supply the profile, trust
 anchor, and role from the matching OpenTofu output. Set session duration to
-900 seconds. Verify the same config shape for the restore operator using
-private local paths. Review exact version read permissions and the planned
+900 seconds. The restore operator uses the same config shape with private
+local paths and points `STUDIO_BACKUP_AWS_CONFIG`, `STUDIO_BACKUP_AWS_REGION`
+and `STUDIO_BACKUP_BUCKET` at the dedicated recovery profile and destination.
+Review exact version read permissions and the planned
 policy with IAM Access Analyzer before protected attachment.
 
 Install the reviewed Prometheus discovery policy and confirm
