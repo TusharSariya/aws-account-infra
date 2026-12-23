@@ -31,6 +31,34 @@ credential_process = /usr/local/bin/aws_signing_helper credential-process --cert
 
 Test credential refresh and an upload of a unique disposable original. Confirm DEEP_ARCHIVE and content hash using the independent recovery identity. Exercise a bulk restore with that identity and compare the recovered SHA-256 before accepting backup. The sync role has GetObject on originals for HeadObject verification on lost acknowledgements. This also allows reading temporarily restored originals. Recovery requests belong to a separate operator. The sync role cannot request a restore or delete objects. See the [AWS credential helper](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html).
 
+## Protected runtime credential delivery
+
+Review the protected OpenTofu outputs and privately issue the exact role leaf
+before preparing a bundle. Set only the matching repository `prod` environment
+secret using a protected file piped to `gh secret set NAME --env prod < "$bundle"`.
+The JSON bundle has exactly `bucket`, `trust_anchor`, `profile`, `role`,
+`certificate`, and `private_key` string fields. Use the active bucket output
+for all three targets. For web use the `gemini_active_storage.identities.web`
+coordinates. For writer and monitor use the corresponding `gemini_catalog_backup`
+coordinates after the dedicated identities are provisioned.
+
+| Dispatch target | GitHub environment Secret | Kubernetes Secret |
+| --- | --- | --- |
+| `web` | `GEMINI_WEB_CREDENTIAL_BUNDLE` | `gemini-active-objects` |
+| `writer` | `GEMINI_WRITER_CREDENTIAL_BUNDLE` | `gemini-backup-writer` |
+| `monitor` | `GEMINI_MONITOR_CREDENTIAL_BUNDLE` | `gemini-recovery-monitor` |
+
+From `main`, dispatch **Gemini runtime credentials** with `plan` for the selected
+target and review the redacted server dry run. Dispatch `apply` through the same
+production approval gate. Apply repeats the dry run and uses the same in-memory
+bundle. It creates or updates only the selected Secret in `homelab-services`.
+An existing field ownership conflict stops the update for review. Record the
+target and outcome without exposing the bundle. Delivery stages credentials
+independently of the application release. Follow the reviewed role rotation
+procedure and verify issuance before retiring the former generation. Keep
+generation workload enrollment and all independent restore identities in
+their separate protected custody paths.
+
 ## Two-pass migration
 
 1. For the initial 64 GiB transfer, set enabled and migration true. Keep compact, expose, gatewayEnabled and syncEnabled false. Apply the application root. Only a network-isolated copy Pod and retained claim should consume primary storage. Verify the claim's node and disk.
@@ -101,8 +129,9 @@ application release and configuration revisions. Keep the age recovery
 identity and required authentication and signing material in separate
 protected custody.
 
-Full-generation capture writes age-encrypted chunks to the existing versioned
-S3 catalog prefix using conditional Standard uploads. It publishes an
+Full-generation capture writes age-encrypted chunks under `v1/catalog/`
+on the versioned Studio active-storage bucket using conditional Standard
+uploads. It publishes an
 immutable manifest with exact S3 version IDs only after S3 confirms all
 chunks. Review the byte budget, versioning and lifecycle before use. Retain
 the earlier verified recovery reference if a new capture fails.
@@ -115,9 +144,119 @@ Approve representative archive retrieval separately. Keep production and
 historical claims fenced from rehearsal. Record sanitized evidence in
 [#443](https://github.com/TusharSariya/aws-account-infra/issues/443).
 
-An isolated fixture rehearsal verifies tooling. A scheduled full protection
-point, independent freshness alert and off-site restore remain separate
-acceptance checks for the 24-hour objective.
+### Scheduled protection
+
+Stage a verified private web and sync release containing full-generation
+support. Leave `fullBackup.enabled` disabled until the active inventory,
+write barrier, budget and restore rehearsal are reviewed. Set the public age
+recipient, maximum input and encrypted output bytes, and the three immutable
+recovery configuration revisions. Keep the recovery private key off the
+cluster. The dedicated backup writer verifies that its target bucket has
+versioning enabled before uploading. Inventory all current and noncurrent
+Standard versions, including prior attempts and fallback generations. Keep
+both claims throughout rollout. Leave the historical archive bucket's
+versioning and lifecycle settings as they are.
+
+Preflight the finite allocation in the private procedure before enabling the
+chart. Estimate the maximum raw and ciphertext bytes per generation and
+reserve separate capacity for scheduled and pre-sleep attempts, including
+failures. Include the existing shared usage and monitor LIST requests within
+the bounds in [the durable storage decision](../plans/gemini-durable-storage.md).
+The active thumbnails alone are about 1.04 GB. Sixty unchanged full captures
+would write about 62.4 GB of thumbnail input before SQLite, chats or drains.
+Use `fullBackup.incremental` only with the reviewed incremental release
+and trial plan. It encrypts bounded chunks separately and reuses an exact
+version only after the sync role confirms its length, checksum, storage
+class and age. Replacements leave older versions available. Estimate the
+first complete capture and the largest changed set from two fenced,
+representative fixtures. A failed size, request, timing or restore gate
+keeps automation disabled. Preserve retained objects.
+
+A synthetic fixture with 1.04 GB of thumbnail input and about 137 MB of chat
+files produced 235 encrypted chunks totaling 1.148 GB. One metadata edit
+reused 234 exact versions and added one 7.30 MB chunk. The local disk-backed
+versioned restore took 4.4 seconds. The modeled trial reserved 1.617 GB.
+Use measured operator captures and real S3 restore timing before activation.
+
+With the legacy app fenced, initialize the reviewed allocation once under
+`recovery-budget/ledger.sqlite` on the active claim, outside the application
+roots. An incremental trial reserves the generation attempt before version
+checks and the worst-case sizes of all new chunks before the first upload.
+A full capture reserves the complete generation. Both paths reserve each
+state marker before upload. Ambiguous or failed attempts keep the reservation. Backup-specific S3 calls make
+one SDK attempt. A fresh app process opens the existing ledger. Preserve it
+independently across rollbacks and never recreate it to extend a trial.
+When changing to the dedicated backup bucket, start with a fresh reviewed
+allocation or reconcile the ledger against exact versions in the new
+bucket. A receipt issued by the historical destination cannot establish
+that a chunk exists in the dedicated bucket.
+
+An enabled web process admits traffic only after its awake marker is stored.
+The active timer runs at startup and after 12 hours. It fences web and codec
+admission, waits for admitted writers, checkpoints SQLite and captures the
+two durable roots. A coordinator drain remains pending through that capture
+and until the quiesced marker confirms the exact completed generation. If
+sleep is canceled, Studio stores a new awake marker before it resumes writes.
+Sustained capture failures remain visible and block coordinated sleep. Check
+upload time and idle maintenance impact against the measured byte budget.
+
+### Backup credentials
+
+Review a protected plan with `gemini_catalog_backup` set to three entries
+named `writer`, `monitor` and `restore`. The active storage stack must already
+define its versioned bucket. Each entry takes one public CA certificate,
+one or two exact role-specific leaf common names, and an `enabled` switch
+that defaults to false. Use separate offline issuers for these roles. Keep
+their private keys in protected custody. Sign each short-lived client leaf
+with its corresponding issuer. Use a leaf common name beginning with
+`gemini-catalog-writer-`, `gemini-catalog-monitor-` or
+`gemini-catalog-restore-` as appropriate. Confirm the issuer fingerprint,
+chain and leaf subject before staging. Keep private keys and credential
+configuration out of Git and plan artifacts.
+
+- The legacy sync Deployment mounts `gemini-backup-writer` at
+  `/backup-identity`. The writer can check bucket versioning, create
+  catalog objects conditionally, and verify exact incremental ciphertext
+  versions. Legacy image archival and v1 catalog writes continue through
+  the separate archive identity.
+- The control-plane monitor mounts `gemini-recovery-monitor` at
+  `/recovery-identity`. Its identity can list only `v1/catalog/full-`, read
+  the current state and completion records, and verify exact encrypted
+  object versions. Keep the decryption key outside the monitor.
+- Give the separate restore operator an exact manifest key and version from
+  the private recovery record. The restore identity can read exact
+  completion and chunk versions. It has no current-object lookup, list,
+  write, delete, or archived-original retrieval permission. Load its leaf
+  and the age identity only on the isolated recovery workstation.
+
+The writer and monitor Secrets each contain the bucket name, an AWS
+`config` file, and their own leaf certificate and key. Stage them through
+the protected credential workflow. The config uses the named profile
+`[profile studio-backup]`, the bucket region, and the pinned
+`aws_signing_helper credential-process`. Set the command's certificate and
+key paths to the respective read-only mount and supply the profile, trust
+anchor, and role from the matching OpenTofu output. Set session duration to
+900 seconds. The restore operator uses the same config shape with private
+local paths and points `STUDIO_BACKUP_AWS_CONFIG`, `STUDIO_BACKUP_AWS_REGION`
+and `STUDIO_BACKUP_BUCKET` at the dedicated recovery profile and destination.
+Review exact version read permissions and the planned
+policy with IAM Access Analyzer before protected attachment.
+
+Install the reviewed Prometheus discovery policy and confirm
+`GeminiFullBackupUnhealthy` and `GeminiBackupMonitorUnavailable` in the
+private Alertmanager UI. The monitor polls every 30 minutes with at most two
+S3 LIST pages per poll. Account for exact-version HEAD checks as GET-class
+requests. The monitor checks newly referenced chunks and repeats the check
+after six hours, with a maximum of 384 chunks per manifest. Prometheus
+separately detects a broken scrape or a stopped poll. The monitor reports a
+verified quiesced generation as unchanged during sleep. Verify that all
+versions referenced by retained completion records remain available. Alertmanager
+in this environment has local UI routing.
+
+An isolated fixture rehearsal verifies tooling. A live run still needs to
+verify the real writer barrier, planned drain and freshness transitions, and
+restore the exact completion version with a separate recovery operator.
+Record evidence in #443 before accepting the 24-hour objective.
 
 ### Catalog-only recovery
 

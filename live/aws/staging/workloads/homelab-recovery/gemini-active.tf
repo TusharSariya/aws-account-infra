@@ -101,7 +101,7 @@ resource "aws_s3_bucket_policy" "gemini_active" {
   depends_on = [aws_s3_bucket_public_access_block.gemini_active]
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid       = "DenyBucketDeletion"
         Effect    = "Deny"
@@ -124,7 +124,10 @@ resource "aws_s3_bucket_policy" "gemini_active" {
         Action    = ["s3:GetObject", "s3:GetObjectVersion"]
         Resource  = "${local.gemini_active_bucket_arn}/*"
         Condition = {
-          ArnNotEquals = { "aws:PrincipalArn" = [for role in aws_iam_role.gemini_active : role.arn] }
+          ArnNotEquals = { "aws:PrincipalArn" = concat(
+            [for role in aws_iam_role.gemini_active : role.arn],
+            [for role in aws_iam_role.gemini_catalog_backup : role.arn],
+          ) }
         }
       },
       {
@@ -134,7 +137,10 @@ resource "aws_s3_bucket_policy" "gemini_active" {
         Action    = "s3:PutObject"
         Resource  = "${local.gemini_active_bucket_arn}/*"
         Condition = {
-          ArnNotEquals = { "aws:PrincipalArn" = aws_iam_role.gemini_active["web"].arn }
+          ArnNotEquals = jsondecode(var.gemini_catalog_backup == null
+            ? jsonencode({ "aws:PrincipalArn" = aws_iam_role.gemini_active["web"].arn })
+            : jsonencode({ "aws:PrincipalArn" = [aws_iam_role.gemini_active["web"].arn, aws_iam_role.gemini_catalog_backup["writer"].arn] })
+          )
         }
       },
       {
@@ -153,7 +159,38 @@ resource "aws_s3_bucket_policy" "gemini_active" {
         Resource  = "${local.gemini_active_bucket_arn}/*"
         Condition = { StringNotEquals = { "s3:if-none-match" = "*" } }
       },
-    ]
+      ], [for statement in [
+        {
+          Sid       = "DenyBackupIdentitiesOnActiveData"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"]
+          Resource  = local.gemini_active_objects
+          Condition = {
+            ArnEquals = { "aws:PrincipalArn" = [for role in aws_iam_role.gemini_catalog_backup : role.arn] }
+          }
+        },
+        {
+          Sid       = "DenyOtherCatalogReaders"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = ["s3:GetObject", "s3:GetObjectVersion"]
+          Resource  = "${local.gemini_active_bucket_arn}/v1/catalog/*"
+          Condition = {
+            ArnNotEquals = { "aws:PrincipalArn" = [for role in aws_iam_role.gemini_catalog_backup : role.arn] }
+          }
+        },
+        {
+          Sid       = "DenyOtherCatalogWriters"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:PutObject"
+          Resource  = "${local.gemini_active_bucket_arn}/v1/catalog/*"
+          Condition = {
+            ArnNotEquals = { "aws:PrincipalArn" = try(aws_iam_role.gemini_catalog_backup["writer"].arn, "") }
+          }
+        },
+    ] : statement if var.gemini_catalog_backup != null])
   })
 }
 

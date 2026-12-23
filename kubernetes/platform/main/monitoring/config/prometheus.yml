@@ -30,3 +30,15 @@ scrape_configs:
       - source_labels: [__name__]
         regex: 'kubelet_volume_stats_.*|kubelet_running_pods|kubelet_running_containers|process_.*'
         action: keep
+  - job_name: gemini-backup-monitor
+    kubernetes_sd_configs:
+      - role: service
+        namespaces:
+          names: [homelab-services]
+        selectors:
+          - role: service
+            field: metadata.name=gemini-backup-monitor
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_port_name]
+        regex: metrics
+        action: keep

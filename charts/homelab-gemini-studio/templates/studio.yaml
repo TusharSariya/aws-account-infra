@@ -180,6 +180,15 @@ spec:
             - {name: S3_PREFIX, value: v1}
           {{- end }}
           {{- if $web }}
+            {{- if $.Values.fullBackup.enabled }}
+            - {name: STUDIO_FULL_BACKUP_RECIPIENT, value: {{ $.Values.fullBackup.recipient | quote }}}
+            - {name: STUDIO_FULL_BACKUP_BYTES, value: {{ $.Values.fullBackup.maxBytes | quote }}}
+            - {name: STUDIO_FULL_BACKUP_CONFIG, value: /recovery/recovery-config.json}
+            - {name: STUDIO_FULL_BACKUP_LEDGER, value: /recovery-budget/ledger.sqlite}
+            {{- if $.Values.fullBackup.incremental }}
+            - {name: STUDIO_INCREMENTAL_BACKUP, value: "1"}
+            {{- end }}
+            {{- end }}
             {{- if $.Values.megaCmd }}
             - {name: STUDIO_LOCAL_STARS, value: "1"}
             {{- end }}
@@ -194,7 +203,16 @@ spec:
             - {name: S3_ARCHIVE_ENABLED, value: "true"}
             - {name: MEGA_ENABLED, value: "true"}
           {{- else if $sync }}
+            {{- if $.Values.fullBackup.enabled }}
+            - {name: STUDIO_BACKUP_AWS_CONFIG, value: /backup-identity/config}
+            - {name: STUDIO_BACKUP_AWS_REGION, value: us-east-1}
+            - name: STUDIO_BACKUP_BUCKET
+              valueFrom: {secretKeyRef: {name: gemini-backup-writer, key: bucket}}
+            {{- end }}
             - {name: S3_REGION, value: us-east-1}
+            {{- if and $.Values.fullBackup.enabled $.Values.fullBackup.incremental }}
+            - {name: STUDIO_INCREMENTAL_BACKUP, value: "1"}
+            {{- end }}
             - {name: AWS_CONFIG_FILE, value: /remote/config}
             - {name: AWS_EC2_METADATA_DISABLED, value: "true"}
             {{- if $.Values.megaCmd }}
@@ -214,8 +232,15 @@ spec:
             - {name: data, mountPath: /app/generated-images, subPath: generated-images}
             - {name: data, mountPath: /app/saved-chats, subPath: saved-chats}
             - {name: identity, mountPath: /identity, readOnly: true}
+            {{- if $.Values.fullBackup.enabled }}
+            - {name: recovery-config, mountPath: /recovery, readOnly: true}
+            - {name: data, mountPath: /recovery-budget, subPath: recovery-budget}
+            {{- end }}
           {{- else if $sync }}
             - {name: remote, mountPath: /remote, readOnly: true}
+            {{- if $.Values.fullBackup.enabled }}
+            - {name: backup-identity, mountPath: /backup-identity, readOnly: true}
+            {{- end }}
           {{- end }}
       volumes:
         - name: tmp
@@ -225,6 +250,10 @@ spec:
           emptyDir: {sizeLimit: 2Gi}
         - name: data
           persistentVolumeClaim: {claimName: {{ ternary "gemini-catalog" "gemini-data" (default false $.Values.compact) }}}
+        {{- if $.Values.fullBackup.enabled }}
+        - name: recovery-config
+          configMap: {name: gemini-full-backup}
+        {{- end }}
         - name: identity
           projected:
             sources:
@@ -233,6 +262,10 @@ spec:
       {{- else if $sync }}
         - name: remote
           secret: {secretName: gemini-remote, defaultMode: 0440}
+        {{- if $.Values.fullBackup.enabled }}
+        - name: backup-identity
+          secret: {secretName: gemini-backup-writer, defaultMode: 0440}
+        {{- end }}
       {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
