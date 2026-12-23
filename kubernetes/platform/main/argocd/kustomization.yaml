@@ -162,3 +162,7 @@ patches:
           p, release-ci, applications, sync, homelab-apps/homelab-gemini-studio, allow
           p, release-ci, applications, get, homelab-apps/homelab-llm-chat, allow
           p, release-ci, applications, sync, homelab-apps/homelab-llm-chat, allow
+          p, dashboard, projects, get, homelab-portal, allow
+          p, dashboard, applications, get, homelab-portal/homelab-backstage, allow
+          p, release-ci, applications, get, homelab-portal/homelab-backstage, allow
+          p, release-ci, applications, sync, homelab-portal/homelab-backstage, allow

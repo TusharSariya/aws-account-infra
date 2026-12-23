@@ -9,7 +9,7 @@ metadata:
 stringData:
   name: in-cluster
   server: https://kubernetes.default.svc
-  namespaces: homelab-services
+  namespaces: homelab-services,backstage
   clusterResources: "false"
   config: "{}"
 ---
