@@ -27,3 +27,28 @@ tests:
       - expr: count(ALERTS{alertname="MonitoringTargetDown",alertstate="firing"})
         eval_time: 14m
         exp_samples: [{labels: '{}', value: 3}]
+  - name: Studio monitor outage and stopped polling alert independently
+    interval: 1m
+    input_series:
+      - series: 'up{job="gemini-backup-monitor",instance="unreachable"}'
+        values: '0+0x60'
+      - series: 'up{job="gemini-backup-monitor",instance="hung"}'
+        values: '1+0x60'
+      - series: 'gemini_full_backup_checked_timestamp_seconds{job="gemini-backup-monitor",instance="hung"}'
+        values: '0+0x60'
+      - series: 'up{job="gemini-backup-monitor",instance="healthy"}'
+        values: '1+0x60'
+      - series: 'gemini_full_backup_checked_timestamp_seconds{job="gemini-backup-monitor",instance="healthy"}'
+        values: '0+60x60'
+      - series: 'gemini_full_backup_healthy{job="gemini-backup-monitor",instance="healthy"}'
+        values: '0+0x60'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="GeminiBackupMonitorUnavailable",alertstate="firing"})
+        eval_time: 7m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiBackupMonitorUnavailable",alertstate="firing"})
+        eval_time: 55m
+        exp_samples: [{labels: '{}', value: 2}]
+      - expr: count(ALERTS{alertname="GeminiFullBackupUnhealthy",alertstate="firing"})
+        eval_time: 7m
+        exp_samples: [{labels: '{}', value: 1}]

@@ -123,8 +123,30 @@ write barrier, budget and restore rehearsal are reviewed. Set the public age
 recipient, maximum input and encrypted output bytes, and the three immutable
 recovery configuration revisions. Keep the recovery private key off the
 cluster. The worker uses its existing conditional catalog writer. Verify
-bucket versioning, retention and projected Standard storage cost for captures
-every 12 hours and at each sleep. Keep both claims throughout rollout.
+bucket versioning and inventory all current and noncurrent Standard versions,
+including earlier attempts and fallback generations. Current-version
+expiration does not retire noncurrent storage. Keep both claims throughout
+rollout.
+
+Preflight the finite allocation in the private procedure before enabling the
+chart. Estimate the maximum raw and ciphertext bytes per generation and
+reserve separate capacity for scheduled and pre-sleep attempts, including
+failures. Include the existing shared usage and monitor LIST requests within
+the bounds in [the durable storage decision](../plans/gemini-durable-storage.md).
+The active thumbnails alone are about 1.04 GB. Sixty unchanged full captures
+would write about 62.4 GB of thumbnail input before SQLite, chats or drains.
+The current complete tree does not fit an unattended trial. Keep scheduled
+capture disabled against this tree pending a reviewed incremental format or
+evidence that derived media can be excluded and recovered. Do not delete
+retained objects to fit the allocation.
+
+With the legacy app fenced, initialize the reviewed allocation once under
+`recovery-budget/ledger.sqlite` on the active claim, outside the application
+roots. The private tool durably reserves the complete maximum generation
+before streaming and reserves each state marker before upload. Ambiguous
+or failed attempts keep their reservation. Backup-specific S3 calls make
+one SDK attempt. A fresh app process opens the existing ledger. Preserve it
+independently across rollbacks and never recreate it to extend a trial.
 
 An enabled web process admits traffic only after its awake marker is stored.
 The active timer runs at startup and after 12 hours. It fences web and codec
@@ -138,14 +160,21 @@ upload time and idle maintenance impact against the measured byte budget.
 Provide the control-plane monitor with the dedicated `gemini-recovery-monitor`
 Secret containing `bucket`, a Roles Anywhere `config`, and its credential
 material. Its read-only identity requires `s3:ListBucket` restricted to
-`v1/catalog/full-`, plus `s3:GetObject` and `s3:GetObjectVersion` restricted
-to the complete and state record keys in that prefix. The monitor does not
-need payload access or decryption material. Install the reviewed monitoring
-ingress policy and confirm `GeminiFullBackupUnhealthy` reaches the private
-Alertmanager UI. The monitor polls every 15 minutes, alerts on failures or an
-active capture older than 24 hours, and records a verified quiesced generation
-as unchanged during sleep. It alerts again before the 30-day retention
-window expires. Alertmanager in this environment has local UI routing.
+`v1/catalog/full-`, plus `s3:GetObject` restricted to completion and state
+records and `s3:GetObjectVersion` for the exact completion and encrypted
+chunk versions in that prefix. The monitor uses HEAD for encrypted chunks.
+It does not need decryption material. Its AWS config uses a
+`[default]` profile and the installed signing helper with explicit
+read-only certificate and key paths under `/recovery-identity`.
+Install the reviewed Prometheus discovery policy and confirm
+`GeminiFullBackupUnhealthy` and `GeminiBackupMonitorUnavailable` in the
+private Alertmanager UI. The monitor polls every 30 minutes with at most two
+S3 LIST pages per poll. Account for exact-version HEAD checks as GET-class
+requests. The monitor checks newly referenced chunks and repeats the check
+after six hours, with a maximum of 250 chunks per manifest. Prometheus
+separately detects a broken scrape or a stopped poll. The monitor reports a verified quiesced generation as unchanged
+during sleep and alerts before current-version retention expires. Alertmanager
+in this environment has local UI routing.
 
 An isolated fixture rehearsal verifies tooling. A live run still needs to
 verify the real writer barrier, planned drain and freshness transitions, and

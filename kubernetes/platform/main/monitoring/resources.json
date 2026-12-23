@@ -29,8 +29,8 @@
         "namespace": "monitoring"
       },
       "data": {
-        "prometheus.yml": "global:\n  scrape_interval: 30s\n  evaluation_interval: 30s\nrule_files: [/etc/monitoring/alerts.yml]\nalerting:\n  alertmanagers:\n    - static_configs:\n        - targets: ['alertmanager:9093']\nscrape_configs:\n  - job_name: monitoring\n    static_configs:\n      - targets: ['prometheus:9090', 'loki:3100', 'alloy:12345', 'grafana:3000', 'alertmanager:9093']\n  - job_name: kubelet\n    scheme: https\n    authorization:\n      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token\n    tls_config:\n      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\n    kubernetes_sd_configs:\n      - role: node\n    relabel_configs:\n      - source_labels: [__meta_kubernetes_node_name]\n        regex: talos-cp-01|talos-worker-01|talos-worker-02\n        action: keep\n      - source_labels: [__meta_kubernetes_node_name]\n        target_label: node\n      - source_labels: [__meta_kubernetes_node_annotation_homelab_tfdraw_dev_power_intent]\n        target_label: power_intent\n    metric_relabel_configs:\n      - source_labels: [__name__]\n        regex: 'kubelet_volume_stats_.*|kubelet_running_pods|kubelet_running_containers|process_.*'\n        action: keep\n",
-        "alerts.yml": "groups:\n  - name: platform\n    rules:\n      - alert: MonitoringTargetDown\n        expr: |\n          (up{job=\"monitoring\",instance!~\"loki:3100|alloy:12345\"} == 0)\n          or\n          ((up{job=\"monitoring\",instance=~\"loki:3100|alloy:12345\"} == 0)\n            unless on() up{job=\"kubelet\",node=\"talos-worker-02\",power_intent=\"sleep\"})\n        for: 3m\n        labels: {severity: warning}\n        annotations: {summary: 'Monitoring target {{ $labels.instance }} is unavailable'}\n      - alert: WorkerUnavailable\n        expr: up{job=\"kubelet\",node=~\"talos-worker-.*\",power_intent!=\"sleep\"} == 0\n        for: 5m\n        labels: {severity: warning}\n        annotations: {summary: 'Worker {{ $labels.node }} is unexpectedly unavailable; inspect the laptop power journal'}\n      - alert: ControlPlaneUnavailable\n        expr: up{job=\"kubelet\",node=\"talos-cp-01\"} == 0\n        for: 2m\n        labels: {severity: critical}\n        annotations: {summary: 'Control-plane kubelet cannot be scraped'}\n      - alert: PlatformVolumeNearlyFull\n        expr: kubelet_volume_stats_available_bytes{namespace=\"monitoring\"} / kubelet_volume_stats_capacity_bytes{namespace=\"monitoring\"} < 0.2\n        for: 5m\n        labels: {severity: warning}\n        annotations: {summary: 'Monitoring volume has less than 20 percent free'}\n"
+        "prometheus.yml": "global:\n  scrape_interval: 30s\n  evaluation_interval: 30s\nrule_files: [/etc/monitoring/alerts.yml]\nalerting:\n  alertmanagers:\n    - static_configs:\n        - targets: ['alertmanager:9093']\nscrape_configs:\n  - job_name: monitoring\n    static_configs:\n      - targets: ['prometheus:9090', 'loki:3100', 'alloy:12345', 'grafana:3000', 'alertmanager:9093']\n  - job_name: kubelet\n    scheme: https\n    authorization:\n      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token\n    tls_config:\n      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\n    kubernetes_sd_configs:\n      - role: node\n    relabel_configs:\n      - source_labels: [__meta_kubernetes_node_name]\n        regex: talos-cp-01|talos-worker-01|talos-worker-02\n        action: keep\n      - source_labels: [__meta_kubernetes_node_name]\n        target_label: node\n      - source_labels: [__meta_kubernetes_node_annotation_homelab_tfdraw_dev_power_intent]\n        target_label: power_intent\n    metric_relabel_configs:\n      - source_labels: [__name__]\n        regex: 'kubelet_volume_stats_.*|kubelet_running_pods|kubelet_running_containers|process_.*'\n        action: keep\n  - job_name: gemini-backup-monitor\n    kubernetes_sd_configs:\n      - role: service\n        namespaces:\n          names: [homelab-services]\n        selectors:\n          - role: service\n            field: metadata.name=gemini-backup-monitor\n    relabel_configs:\n      - source_labels: [__meta_kubernetes_service_port_name]\n        regex: metrics\n        action: keep\n",
+        "alerts.yml": "groups:\n  - name: platform\n    rules:\n      - alert: MonitoringTargetDown\n        expr: |\n          (up{job=\"monitoring\",instance!~\"loki:3100|alloy:12345\"} == 0)\n          or\n          ((up{job=\"monitoring\",instance=~\"loki:3100|alloy:12345\"} == 0)\n            unless on() up{job=\"kubelet\",node=\"talos-worker-02\",power_intent=\"sleep\"})\n        for: 3m\n        labels: {severity: warning}\n        annotations: {summary: 'Monitoring target {{ $labels.instance }} is unavailable'}\n      - alert: WorkerUnavailable\n        expr: up{job=\"kubelet\",node=~\"talos-worker-.*\",power_intent!=\"sleep\"} == 0\n        for: 5m\n        labels: {severity: warning}\n        annotations: {summary: 'Worker {{ $labels.node }} is unexpectedly unavailable; inspect the laptop power journal'}\n      - alert: ControlPlaneUnavailable\n        expr: up{job=\"kubelet\",node=\"talos-cp-01\"} == 0\n        for: 2m\n        labels: {severity: critical}\n        annotations: {summary: 'Control-plane kubelet cannot be scraped'}\n      - alert: PlatformVolumeNearlyFull\n        expr: kubelet_volume_stats_available_bytes{namespace=\"monitoring\"} / kubelet_volume_stats_capacity_bytes{namespace=\"monitoring\"} < 0.2\n        for: 5m\n        labels: {severity: warning}\n        annotations: {summary: 'Monitoring volume has less than 20 percent free'}\n      - alert: GeminiFullBackupUnhealthy\n        expr: gemini_full_backup_healthy{job=\"gemini-backup-monitor\"} == 0\n        for: 5m\n        labels: {severity: critical}\n        annotations: {summary: 'Gemini full backup is stale, failed, or could not be verified'}\n      - alert: GeminiBackupMonitorUnavailable\n        expr: |\n          (up{job=\"gemini-backup-monitor\"} == 0)\n          or\n          (time() - gemini_full_backup_checked_timestamp_seconds{job=\"gemini-backup-monitor\"} > 2700)\n          or\n          (up{job=\"gemini-backup-monitor\"} == 1 unless on(instance) gemini_full_backup_checked_timestamp_seconds{job=\"gemini-backup-monitor\"})\n        for: 5m\n        labels: {severity: critical}\n        annotations: {summary: 'Gemini backup monitoring is unreachable or no longer polling'}\n"
       }
     },
     {
@@ -1282,6 +1282,21 @@
             "list",
             "watch"
           ]
+        },
+        {
+          "apiGroups": [
+            ""
+          ],
+          "resources": [
+            "services"
+          ],
+          "resourceNames": [
+            "gemini-backup-monitor"
+          ],
+          "verbs": [
+            "list",
+            "watch"
+          ]
         }
       ]
     },
@@ -1418,21 +1433,21 @@
       "apiVersion": "networking.k8s.io/v1",
       "kind": "NetworkPolicy",
       "metadata": {
-        "name": "gemini-backup-alert-ingress",
+        "name": "gemini-backup-metrics-egress",
         "namespace": "monitoring"
       },
       "spec": {
         "podSelector": {
           "matchLabels": {
-            "app": "alertmanager"
+            "app": "prometheus"
           }
         },
         "policyTypes": [
-          "Ingress"
+          "Egress"
         ],
-        "ingress": [
+        "egress": [
           {
-            "from": [
+            "to": [
               {
                 "namespaceSelector": {
                   "matchLabels": {
@@ -1449,7 +1464,7 @@
             "ports": [
               {
                 "protocol": "TCP",
-                "port": 9093
+                "port": 8080
               }
             ]
           }

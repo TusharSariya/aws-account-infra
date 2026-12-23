@@ -117,6 +117,19 @@ def test_full_backup_uses_legacy_claim_and_independent_read_only_monitor():
     web = docs["Deployment", "gemini-studio"]["spec"]["template"]["spec"]
     monitor = docs["Deployment", "gemini-backup-monitor"]["spec"]["template"]["spec"]
     assert {"name": "recovery-config", "configMap": {"name": "gemini-full-backup"}} in web["volumes"]
+    assert {"name": "data", "mountPath": "/recovery-budget", "subPath": "recovery-budget"} in web["containers"][0]["volumeMounts"]
+    assert docs["Service", "gemini-backup-monitor"]["spec"]["ports"] == [
+        {"name": "metrics", "port": 8080}
+    ]
+    assert docs["NetworkPolicy", "gemini-backup-monitor"]["spec"]["ingress"] == [
+        {
+            "from": [{
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}},
+                "podSelector": {"matchLabels": {"app": "prometheus"}},
+            }],
+            "ports": [{"port": 8080, "protocol": "TCP"}],
+        }
+    ]
     assert "gemini-recovery-monitor" not in str(web)
     assert monitor["nodeSelector"] == {"node-role.kubernetes.io/control-plane": ""}
     assert not monitor["automountServiceAccountToken"]

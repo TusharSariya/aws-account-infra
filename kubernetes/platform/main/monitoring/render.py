@@ -313,6 +313,12 @@ def render():
                 "resources": ["nodes"],
                 "verbs": ["get", "list", "watch"],
             },
+            {
+                "apiGroups": [""],
+                "resources": ["services"],
+                "resourceNames": ["gemini-backup-monitor"],
+                "verbs": ["list", "watch"],
+            },
         ],
     )
     add(
@@ -367,23 +373,28 @@ def render():
             ],
         },
     )
+    services_namespace = "homelab-services"
     add(
         "NetworkPolicy",
-        "gemini-backup-alert-ingress",
+        "gemini-backup-metrics-egress",
         {
-            "podSelector": {"matchLabels": {"app": "alertmanager"}},
-            "policyTypes": ["Ingress"],
-            "ingress": [
+            "podSelector": {"matchLabels": {"app": "prometheus"}},
+            "policyTypes": ["Egress"],
+            "egress": [
                 {
-                    "from": [
+                    "to": [
                         {
                             "namespaceSelector": {
-                                "matchLabels": {"kubernetes.io/metadata.name": "homelab-services"}
+                                "matchLabels": {
+                                    "kubernetes.io/metadata.name": services_namespace
+                                }
                             },
-                            "podSelector": {"matchLabels": {"app": "gemini-backup-monitor"}},
+                            "podSelector": {
+                                "matchLabels": {"app": "gemini-backup-monitor"}
+                            },
                         }
                     ],
-                    "ports": [{"protocol": "TCP", "port": 9093}],
+                    "ports": [{"protocol": "TCP", "port": 8080}],
                 }
             ],
         },

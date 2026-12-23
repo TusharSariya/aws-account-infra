@@ -184,6 +184,7 @@ spec:
             - {name: STUDIO_FULL_BACKUP_RECIPIENT, value: {{ $.Values.fullBackup.recipient | quote }}}
             - {name: STUDIO_FULL_BACKUP_BYTES, value: {{ $.Values.fullBackup.maxBytes | quote }}}
             - {name: STUDIO_FULL_BACKUP_CONFIG, value: /recovery/recovery-config.json}
+            - {name: STUDIO_FULL_BACKUP_LEDGER, value: /recovery-budget/ledger.sqlite}
             {{- end }}
             {{- if $.Values.megaCmd }}
             - {name: STUDIO_LOCAL_STARS, value: "1"}
@@ -221,6 +222,7 @@ spec:
             - {name: identity, mountPath: /identity, readOnly: true}
             {{- if $.Values.fullBackup.enabled }}
             - {name: recovery-config, mountPath: /recovery, readOnly: true}
+            - {name: data, mountPath: /recovery-budget, subPath: recovery-budget}
             {{- end }}
           {{- else if $sync }}
             - {name: remote, mountPath: /remote, readOnly: true}
