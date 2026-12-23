@@ -225,6 +225,32 @@ class Contracts(unittest.TestCase):
         self.assertEqual(tuned_c['resources'], {'requests': {'cpu': '25m', 'memory': '64Mi'},
                                                 'limits': {'cpu': '500m', 'memory': '256Mi'}})
 
+    def test_queue_metrics_scrape_requires_opt_in_and_private_monitoring(self):
+        values = {'coordinator': {'enabled': True, 'image': 'test/coordinator@sha256:' + 'a' * 64}}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'values.yaml'
+            path.write_text(yaml.safe_dump(values))
+            disabled = self.render('charts/homelab-always-on', values=path, namespace='homelab-platform')
+            self.assertFalse(any(d['metadata']['name'] == 'retained-queue-metrics' for d in disabled))
+            values['coordinator']['queueMetrics'] = True
+            path.write_text(yaml.safe_dump(values))
+            enabled = self.render('charts/homelab-always-on', values=path, namespace='homelab-platform')
+        service = next(d for d in enabled if d['metadata']['name'] == 'retained-queue-metrics')
+        self.assertEqual(service['kind'], 'Service')
+        self.assertEqual(service['spec'], {
+            'selector': {'app': 'retained-host-coordinator'},
+            'ports': [{'name': 'metrics', 'port': 9095, 'targetPort': 'queue-metrics'}],
+        })
+        policy = next(d for d in enabled if d['kind'] == 'NetworkPolicy'
+                      and d['metadata']['name'] == 'retained-host-coordinator')
+        self.assertEqual(policy['spec']['ingress'], [{
+            'from': [{
+                'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'monitoring'}},
+                'podSelector': {'matchLabels': {'app': 'prometheus'}},
+            }],
+            'ports': [{'port': 9095, 'protocol': 'TCP'}],
+        }])
+
     def test_in_cluster_coordinator_pod_placement_isolation_and_digest_pin(self):
         bad_values = {'coordinator': {'enabled': True, 'image': 'ghcr.io/tusharsariya/homelab-coordinator:latest'}}
         with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
