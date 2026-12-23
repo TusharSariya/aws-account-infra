@@ -23,7 +23,7 @@ kubectl -n homelab-services get pvc gemini-data gemini-catalog --ignore-not-foun
 kubectl -n homelab-services get ingress gemini --ignore-not-found \
   -o 'custom-columns=CLASS:.spec.ingressClassName,BACKEND:.spec.defaultBackend.service.name'
 kubectl -n homelab-services get deployment gemini-gateway --ignore-not-found -o json |
-  jq '[.items[] | .spec.template | {code:.metadata.annotations["checksum/code"],
+  jq '[(.items // [.])[] | .spec.template | {code:.metadata.annotations["checksum/code"],
     settings:[.spec.containers[].env[] | select(.name | IN("ACTIVITY_POLICY","WAKE_PATHS","UPSTREAM_HOST","UPSTREAM_PORT"))],
     owner_reference:[.spec.containers[].env[] | select(.name == "STUDIO_LOGIN") | .valueFrom.secretKeyRef]}]'
 ```
