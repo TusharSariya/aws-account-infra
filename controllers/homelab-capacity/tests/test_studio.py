@@ -50,6 +50,7 @@ def fixture(tmp_path, *, awake=(), paused=()):
                         },
                     },
                 },
+                "status": {"observedGeneration": 1},
             }
         )
 
@@ -172,9 +173,7 @@ def test_possible_owner_loss_requires_isolation_then_rotates_fence(tmp_path):
     record["starting"] = False
     control.journal.write(studio.JOURNAL, record)
     # Publish fresh demand regardless of how long the first journal write took.
-    objects["leases"][0]["metadata"]["annotations"][placement.ACTIVITY] = str(
-        max(time.time(), record["activity"] + 0.001)
-    )
+    publish_request(objects["leases"][0]["metadata"]["annotations"], record)
     obs["primary"].ready = False
     obs["secondary"].power = "on"
     obs["secondary"].ready = True
@@ -284,8 +283,9 @@ def test_owner_request_cancels_partial_drain_before_restarting_roles(tmp_path):
     control, objects, obs = fixture(tmp_path, awake=("primary",))
     studio.reconcile(control, objects, obs)
     record = control.journal.read(studio.JOURNAL)
-    record.update(starting=False, activity=time.time() - 1)
+    record.update(starting=False)
     control.journal.write(studio.JOURNAL, record)
+    publish_request(objects["leases"][0]["metadata"]["annotations"], record)
     control.states["primary"].phase = "draining"
     obs["primary"].ready = False
     studio.reconcile(control, objects, obs)
@@ -327,3 +327,270 @@ def test_web_must_fit_one_allowed_flavor_on_the_owner(tmp_path):
     ]
     studio.reconcile(control, objects, observations)
     assert studio.owner(objects) == "primary"
+
+
+def expire_startup(control, objects, observations):
+    record = control.journal.read(studio.JOURNAL)
+    record["deadline"] = time.time() - 1
+    control.journal.write(studio.JOURNAL, record)
+    for observation in observations.values():
+        observation.demand = False
+    with pytest.raises(RetryObservation, match="Studio startup timed out"):
+        studio.reconcile(control, objects, observations)
+    return control.journal.read(studio.JOURNAL)
+
+
+def publish_request(annotations, record):
+    stamp = str(max(time.time(), record["activity"] + 0.001))
+    annotations.update({placement.ACTIVITY: stamp, studio.STUDIO_REQUEST: stamp})
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_timed_out_handoff_replays_same_durable_cas_after_restart(tmp_path, committed):
+    control, objects, obs = fixture(tmp_path, awake=("primary",))
+    predecessor = "4ae7d74d-b9a0-4d49-b7bf-e31c4caa1f4e"
+    control.journal.write(
+        studio.JOURNAL,
+        {
+            "host": "secondary",
+            "starting": False,
+            "activity": 0,
+            "generation": predecessor,
+            "uids": {name: name for name in studio.NAMES},
+        },
+    )
+    studio.reconcile(control, objects, obs)
+    studio.reconcile(control, objects, obs)
+    attempt = control.journal.read(studio.JOURNAL)
+    assert attempt["previous"] == predecessor
+    # The web scale can commit before its CAS reply.
+    durable_generation = attempt["generation"] if committed else attempt["previous"]
+    record = expire_startup(control, objects, obs)
+    assert record["cancelled"]
+    assert "deadline" not in record
+    assert not any(o.demand for o in obs.values())
+
+    # Prove the former worker isolated before changing the owner label.
+    control.journal = Journal(tmp_path)
+    obs["primary"].ready = False
+    obs["secondary"].power = "on"
+    obs["secondary"].ready = True
+    ann = objects["leases"][0]["metadata"]["annotations"]
+    publish_request(ann, record)
+    with pytest.raises(RetryObservation, match="isolation"):
+        studio.reconcile(control, objects, obs)
+    assert studio.owner(objects) == "primary"
+    objects["pods"].append(
+        {
+            "metadata": {
+                "uid": "former-web",
+                "namespace": chat.NAMESPACE,
+                "labels": {"app": studio.WEB},
+            },
+            "spec": {"nodeName": INVENTORY["primary"]["node"]},
+        }
+    )
+    obs["primary"].power = "off"
+    studio.reconcile(control, objects, obs)
+    with pytest.raises(RetryObservation, match="former Studio Pods"):
+        studio.reconcile(control, objects, obs)
+    assert studio.owner(objects) == "primary"
+    objects["pods"].pop()
+    for _ in range(3):
+        studio.reconcile(control, objects, obs)
+    web = studio.deployments(objects)[studio.WEB]
+    assert studio.owner(objects) == "secondary"
+    new_lease = web["spec"]["template"]["metadata"]["annotations"]
+    assert new_lease[studio.TOKEN] == attempt["generation"]
+    assert new_lease[studio.PREVIOUS] == attempt["previous"]
+    # The app accepts an exact replay if the commit was acknowledged or if
+    # the durable row still contains the attempt's expected predecessor.
+    if durable_generation == new_lease[studio.TOKEN]:
+        assert new_lease[studio.PREVIOUS] == attempt["previous"]
+    else:
+        assert durable_generation == new_lease[studio.PREVIOUS]
+    assert control.journal.read(studio.JOURNAL)["deadline"] > time.time()
+
+
+def test_idle_timeout_restart_does_not_reuse_request_or_clear_foreign_hold(tmp_path):
+    control, objects, obs = fixture(tmp_path)
+    studio.reconcile(control, objects, obs)
+    record = expire_startup(control, objects, obs)
+    assert record["retiring"]
+    control.journal = Journal(tmp_path)
+    ann = objects["leases"][0]["metadata"]["annotations"]
+    # An upgraded gateway can report a previous run finishing while the
+    # last request cursor stays unchanged.
+    ann[studio.STUDIO_REQUEST] = str(record["request"])
+    ann[placement.ACTIVITY] = str(max(time.time(), record["activity"] + 0.001))
+    ann[chat.DRAIN] = "another-drain"
+    for _ in range(2):
+        studio.reconcile(control, objects, obs)
+    retired = control.journal.read(studio.JOURNAL)
+    assert not retired["retiring"]
+    assert not retired["starting"]
+    assert retired["activity"] == record["activity"]
+    assert not any(o.demand for o in obs.values())
+    assert ann[chat.DRAIN] == "another-drain"
+
+    publish_request(ann, retired)
+    studio.reconcile(control, objects, obs)
+    retry = control.journal.read(studio.JOURNAL)
+    assert retry["starting"]
+    assert retry["generation"] == record["generation"]
+    studio.reconcile(control, objects, obs)
+    assert control.journal.read(studio.JOURNAL)["deadline"] == retry["deadline"]
+
+
+def test_requested_worker_shutdown_cancels_a_pending_start(tmp_path):
+    control, objects, obs = fixture(tmp_path)
+    studio.reconcile(control, objects, obs)
+    record = control.journal.read(studio.JOURNAL)
+    control.states[record["host"]].shutdown_requested = True
+    with pytest.raises(RetryObservation, match="cancelled by worker shutdown"):
+        studio.reconcile(control, objects, obs)
+    assert not any(o.demand for o in obs.values())
+    control.journal = Journal(tmp_path)
+    studio.reconcile(control, objects, obs)
+    assert not control.journal.read(studio.JOURNAL)["starting"]
+    assert studio.owner(objects) == record["host"]
+
+
+def test_portable_reconcile_leaves_parked_release_and_pending_start_untouched(tmp_path):
+    control, objects, obs = fixture(tmp_path, awake=("primary",))
+    studio.reconcile(control, objects, obs)
+    studio.reconcile(control, objects, obs)
+    ann = objects["leases"][0]["metadata"]["annotations"]
+    token = "parked:gemini-release:123:fixture"
+    before = control.journal.read(studio.JOURNAL)
+    before["deadline"] = time.time() - 1
+    control.journal.write(studio.JOURNAL, before)
+    ann[chat.DRAIN] = token
+    ann["homelab.tfdraw.dev/active"] = "0"
+    ann[chat.STATUS] = json.dumps(
+        {
+            "at": time.time(),
+            "drained": token,
+            "runs": 0,
+            "pending": 0,
+            "background": 0,
+            "generation": before["generation"],
+        }
+    )
+
+    studio.reconcile(control, objects, obs)
+    assert not studio.drained(control, objects, before["activity"])
+    assert ann[chat.DRAIN] == token
+    assert control.journal.read(studio.JOURNAL) == before
+
+
+def test_restart_reuses_timeout_hold_after_ambiguous_lease_write(tmp_path):
+    control, objects, obs = fixture(tmp_path, awake=("primary",))
+    studio.reconcile(control, objects, obs)
+    studio.reconcile(control, objects, obs)
+    expire_startup(control, objects, obs)
+    guarded = control.kube.guarded
+
+    def interrupt(resource, item, operations):
+        assert resource == chat.LEASE
+        raise RetryObservation("Lost Lease write")
+
+    control.kube.guarded = interrupt
+    with pytest.raises(RetryObservation, match="Lost Lease write"):
+        studio.reconcile(control, objects, obs)
+    token = control.journal.read(studio.JOURNAL)["timeout_drain"]
+    ann = objects["leases"][0]["metadata"]["annotations"]
+    assert not ann.get(chat.DRAIN)
+    control.journal = Journal(tmp_path)
+    control.kube.guarded = guarded
+    studio.reconcile(control, objects, obs)
+    assert ann[chat.DRAIN] == token
+    assert studio.deployments(objects)[studio.WEB]["spec"]["replicas"] == 1
+
+
+@pytest.mark.parametrize("superseded", [False, True])
+def test_timeout_waits_for_drain_and_quota_before_releasing_its_hold(
+    tmp_path, superseded
+):
+    control, objects, obs = fixture(tmp_path, awake=("primary",))
+    studio.reconcile(control, objects, obs)
+    studio.reconcile(control, objects, obs)
+    items = studio.deployments(objects)
+    items[studio.WEB]["status"]["readyReplicas"] = 1
+    studio.reconcile(control, objects, obs)
+    studio.reconcile(control, objects, obs)
+    for name in studio.NAMES:
+        objects["pods"].append(
+            {
+                "metadata": {
+                    "uid": f"{name}-pod",
+                    "namespace": chat.NAMESPACE,
+                    "labels": {"app": name},
+                },
+                "spec": {"nodeName": INVENTORY["primary"]["node"]},
+            }
+        )
+    record = expire_startup(control, objects, obs)
+    ann = objects["leases"][0]["metadata"]["annotations"]
+    obs["primary"].maintenance = True
+    with pytest.raises(RetryObservation, match="owner is unavailable"):
+        studio.reconcile(control, objects, obs)
+    assert not ann.get(chat.DRAIN)
+    assert all(item["spec"]["replicas"] for item in items.values())
+    obs["primary"].maintenance = False
+
+    ann[chat.DRAIN] = "separate-drain"
+    with pytest.raises(RetryObservation, match="separate drain"):
+        studio.reconcile(control, objects, obs)
+    assert ann[chat.DRAIN] == "separate-drain"
+    assert all(item["spec"]["replicas"] for item in items.values())
+    ann[chat.DRAIN] = ""
+    studio.reconcile(control, objects, obs)
+    token = ann[chat.DRAIN]
+    assert token == control.journal.read(studio.JOURNAL)["timeout_drain"]
+    control.journal = Journal(tmp_path)
+    ann["homelab.tfdraw.dev/active"] = "0"
+    sample = {
+        "at": time.time(),
+        "drained": token,
+        "runs": 0,
+        "pending": 0,
+        "background": 0,
+        "generation": record["generation"],
+        "foregroundGeneration": {"pending": 1, "drained": token},
+        "foregroundSync": {"pending": 0, "drained": token},
+    }
+    ann[chat.STATUS] = json.dumps(sample)
+    with pytest.raises(RetryObservation, match="awaiting drain"):
+        studio.reconcile(control, objects, obs)
+    assert all(item["spec"]["replicas"] for item in items.values())
+    sample["foregroundGeneration"]["pending"] = 0
+    ann[chat.STATUS] = json.dumps(sample)
+    for name in reversed(studio.NAMES):
+        studio.reconcile(control, objects, obs)
+        assert items[name]["spec"]["replicas"] == 0
+        objects["pods"] = [
+            pod
+            for pod in objects["pods"]
+            if pod["metadata"].get("uid") != f"{name}-pod"
+        ]
+    objects["workloads"] = [
+        {
+            "metadata": {
+                "ownerReferences": [{"kind": "Pod", "uid": f"{studio.WEB}-pod"}],
+            },
+        }
+    ]
+    with pytest.raises(RetryObservation, match="quota is still retiring"):
+        studio.reconcile(control, objects, obs)
+    assert ann[chat.DRAIN] == token
+
+    if superseded:
+        ann[chat.DRAIN] = "newer-drain"
+    objects["workloads"].clear()
+    control.journal = Journal(tmp_path)
+    studio.reconcile(control, objects, obs)
+    retired = control.journal.read(studio.JOURNAL)
+    assert not retired["retiring"] and retired["generation"] == record["generation"]
+    assert retired.get("timeout_drain") is None
+    assert ann[chat.DRAIN] == ("newer-drain" if superseded else "")

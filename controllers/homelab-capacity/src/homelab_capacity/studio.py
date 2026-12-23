@@ -8,7 +8,9 @@ from .capacity import requests
 from .config import INVENTORY
 from .effective import RESOURCES
 from .errors import RetryObservation
+from .gateway import STUDIO_REQUEST
 from .kueue import (
+    finished,
     interactive_fits,
     interactive_headroom,
     reservation_usage,
@@ -29,6 +31,7 @@ TOKEN = "homelab.tfdraw.dev/gemini-owner-generation"
 PREVIOUS = "homelab.tfdraw.dev/gemini-previous-generation"
 SELECTOR = {placement.POOL: "true", OWNER: "true"}
 JOURNAL = "studio-placement.json"
+STARTUP_SECONDS = 1200
 
 
 def member(meta):
@@ -202,13 +205,41 @@ def _start(control, item, host, record):
         )
 
 
+def _scale_observed(item):
+    return item.get("status", {}).get("observedGeneration", 0) >= item["metadata"].get(
+        "generation", 0
+    )
+
+
 def _verified_ready(item):
     return (
         item["spec"].get("replicas") == 1
         and item.get("status", {}).get("readyReplicas") == 1
-        and item["status"].get("observedGeneration", 0)
-        >= item["metadata"].get("generation", 0)
+        and _scale_observed(item)
     )
+
+
+def _matches_owner(item, host, generation):
+    template = item["spec"]["template"]
+    return (
+        template["metadata"].get("annotations", {}).get(TOKEN) == generation
+        and template["spec"]["nodeSelector"].get("kubernetes.io/hostname")
+        == INVENTORY[host]["node"]
+    )
+
+
+def _stop_role(control, items, host):
+    for name in reversed(NAMES):
+        item = items.get(name)
+        if item and item["spec"].get("replicas", 1):
+            with control.interlocks[host].guard():
+                control.kube.guarded(
+                    "deployments",
+                    item,
+                    [{"op": "add", "path": "/spec/replicas", "value": 0}],
+                )
+            return True
+    return False
 
 
 def _park_former_owner(control, objects, items, current, observation):
@@ -220,19 +251,92 @@ def _park_former_owner(control, objects, items, current, observation):
         or observation.mains_transition
     ):
         raise RetryObservation("Former Studio owner isolation is unverified")
-    for name in reversed(NAMES):
-        item = items.get(name)
-        if item and item["spec"].get("replicas", 1):
-            with control.interlocks[current].guard():
-                control.kube.guarded(
-                    "deployments",
-                    item,
-                    [{"op": "add", "path": "/spec/replicas", "value": 0}],
-                )
-            return False
-    if any(pods(objects, name) for name in NAMES):
+    if _stop_role(control, items, current):
+        return False
+    if not all(map(_scale_observed, items.values())) or any(
+        pods(objects, name) for name in NAMES
+    ):
         raise RetryObservation("Wait for former Studio Pods to disappear")
     return True
+
+
+def _track_startup_pods(control, objects, record):
+    uids = set(record.get("startup_pods", []))
+    observed = {
+        pod["metadata"]["uid"]
+        for pod in objects["pods"]
+        if pod["metadata"].get("namespace") == chat.NAMESPACE
+        and pod["metadata"].get("labels", {}).get("app") in NAMES
+        and "uid" in pod["metadata"]
+    }
+    if observed - uids:
+        record["startup_pods"] = sorted(uids | observed)
+        control.journal.write(JOURNAL, record)
+
+
+def _retire_start(control, objects, items, current, obs, lease, stamp, record):
+    # An expired intent may still point at a different worker than the
+    # registered owner. Leave that former owner's roles and gate alone.
+    if current and current != record["host"]:
+        raise RetryObservation("Timed-out Studio owner label has changed")
+    role_pods = [pod for name in NAMES for pod in pods(objects, name)]
+    annotations = lease["metadata"]["annotations"]
+    token = annotations.get(chat.DRAIN)
+    running = [item for item in items.values() if item["spec"].get("replicas", 1)]
+    if running:
+        if not current or not obs or not obs.identity_ok:
+            raise RetryObservation("Timed-out Studio owner observation is unavailable")
+        state = control.states[current]
+        if (
+            obs.maintenance
+            or obs.mains_transition
+            or state.paused
+            or state.phase in {"blocked", "stopping"}
+        ):
+            raise RetryObservation("Timed-out Studio owner is unavailable")
+        if any(
+            pod["spec"].get("nodeName") not in {None, "", INVENTORY[current]["node"]}
+            for pod in role_pods
+        ):
+            raise RetryObservation("Studio Pods are outside the timed-out owner")
+        if any(
+            not _matches_owner(item, current, record["generation"]) for item in running
+        ):
+            raise RetryObservation("Timed-out Studio roles have stale ownership")
+        if obs.power == "off":
+            _park_former_owner(control, objects, items, current, obs)
+            return
+        if obs.power != "on":
+            raise RetryObservation("Timed-out Studio owner power is unverified")
+        if not token:
+            token = record.get("timeout_drain") or str(uuid4())
+            record["timeout_drain"] = token
+            control.journal.write(JOURNAL, record)
+            with control.interlocks[current].guard():
+                chat.set_drain(control.kube, lease, token)
+            return
+        if token != record.get("timeout_drain"):
+            raise RetryObservation("Timed-out Studio roles have a separate drain")
+        if not drained(control, objects, stamp):
+            raise RetryObservation("Timed-out Studio roles are awaiting drain")
+        _stop_role(control, items, current)
+        return
+
+    if role_pods or not all(map(_scale_observed, items.values())):
+        raise RetryObservation("Timed-out Studio Pods are still retiring")
+    startup_pods = set(record.get("startup_pods", []))
+    if any(
+        not finished(w) and placement.matches_pods(w, startup_pods)
+        for w in objects["workloads"]
+    ):
+        raise RetryObservation("Timed-out Studio quota is still retiring")
+    if token and token == record.get("timeout_drain"):
+        with control.interlocks[record["host"]].guard():
+            chat.set_drain(control.kube, lease, "")
+    record.pop("timeout_drain", None)
+    record.pop("startup_pods", None)
+    record["retiring"] = False
+    control.journal.write(JOURNAL, record)
 
 
 def reconcile(control, objects, observations):
@@ -251,21 +355,55 @@ def reconcile(control, objects, observations):
         raise RetryObservation("Studio release is in progress")
     workers, current = registered(objects)
     lease, stamp = activity(objects)
+    if chat.parked(lease):
+        return  # The release owns this gate until its verified reopening.
     record = control.journal.read(JOURNAL, {})
     last = record.get("activity", 0)
-    requested = stamp > last and -5 <= time.time() - stamp <= 30
+    # Older gateways publish only the activity stamp. Upgraded gateways
+    # identify a new request separately from completions and drain telemetry.
+    try:
+        request = float(lease["metadata"]["annotations"].get(STUDIO_REQUEST, stamp))
+    except (TypeError, ValueError):
+        raise RetryObservation("Invalid Studio gateway request") from None
+    if not 0 <= request <= stamp:
+        raise RetryObservation("Invalid Studio gateway request")
+    last_request = record.get("request", last)
+    requested = request > last_request and -5 <= time.time() - request <= 30
     running = any(d["spec"].get("replicas", 1) for d in items.values())
     identities = {name: item["metadata"]["uid"] for name, item in items.items()}
     if (current and not record) or (record and record["uids"] != identities):
         raise RetryObservation("Verify Studio deployment identities before starting")
-    if not requested and not record.get("starting"):
-        return
-    if record.get("deadline", float("inf")) < time.time() and record.get("starting"):
+    if record.get("starting") or record.get("retiring"):
+        _track_startup_pods(control, objects, record)
+    if record.get("starting"):
+        timed_out = time.time() >= record.get("deadline", float("inf"))
+        shutdown = control.states[record["host"]].shutdown_requested
+    else:
+        timed_out = shutdown = False
+    if timed_out or shutdown:
+        # A web process may have committed the durable CAS before readiness.
+        # Keep both generations even if the last Kubernetes write was ambiguous.
+        record.update(
+            starting=False,
+            cancelled=True,
+            retiring=current in {None, record["host"]},
+            activity=max(last, stamp),
+            request=max(last_request, request),
+        )
+        record.pop("deadline", None)
+        control.journal.write(JOURNAL, record)
+        reason = "timed out" if timed_out else "cancelled by worker shutdown"
         raise RetryObservation(
-            "Studio startup timed out; verify durable ownership before retry"
+            f"Studio startup {reason}; retiring the attempted startup"
         )
     old = observations.get(current)
     state = control.states.get(current)
+    if not record.get("starting") and (
+        not requested or (record.get("retiring") and state and state.shutdown_requested)
+    ):
+        if record.get("retiring"):
+            _retire_start(control, objects, items, current, old, lease, stamp, record)
+        return
     cancelling_drain = bool(
         old
         and old.power == "on"
@@ -280,6 +418,9 @@ def reconcile(control, objects, observations):
         requested
         and old
         and current == record.get("host")
+        and not old.maintenance
+        and not state.paused
+        and not state.shutdown_requested
         and (old.ready or cancelling_drain)
     ):
         old.demand = True
@@ -290,8 +431,8 @@ def reconcile(control, objects, observations):
         elif current and running and old and old.ready:
             if current not in possible and not _verified_ready(items[WEB]):
                 raise RetryObservation("Current Studio owner is unavailable")
-            if control.states[current].paused or old.maintenance:
-                raise RetryObservation("Current Studio owner is paused")
+            if state.paused or state.shutdown_requested or old.maintenance:
+                raise RetryObservation("Current Studio owner is unavailable")
             possible = [current]
         if not possible:
             raise RetryObservation("No eligible Studio worker with verified capacity")
@@ -301,14 +442,24 @@ def reconcile(control, objects, observations):
                 return
         elif not current and (running or any(pods(objects, name) for name in NAMES)):
             raise RetryObservation("Studio replicas exist without an assigned owner")
-        if not record or target != record["host"]:
+        if record.get("cancelled"):
+            record["host"] = target
+        elif not record or target != record["host"]:
             record.update(
                 host=target,
                 previous=record.get("generation", ""),
                 generation=str(uuid4()),
             )
+        token = lease["metadata"]["annotations"].get(chat.DRAIN)
+        if not record.get("cancelled") or token == record.get("timeout_drain"):
+            record["resume_drain"] = token
+        record.pop("retiring", None)
         record.update(
-            uids=identities, activity=stamp, starting=True, deadline=time.time() + 1200
+            uids=identities,
+            activity=stamp,
+            request=request,
+            starting=True,
+            deadline=time.time() + STARTUP_SECONDS,
         )
         control.journal.write(JOURNAL, record)
 
@@ -318,6 +469,7 @@ def reconcile(control, objects, observations):
     if (
         not obs
         or not obs.identity_ok
+        or (obs.maintenance and target_state.phase not in {"waking", "restoring"})
         or target_state.paused
         or target_state.shutdown_requested
         or target_state.phase in {"blocked", "stopping"}
@@ -330,6 +482,10 @@ def reconcile(control, objects, observations):
             ):
                 _set_owner(control, workers, current, remove=True)
         else:
+            if running or any(pods(objects, name) for name in NAMES):
+                raise RetryObservation(
+                    "Studio replicas exist without an assigned owner"
+                )
             _set_owner(control, workers, host)
         return
     if target_state.phase == "draining":
@@ -347,6 +503,12 @@ def reconcile(control, objects, observations):
         return
     obs.demand = True
     web = items[WEB]
+    if any(
+        item["spec"].get("replicas", 1)
+        and not _matches_owner(item, host, record["generation"])
+        for item in items.values()
+    ):
+        raise RetryObservation("Studio template has a stale ownership generation")
     for name in NAMES:
         if name not in items:
             continue
@@ -354,18 +516,26 @@ def reconcile(control, objects, observations):
         if not item["spec"].get("replicas", 1):
             _start(control, item, host, record)
             return
-        if (
-            item["spec"]["template"]["metadata"].get("annotations", {}).get(TOKEN)
-            != record["generation"]
-        ):
-            raise RetryObservation("Studio template has a stale ownership generation")
         # Web must establish the durable fence before any optional role starts.
         if name == WEB and not _verified_ready(web):
             return
-    if lease["metadata"]["annotations"].get(chat.DRAIN):
-        chat.set_drain(control.kube, lease, "")
-    record.update(starting=False, activity=max(stamp, record["activity"]))
-    record.pop("deadline", None)
+    token = lease["metadata"]["annotations"].get(chat.DRAIN)
+    if token and token == record.get("resume_drain"):
+        with control.interlocks[host].guard():
+            chat.set_drain(control.kube, lease, "")
+    record.update(
+        starting=False,
+        activity=max(stamp, record["activity"]),
+        request=max(request, last_request),
+    )
+    for key in (
+        "deadline",
+        "cancelled",
+        "resume_drain",
+        "timeout_drain",
+        "startup_pods",
+    ):
+        record.pop(key, None)
     control.journal.write(JOURNAL, record)
 
 
@@ -378,6 +548,8 @@ def drained(control, objects, last_seen):
             for name, item in items.items()
         )
     lease, _ = activity(objects)
+    if chat.parked(lease):
+        return False
     annotations = lease["metadata"]["annotations"]
     token = annotations.get(chat.DRAIN)
     if not token:
