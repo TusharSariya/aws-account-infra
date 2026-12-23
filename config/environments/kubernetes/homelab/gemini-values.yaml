@@ -8,8 +8,13 @@ syncEnabled: true
 megaCmd: true
 compressionReplicas: 2
 fullBackup:
-  enabled: false
-  incremental: false
+  enabled: true
+  incremental: true
+  recipient: "age12r4q4rggvjk2rdqjlx6dkcgrqnyc3h6h02eel3wnddesx3hgavjqezdwmk"
+  maxBytes: "1700000000"
+  sourceRevision: bf3c3c630bcd3c6beba4419d542c288884fd9ffc
+  infrastructureRevision: b9504260b116d84347f709e4f62d8b3205c09bd9
+  configRevision: aaab87dabe869d3cffac1d0f68ed58276ebe3591c2fb65b0e3c742beafe35604
 sourceRevision: bf3c3c630bcd3c6beba4419d542c288884fd9ffc
 images:
   web: ghcr.io/tusharsariya/gemini-studio@sha256:3f56148eb8d3e8856322d177c1e537d00a407aa59403498e14bb0e19e8578d90
