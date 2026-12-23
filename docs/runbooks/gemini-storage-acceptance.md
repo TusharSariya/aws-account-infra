@@ -28,3 +28,42 @@ tofu -chdir=live/aws/staging/workloads/homelab-recovery test \
 ```
 
 Protected activation still requires the exact deployment plan, both physical workers, the hosted Supabase session pooler, real IAM session and signer overlap tests, and live AWS denial probes against approved disposable resources. The fixture makes no changes to the retained archive or either Supabase project. Cleanup here only covers the disposable local services.
+
+## Protected read-only database proof
+
+Use the **Protected Gemini physical database canary** workflow from protected
+`main`. The approved sandbox Gemini runtime password is the only database
+credential supplied. Keep production, recovery, migration and administration
+credentials out of the proof. Arrange for both genuine workers to be awake,
+schedulable and idle enough for the fixture. The workflow does not wake or
+uncordon them.
+
+1. Dispatch `plan` with a fresh 32-character lowercase hexadecimal run ID.
+   Review the pinned private image, public session-pooler IPv4 list and
+   digest. The plan includes the exact probe code and checked-in Supabase
+   CA. It stages no Kubernetes resources and references the existing image-pull Secret by name.
+2. Dispatch `apply` for the same reviewed revision, run ID, digest and
+   `poolerAddresses` list through the protected environment. DNS changes
+   invalidate the review. The pods use the real pooler hostname with
+   reviewed host aliases, deny ingress and DNS, and permit egress only to
+   those IPv4 addresses on TCP 5432. Pods use a unique run label in
+   `homelab-services`. The runner fails closed if existing Service,
+   NetworkPolicy or Cilium selectors can affect the proof. The two
+   workers run sequentially.
+3. Record the aggregate checks and connection times for both workers.
+   The canary requires verified TLS, rejects the wrong hostname and CA
+   during TLS using synthetic credentials, and checks the actual login,
+   configured role limit, and Gemini access in a read-only transaction.
+   It checks Chat and Backstage schema access with PostgreSQL privilege
+   predicates. It retrieves no application rows and does not saturate the
+   pool to test the configured connection limit.
+
+The runner creates run-scoped Pods and one immutable runtime Secret in
+the existing services namespace. It cleans them up with observed UID and
+resourceVersion preconditions. The run-labeled policies and public probe
+configuration may remain for review. The Pods reference the existing
+`gemini-ghcr` image pull Secret by name. The runner never retrieves,
+copies or modifies it. Audit the run-scoped runtime Secret after any
+interruption with uncertain cleanup before retrying.
+Keep credentials, connection strings, raw logs and node identifiers outside
+public evidence. A failed proof leaves production rollout gated.
