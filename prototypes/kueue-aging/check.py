@@ -424,7 +424,17 @@ def trial(cluster):
     cluster.finish("initial-backfill-0")
     cluster.expect_reserved("large", "protected", "aging-02")
     assert cluster.workload("large")["spec"]["priority"] == 0
-    cluster.expect_reserved("competition-0", "standard", "aging-02")
+
+    def backfill_count():
+        return sum(
+            cluster.reserved(f"competition-{i}", "standard", "aging-02")
+            for i in range(4)
+        )
+
+    cluster.wait(
+        lambda: backfill_count() == 1,
+        "exactly one standard request should fit above the protected amount",
+    )
     assert cluster.reserved("initial-backfill-1", "standard", "aging-02")
     assert cluster.reserved("interactive", "interactive", "aging-02")
 
@@ -433,10 +443,13 @@ def trial(cluster):
     cluster.apply(queue("standard", dict.fromkeys(CAPACITY, ZERO), CAPACITY))
     cluster.apply(cluster.pod("overflow-after-restore", "aging-01", "2"))
     cluster.expect_reserved("overflow-after-restore", "standard", "aging-01")
-    cluster.expect_pending("competition-3")
+    assert backfill_count() == 1
     assert cluster.reserved("large", "protected", "aging-02")
     cluster.finish("large")
-    cluster.expect_reserved("competition-3", "standard", "aging-02")
+    cluster.wait(
+        lambda: backfill_count() == 4,
+        "standard backfill did not resume after the protected reservation released",
+    )
     assert not cluster.reserved("peer", "protected", "aging-02")
     print(
         "verified Kueue UID lane, worker-local drain, overflow, headroom and quota restoration"
