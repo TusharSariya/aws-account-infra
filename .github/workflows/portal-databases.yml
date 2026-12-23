@@ -5,12 +5,18 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Configure grants or rehearse a pause before first deployment
+        description: Inventory both existing projects or configure private schemas and logins
         type: choice
-        options: [configure, rehearse-backstage, rehearse-llm-chat]
-        default: configure
+        options: [inventory, configure]
+        default: inventory
+      evidence:
+        description: Reviewed #495 comment with the inventory, backup custody and restore results (required for configure)
+        type: string
 permissions:
   contents: read
+concurrency:
+  group: portal-databases-${{ github.event_name == 'pull_request' && github.run_id || 'live' }}
+  cancel-in-progress: false
 jobs:
   rehearse:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -28,13 +34,12 @@ jobs:
           enable-cache: false
       - run: uv run --no-project --python 3.13 --with 'psycopg[binary]==3.3.3' python platform/databases/test_runtime.py
   configure:
+    name: Protected database check
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: rehearse
-    # A recovery operation must outlive worker power changes and ARC queues.
     runs-on: ubuntu-latest
     environment: prod
-    concurrency: portal-database-roles
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -47,27 +52,16 @@ jobs:
         run: |
           uv venv --python 3.13 "$RUNNER_TEMP/portal-client"
           uv pip install --python "$RUNNER_TEMP/portal-client/bin/python" --require-hashes -r apps/containers/postgres-backup/requirements.txt
-      - name: Verify private portal schemas
-        if: inputs.operation == 'configure'
+      - name: Check project inventory and runtime isolation
         env:
-          ADMIN_PASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_DB_PASSWORD }}
-          RUNTIME_PASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_RUNTIME_PASSWORD }}
-        run: '"$RUNNER_TEMP/portal-client/bin/python" platform/databases/bootstrap.py backstage'
-      - name: Verify private Chat schema and pgvector
-        if: inputs.operation == 'configure'
-        env:
-          ADMIN_PASSWORD: ${{ secrets.SUPABASE_LLM_CHAT_DB_PASSWORD }}
-          RUNTIME_PASSWORD: ${{ secrets.SUPABASE_LLM_CHAT_RUNTIME_PASSWORD }}
-        run: '"$RUNNER_TEMP/portal-client/bin/python" platform/databases/bootstrap.py llm-chat'
-      - name: Rehearse free project pause and restore for backstage
-        if: inputs.operation == 'rehearse-backstage'
-        env:
+          OPERATION: ${{ inputs.operation }}
+          EVIDENCE: ${{ inputs.evidence }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          RUNTIME_PASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_RUNTIME_PASSWORD }}
-        run: '"$RUNNER_TEMP/portal-client/bin/python" platform/databases/recovery.py backstage'
-      - name: Rehearse free project pause and restore for llm-chat
-        if: inputs.operation == 'rehearse-llm-chat'
-        env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          RUNTIME_PASSWORD: ${{ secrets.SUPABASE_LLM_CHAT_RUNTIME_PASSWORD }}
-        run: '"$RUNNER_TEMP/portal-client/bin/python" platform/databases/recovery.py llm-chat'
+          SUPABASE_LLM_CHAT_DB_PASSWORD: ${{ secrets.SUPABASE_LLM_CHAT_DB_PASSWORD }}
+          SUPABASE_BACKSTAGE_DB_PASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_DB_PASSWORD }}
+          SUPABASE_LLM_CHAT_RUNTIME_PASSWORD: ${{ secrets.SUPABASE_LLM_CHAT_RUNTIME_PASSWORD }}
+          SUPABASE_BACKSTAGE_RUNTIME_PASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_RUNTIME_PASSWORD }}
+          SUPABASE_GEMINI_PROD_RUNTIME_PASSWORD: ${{ secrets.SUPABASE_GEMINI_PROD_RUNTIME_PASSWORD }}
+          SUPABASE_CHAT_SANDBOX_RUNTIME_PASSWORD: ${{ secrets.SUPABASE_CHAT_SANDBOX_RUNTIME_PASSWORD }}
+          SUPABASE_GEMINI_SANDBOX_RUNTIME_PASSWORD: ${{ secrets.SUPABASE_GEMINI_SANDBOX_RUNTIME_PASSWORD }}
+        run: '"$RUNNER_TEMP/portal-client/bin/python" platform/databases/bootstrap.py "$OPERATION" "$EVIDENCE"'
