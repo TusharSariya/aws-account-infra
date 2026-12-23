@@ -155,7 +155,10 @@ def test_grouped_chat_render_has_one_gated_pod_and_separate_credentials():
         "kueue.x-k8s.io/priority-class": "homelab-interactive",
     }
     assert web["metadata"]["labels"] == labels
-    assert template["metadata"]["labels"] == {"app": "open-webui", **labels}
+    assert template["metadata"]["labels"] == {
+        "app": "open-webui", "kueue.x-k8s.io/managed": "true", **labels
+    }
+    assert template["metadata"]["annotations"]["kueue.x-k8s.io/pod-suspending-parent"] == "deployment"
     spec = template["spec"]
     assert spec["nodeSelector"]["homelab.tfdraw.dev/llm-chat-owner"] == "true"
     assert spec["serviceAccountName"] == "open-webui"

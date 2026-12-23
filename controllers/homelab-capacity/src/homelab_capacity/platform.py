@@ -4,7 +4,7 @@ import uuid
 from contextlib import nullcontext
 
 from . import placement
-from .chat import APPLICATIONS
+from .chat import APPLICATIONS, GATEWAY, NAMESPACE, parked
 from .config import INVENTORY
 from .policy import AWAKE_ONLY, NODES, PLATFORM
 from .roles import SERVICE_HOST
@@ -389,7 +389,17 @@ class Platform:
                 raise RuntimeError("Chat rollback requires a reconciled power journal")
             # Queued Chat starts from gateway demand after power restoration.
             # Restore observes readiness before the host-ready check can admit it.
-            if placement.grouped(chat_deployments) or placement.owner(objects) != host:
+            release_parked = any(
+                lease["metadata"]["namespace"] == NAMESPACE
+                and lease["metadata"]["name"] == GATEWAY
+                and parked(lease)
+                for lease in objects.get("leases", [])
+            )
+            if (
+                release_parked
+                or placement.grouped(chat_deployments)
+                or placement.owner(objects) != host
+            ):
                 entries = {k: e for k, e in entries.items() if not e.get("portable")}
         # Start every independent chain before waiting on any one service.
         # Reconciliation observes readiness without a serial 20-second wait per

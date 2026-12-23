@@ -30,6 +30,7 @@ from pathlib import Path
 # TCP keepalive catches a vanished peer sooner.
 BRIDGE_IDLE_SECONDS = 1800
 STARTUP_PREFIX = "startup:"
+PARKED_PREFIX = "parked:"
 STARTUP_ACK = "homelab.tfdraw.dev/chat-startup-ack"
 DEFAULT_WAKE_MESSAGE = "Starting the application server. Retry in 10 seconds. Your request has not been replayed."
 
@@ -218,7 +219,7 @@ class Activity:
                             {
                                 "homelab.tfdraw.dev/chat-status": self.chat_status,
                                 STARTUP_ACK: self.chat_drain
-                                if self.chat_drain.startswith(STARTUP_PREFIX) and active == 0
+                                if self.chat_drain.startswith((STARTUP_PREFIX, PARKED_PREFIX)) and active == 0
                                 else "",
                             }
                             if self.chat_backend
@@ -1239,7 +1240,7 @@ class Server:
                 if not self.studio_login or logins != [self.studio_login]:
                     await self._send_reply(client_writer, method, 403, "Forbidden")
                     return False
-            if self.chat_policy and self.activity.chat_drain.startswith(STARTUP_PREFIX):
+            if self.chat_policy and self.activity.chat_drain.startswith((STARTUP_PREFIX, PARKED_PREFIX)):
                 await self._send_reply(
                     client_writer,
                     method,

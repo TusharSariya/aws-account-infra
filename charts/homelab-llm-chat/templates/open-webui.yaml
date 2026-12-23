@@ -48,10 +48,12 @@ spec:
         {{- if .Values.groupedAdmission }}
         kueue.x-k8s.io/queue-name: homelab-interactive
         kueue.x-k8s.io/priority-class: homelab-interactive
+        kueue.x-k8s.io/managed: "true"
         {{- end }}
       annotations:
         checksum/activity: {{ .Files.Get "chat_activity.py" | sha256sum }}
         {{- if .Values.groupedAdmission }}
+        kueue.x-k8s.io/pod-suspending-parent: deployment
         checksum/litellm-config: {{ include "homelab-chat.litellmConfig" . | sha256sum }}
         {{- end }}
     spec:

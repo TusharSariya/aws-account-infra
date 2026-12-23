@@ -16,8 +16,12 @@ DRAIN = "homelab.tfdraw.dev/chat-drain"
 STATUS = "homelab.tfdraw.dev/chat-status"
 STARTUP_ACK = "homelab.tfdraw.dev/chat-startup-ack"
 STARTUP_PREFIX = "startup:"
+PARKED_PREFIX = "parked:"
+PARKED_ACK = "homelab.tfdraw.dev/chat-parked-ack"
 STARTUP_ACK = "homelab.tfdraw.dev/chat-startup-ack"
 STARTUP_PREFIX = "startup:"
+PARKED_PREFIX = "parked:"
+PARKED_ACK = "homelab.tfdraw.dev/chat-parked-ack"
 LEASE = "leases.coordination.k8s.io"
 
 
@@ -103,3 +107,12 @@ def drained(kube, objects, last_seen, name=GATEWAY):
         )
     except (ValueError, KeyError, TypeError):
         return False
+
+
+def parked(lease):
+    return (
+        lease.get("metadata", {})
+        .get("annotations", {})
+        .get(DRAIN, "")
+        .startswith(PARKED_PREFIX)
+    )

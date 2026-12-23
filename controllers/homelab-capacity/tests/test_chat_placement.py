@@ -87,8 +87,9 @@ def controller(tmp_path):
                 assert change["value"] == "true"
                 labels[p.OWNER] = "true"
         elif resource == chat.LEASE:
-            assert change["path"].endswith("chat-drain")
-            obj["metadata"]["annotations"][chat.DRAIN] = change["value"]
+            key = change["path"].rsplit("/", 1)[1].replace("~1", "/")
+            assert key in {chat.DRAIN, chat.PARKED_ACK}
+            obj["metadata"]["annotations"][key] = change["value"]
         else:
             assert resource == "deployments"
             assert change["path"] == "/spec/replicas"
@@ -407,3 +408,20 @@ def test_grouped_mode_rejects_running_legacy_proxy():
     legacy["spec"]["replicas"] = 1
     with pytest.raises(RetryObservation, match="Incomplete grouped Chat rollout"):
         p.deployments(objects)
+
+
+def test_parked_release_suppresses_wake_and_acknowledges_zero_replicas(tmp_path):
+    o = inventory()
+    ctrl = controller(tmp_path)
+    ctrl.journal.write(p.INTENT, {"startup_token": "earlier"})
+    annotations = o["leases"][0]["metadata"]["annotations"]
+    annotations[chat.DRAIN] = chat.PARKED_PREFIX + "reviewed"
+    web = o["deployments"][0]
+    web["spec"]["replicas"] = 1
+    p.reconcile(ctrl, o, {})
+    assert chat.PARKED_ACK not in annotations
+    web["spec"]["replicas"] = 0
+    p.reconcile(ctrl, o, {})
+    assert annotations[chat.PARKED_ACK] == annotations[chat.DRAIN]
+    assert not any(state.wake_requested for state in ctrl.states.values())
+    assert not ctrl.journal.read(p.INTENT)

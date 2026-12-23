@@ -239,3 +239,40 @@ Confirm authenticated streaming separately after the data comparison. Recheck
 normal gateway health, absence of temporary power holds and the required
 service placements after restoring normal operation. Compare again on 02 if
 moving Chat back before allowing new writes. Keep the original backup and PVC.
+
+## Protected interactive release
+
+Apply the shared Kueue policy and the updated private gateway and coordinator
+through their protected management release first. Verify the interactive
+priority is 1000, the host-ready admission check is active, and measured quota
+can fit the grouped requests on both eligible workers. Use a separate reviewed
+application change to set `groupedAdmission: true`.
+
+1. In a maintenance window, close the gateway Service selector using the
+   existing `app=llm-chat-gateway,homelab.tfdraw.dev/chat-maintenance=true`
+   fence. Put a new unique `parked:<uuid>` value in the gateway Lease annotation
+   `homelab.tfdraw.dev/chat-drain`. Confirm the Service endpoints disappear.
+2. While the writers are still running, require a fresh
+   `homelab.tfdraw.dev/chat-status` sample with zero `pending` and `runs` and
+   `drained` equal to the token. Require `homelab.tfdraw.dev/active=0`. Then
+   park both Deployments at zero replicas. Wait for their Pods and Chat Kueue
+   Workloads to disappear, and for both `homelab.tfdraw.dev/chat-startup-ack`
+   and `homelab.tfdraw.dev/chat-parked-ack` to equal the current token.
+3. Run the SHA-pinned protected release with an empty infrastructure plan.
+   It verifies the parked fence, writer identities, existing Helm and Argo
+   ownership and retained PVC before and after sync. It leaves ingress fenced
+   and the Deployments parked. The original importer is excluded.
+4. Verify the protected release succeeded before clearing the Lease token and
+   restoring the original gateway Service selector. A fresh private browser
+   navigation should create one interactive Workload. Observe its assigned
+   worker, both container probes, the ready gateway path and foreground
+   streaming. Keep a record of expiry and release of Pod and quota after
+   a failed startup before acceptance.
+
+For rollback, revert the grouped value in a reviewed release that retains
+the parked release tooling. Repeat the drain and park steps. The protected
+rollback removes the grouped hostname pin while parked and restores the prior
+split portable layout against the same remote data. Keep ingress fenced if
+a preflight or sync fails, and use the live evidence to resolve the failure
+before retrying. The original local PVC remains a separately fenced recovery
+source.

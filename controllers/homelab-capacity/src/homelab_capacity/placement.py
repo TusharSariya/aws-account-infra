@@ -205,10 +205,6 @@ def gateway_lease(objects):
     return lease
 
 
-def activity(objects):
-    return float(gateway_lease(objects)["metadata"]["annotations"][ACTIVITY])
-
-
 def chat_pods(objects):
     return [
         p
@@ -340,7 +336,30 @@ def reconcile(control, objects, seen):
     if any(m != "automatic" for m in control.config["modes"].values()):
         raise RetryObservation("Portable Chat requires commissioned workers")
     workers, current = registered(objects)
-    last = activity(objects)
+    lease = gateway_lease(objects)
+    annotations = lease["metadata"]["annotations"]
+    if chat.parked(lease):
+        token = annotations[chat.DRAIN]
+        if (
+            annotations.get(chat.PARKED_ACK) != token
+            and not any(d["spec"].get("replicas", 1) for d in items.values())
+            and not chat_pods(objects)
+        ):
+            control.journal.write(INTENT, {})
+            control.kube.guarded(
+                chat.LEASE,
+                lease,
+                [
+                    {
+                        "op": "add",
+                        "path": "/metadata/annotations/"
+                        + chat.PARKED_ACK.replace("/", "~1"),
+                        "value": token,
+                    }
+                ],
+            )
+        return
+    last = float(annotations[ACTIVITY])
     key = chat.NAMESPACE + "/" + chat.GATEWAY
     record = control.journal.read(INTENT, {})
     running = any(d["spec"].get("replicas", 1) for d in items.values())
