@@ -20,6 +20,14 @@ DRAIN = "homelab.tfdraw.dev/chat-drain"
 STATUS = "homelab.tfdraw.dev/chat-status"
 ACK = "homelab.tfdraw.dev/chat-startup-ack"
 ACTIVE = "homelab.tfdraw.dev/active"
+# Annotations the gateway rewrites with its five second renewal. All other
+# annotations and spec fields are ownership or a fence.
+HEARTBEAT = frozenset({
+    STATUS, ACK, ACTIVE,
+    "homelab.tfdraw.dev/last-activity",
+    "homelab.tfdraw.dev/studio-request",
+})
+LEASE_ATTEMPTS = 6
 STANDARD_DRAIN_SECONDS = 180
 FIRST_CAPTURE_SECONDS = 900
 PHASES = frozenset({
@@ -326,6 +334,32 @@ def guarded_patch(kube, kind, obj, ops):
     return kube("patch", kind, GATEWAY, "--type=json", "-p", json.dumps(patch))
 
 
+def lease_fence(lease):
+    meta = lease["metadata"]
+    return (
+        meta["uid"],
+        meta.get("deletionTimestamp"),
+        meta.get("labels") or {},
+        {k: v for k, v in (meta.get("annotations") or {}).items() if k not in HEARTBEAT},
+        {k: v for k, v in lease["spec"].items() if k != "renewTime"},
+    )
+
+
+def patch_lease(kube, observed, ops, rejected=None):
+    """Compare-and-swap on the newest heartbeat of an otherwise unchanged Lease."""
+    lease = kube("get", "lease", GATEWAY)
+    expect(
+        lease_fence(lease) == lease_fence(observed)
+        and lease["metadata"]["resourceVersion"] != rejected,
+        "Studio gateway Lease changed beyond its heartbeat; fence retained",
+    )
+    try:
+        guarded_patch(kube, "lease", lease, ops)
+    except LeaseVersionConflict as error:
+        error.version = lease["metadata"]["resourceVersion"]
+        raise
+
+
 def change_selector(kube, service, previous, target):
     guarded_patch(
         kube,
@@ -415,27 +449,25 @@ def begin(kube, receipt, run_id, revision, *, allow_capture=False):
             json.dump(fence, stream)
         path = "/metadata/annotations/" + DRAIN.replace("/", "~1")
         rejected_version = None
-        for attempt in range(3):
+        for attempt in range(LEASE_ATTEMPTS):
             lease, service, owner = observe(kube)
             annotations = lease["metadata"]["annotations"]
-            version = lease["metadata"]["resourceVersion"]
             expect(
                 identity(lease, service, owner) == fence["identity"]
                 and (DRAIN in annotations, annotations.get(DRAIN)) == original_drain
-                and version != rejected_version
                 and service["spec"]["selector"] == OPEN
                 and serving_endpoints(kube, GATEWAY) == [owner],
                 "Studio gateway identity, drain or routing changed before claim",
             )
             try:
-                guarded_patch(kube, "lease", lease, [
+                patch_lease(kube, lease, [
                     {"op": "test", "path": "/spec/holderIdentity", "value": owner[1]},
                     {"op": "add", "path": path, "value": token},
-                ])
-            except LeaseVersionConflict:
-                if attempt == 2:
+                ], rejected_version)
+            except LeaseVersionConflict as error:
+                if attempt == LEASE_ATTEMPTS - 1:
                     raise
-                rejected_version = version
+                rejected_version = error.version
             else:
                 break
     with release_phase("gateway-drain"):
@@ -462,15 +494,19 @@ def finish(kube, fence, *, after=None, allow_capture=False, ack_check=None, read
         ack_check()
         lease, service = wait_drained(kube, fence, CLOSED, after=after, timeout=10)
     path = "/metadata/annotations/" + DRAIN.replace("/", "~1")
-    guarded_patch(
-        kube,
-        "lease",
-        lease,
-        [
-            {"op": "test", "path": path, "value": fence["token"]},
-            {"op": "replace", "path": path, "value": ""},
-        ],
-    )
+    rejected_version = None
+    for attempt in range(LEASE_ATTEMPTS):
+        try:
+            patch_lease(kube, lease, [
+                {"op": "test", "path": path, "value": fence["token"]},
+                {"op": "replace", "path": path, "value": ""},
+            ], rejected_version)
+        except LeaseVersionConflict as error:
+            if attempt == LEASE_ATTEMPTS - 1:
+                raise
+            rejected_version = error.version
+        else:
+            break
     lease, service, owner = observe(kube)
     expect(
         identity(lease, service, owner) == fence["identity"]

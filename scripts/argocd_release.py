@@ -131,10 +131,14 @@ def run(*args, data=None, env=None):
     if result.returncode and args[:7] == (
         "kubectl", "-n", NS, "--request-timeout=30s", "patch", "lease", legacy_studio.GATEWAY,
     ):
-        # Recognize a definite server-side compare-and-swap rejection. A transport
-        # failure or a rejected UID/owner test leaves the hold for investigation.
+        # Recognize a definite server-side rejection. kubectl hides which JSON
+        # Patch test failed behind a generic 422, so the caller must re-read the
+        # Lease and retry only when nothing but its heartbeat moved. A transport
+        # failure leaves the hold for investigation.
         error = result.stderr.decode(errors="replace").strip()
-        if (
+        if error == (
+            "The request is invalid: the server rejected our request due to an error in our request"
+        ) or (
             error.startswith("Error from server (Conflict):")
             and error.endswith("the object has been modified; please apply your changes to the latest version and try again")
         ) or (

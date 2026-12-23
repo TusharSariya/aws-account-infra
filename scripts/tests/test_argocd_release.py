@@ -1700,6 +1700,7 @@ def test_studio_lease_claim_retries_only_rejected_cas(tmp_path, studio_gateway, 
 
 
 @pytest.mark.parametrize(("error", "classified"), [
+    (b"The request is invalid: the server rejected our request due to an error in our request", True),
     (b"Error from server (BadRequest): testing value /metadata/resourceVersion failed: test failed", True),
     (b"Error from server (Conflict): the object has been modified; please apply your changes to the latest version and try again", True),
     (b"Error from server (BadRequest): testing value /metadata/uid failed: test failed", False),
@@ -1713,6 +1714,37 @@ def test_studio_lease_cas_classifies_only_definite_api_rejection(monkeypatch, er
         ar.kube("patch", "lease", ar.legacy_studio.GATEWAY)
     assert isinstance(caught.value, ar.legacy_studio.LeaseVersionConflict) is classified
     assert "private diagnostic fixture" not in str(caught.value)
+
+
+@pytest.mark.parametrize("change", ["heartbeat", "repeated-heartbeat", "owner", "drain"])
+def test_studio_release_clears_its_fence_across_gateway_heartbeats(tmp_path, studio_gateway, change):
+    query, lease, service, _pod, patches, _settings = studio_gateway
+    studio = ar.legacy_studio
+    fence = studio.begin(query, tmp_path / "receipt", "123", SHA)
+    races = 3 if change == "repeated-heartbeat" else 1
+
+    def racing(action, resource, *args):
+        nonlocal races
+        if (action, resource) == ("patch", "lease") and races:
+            races -= 1
+            # The renewal lands between the read and the write.
+            lease["metadata"]["resourceVersion"] += "0"
+            if change == "owner":
+                lease["spec"]["holderIdentity"] = "replacement"
+            elif change == "drain":
+                lease["metadata"]["annotations"][studio.DRAIN] = "foreign-fence"
+            raise studio.LeaseVersionConflict("fixture CAS rejection")
+        return query(action, resource, *args)
+
+    if change.endswith("heartbeat"):
+        studio.finish(racing, fence)
+        assert service["spec"]["selector"] == studio.OPEN
+        assert lease["metadata"]["annotations"][studio.DRAIN] == ""
+    else:
+        with pytest.raises(ValueError, match="beyond its heartbeat"):
+            studio.finish(racing, fence)
+        assert patches == ["lease", "service"]
+        assert service["spec"]["selector"] == studio.CLOSED
 
 
 def test_studio_release_never_reopens_replaced_or_foreign_gateway(studio_gateway, tmp_path):
