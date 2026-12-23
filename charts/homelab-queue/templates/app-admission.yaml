@@ -1,0 +1,144 @@
+{{- /* Validate every link that can introduce application queue labels. An owner
+       reference alone is user-controlled and does not authorize priority. */ -}}
+{{- range $kind := list "deployment" "replicaset" "pod" }}
+{{- $pod := eq $kind "pod" }}
+{{- $deployment := eq $kind "deployment" }}
+{{- $template := ternary "object" "object.spec.template" $pod }}
+{{- $oldTemplate := ternary "oldObject" "oldObject.spec.template" $pod }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: homelab-app-{{ $kind }}-admission}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: homelab-services}
+    resourceRules:
+      - apiGroups: [{{ ternary "''" "apps" $pod }}]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [{{ $kind }}s]
+  variables:
+    - name: labels
+      expression: "has({{ $template }}.metadata.labels) ? {{ $template }}.metadata.labels : {}"
+    - name: metadataLabels
+      expression: "has(object.metadata.labels) ? object.metadata.labels : {}"
+    - name: queueKeys
+      expression: "['kueue.x-k8s.io/queue-name', 'kueue.x-k8s.io/priority-class', 'kueue.x-k8s.io/workload-priority-class']"
+    - name: queued
+      expression: "variables.queueKeys.exists(k, k in variables.labels || k in variables.metadataLabels)"
+    - name: app
+      expression: "'app' in variables.labels ? variables.labels['app'] : ''"
+    - name: interactive
+      expression: "variables.app in ['open-webui', 'litellm', 'gemini-studio', 'gemini-generation']"
+    - name: expectedQueue
+      expression: "variables.interactive ? 'homelab-interactive' : 'homelab-background'"
+    - name: expectedPriority
+      expression: "variables.interactive ? 'homelab-interactive' : 'homelab-compute'"
+    - name: wasQueued
+      expression: >-
+        request.operation == 'UPDATE' && variables.queueKeys.exists(k,
+          (has({{ $oldTemplate }}.metadata.labels) && k in {{ $oldTemplate }}.metadata.labels) ||
+          (has(oldObject.metadata.labels) && k in oldObject.metadata.labels))
+    {{- if $deployment }}
+    - name: release
+      expression: >-
+        (has(request.userInfo.groups) && 'system:masters' in request.userInfo.groups) ||
+        request.userInfo.username == 'system:serviceaccount:argocd:argocd-application-controller'
+    {{- end }}
+  validations:
+    - expression: >-
+        !variables.queued ||
+        ((variables.interactive || variables.app in ['gemini-compression', 'gemini-sync']) &&
+        has({{ $template }}.spec.serviceAccountName) &&
+        {{ $template }}.spec.serviceAccountName == variables.app &&
+        'kueue.x-k8s.io/queue-name' in variables.labels &&
+        variables.labels['kueue.x-k8s.io/queue-name'] == variables.expectedQueue &&
+        'kueue.x-k8s.io/priority-class' in variables.labels &&
+        variables.labels['kueue.x-k8s.io/priority-class'] == variables.expectedPriority &&
+        !('kueue.x-k8s.io/workload-priority-class' in variables.labels) &&
+        !('kueue.x-k8s.io/workload-priority-class' in variables.metadataLabels) &&
+        has({{ $template }}.spec.priorityClassName) &&
+        {{ $template }}.spec.priorityClassName == 'homelab-nonpreempting' &&
+        (!has({{ $template }}.spec.preemptionPolicy) || {{ $template }}.spec.preemptionPolicy == 'Never'))
+      message: Application compute requires an approved role, its dedicated service account, the assigned queue and workload priority, and Pod preemptionPolicy Never.
+    - expression: >-
+        !variables.queued ||
+        ['kueue.x-k8s.io/prebuilt-workload-name', 'kueue.x-k8s.io/pod-group-name'].all(k,
+          !(k in variables.labels || k in variables.metadataLabels ||
+            (has({{ $template }}.metadata.annotations) && k in {{ $template }}.metadata.annotations) ||
+            (has(object.metadata.annotations) && k in object.metadata.annotations)))
+      message: Applications must allow Kueue to construct Workloads from the admitted Pod.
+{{- if $deployment }}
+    - expression: >-
+        !variables.queued ||
+        (object.metadata.name == variables.app &&
+        'kueue.x-k8s.io/queue-name' in variables.metadataLabels &&
+        variables.metadataLabels['kueue.x-k8s.io/queue-name'] == variables.expectedQueue &&
+        'kueue.x-k8s.io/priority-class' in variables.metadataLabels &&
+        variables.metadataLabels['kueue.x-k8s.io/priority-class'] == variables.expectedPriority &&
+        ((request.operation == 'UPDATE' && object.spec.template == oldObject.spec.template &&
+          has(oldObject.metadata.labels) && variables.queueKeys.all(k,
+            (k in variables.metadataLabels) == (k in oldObject.metadata.labels) &&
+            (!(k in variables.metadataLabels) || variables.metadataLabels[k] == oldObject.metadata.labels[k]))) ||
+         variables.release))
+      message: Only the trusted release identities may create or change a queued Deployment template.
+    - expression: >-
+        !variables.wasQueued || variables.queued ||
+        (variables.release && oldObject.spec.replicas == 0 && object.spec.replicas == 0)
+      message: Only a trusted release identity may disable queue participation, with the Deployment stopped.
+{{- else if not $pod }}
+    - expression: >-
+        !variables.queued ||
+        (has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o,
+          o.apiVersion == 'apps/v1' && o.kind == 'Deployment' && o.name == variables.app &&
+          has(o.controller) && o.controller) &&
+        ((request.operation == 'UPDATE' && object.spec.template == oldObject.spec.template &&
+           object.metadata.ownerReferences == oldObject.metadata.ownerReferences) ||
+          request.userInfo.username in ['system:serviceaccount:kube-system:deployment-controller', 'system:kube-controller-manager']))
+      message: Queued ReplicaSets must come from the Deployment controller for the approved app.
+    - expression: "!variables.wasQueued || variables.queued"
+      message: Existing ReplicaSets keep the queue and priority specified by their Deployment.
+{{- else }}
+    - expression: >-
+        request.operation == 'UPDATE' ? variables.queued == variables.wasQueued :
+        !variables.queued ||
+        (request.userInfo.username in ['system:serviceaccount:kube-system:replicaset-controller', 'system:kube-controller-manager'] &&
+         has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o,
+           o.apiVersion == 'apps/v1' && o.kind == 'ReplicaSet' && o.name.startsWith(variables.app + '-') &&
+           has(o.controller) && o.controller))
+      message: Queued application Pods must come from the ReplicaSet controller, and queue participation is immutable for a Pod.
+    - expression: >-
+        !variables.queued || request.operation != 'UPDATE' ||
+        (has(oldObject.metadata.labels) && ['app', 'kueue.x-k8s.io/queue-name', 'kueue.x-k8s.io/priority-class'].all(k,
+          k in oldObject.metadata.labels && variables.labels[k] == oldObject.metadata.labels[k]) &&
+         object.metadata.ownerReferences == oldObject.metadata.ownerReferences)
+      message: An application Pod cannot be reassigned to a different producer, queue or priority.
+    - expression: >-
+        !variables.queued || request.operation != 'CREATE' ||
+        ((!has(object.spec.nodeName) || object.spec.nodeName == '') &&
+         has(object.spec.schedulingGates) && object.spec.schedulingGates.exists(g, g.name == 'kueue.x-k8s.io/admission'))
+      message: Application Pods must stay gated until Kueue assigns quota.
+    - expression: >-
+        !variables.queued || request.operation != 'UPDATE' ||
+        request.userInfo.username == 'system:serviceaccount:kueue-system:kueue-controller-manager' ||
+        !has(oldObject.spec.schedulingGates) ||
+        !oldObject.spec.schedulingGates.exists(g, g.name == 'kueue.x-k8s.io/admission') ||
+        (has(object.spec.schedulingGates) && object.spec.schedulingGates.exists(g, g.name == 'kueue.x-k8s.io/admission'))
+      message: Only Kueue may remove its quota admission gate.
+    - expression: >-
+        !variables.queued || (!has(object.spec.resources) &&
+        (object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])).all(c,
+          has(c.resources) && has(c.resources.requests) &&
+          ['cpu', 'memory', 'ephemeral-storage'].all(r, r in c.resources.requests && quantity(c.resources.requests[r]).isGreaterThan(quantity('0')))))
+      message: Queued application containers require positive CPU, memory and ephemeral-storage requests.
+{{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: homelab-app-{{ $kind }}-admission}
+spec:
+  policyName: homelab-app-{{ $kind }}-admission
+  validationActions: [Deny]
+{{- end }}
