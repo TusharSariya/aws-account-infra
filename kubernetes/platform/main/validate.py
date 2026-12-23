@@ -256,11 +256,18 @@ assert (
     == "argocd-observe"
 )
 assert adopt["metadata"]["name"] == "argocd-adopt"
-apps = {"gemini-studio", "gemini-compression", "gemini-sync", "litellm", "open-webui"}
+apps = {
+    "gemini-studio",
+    "gemini-compression",
+    "gemini-sync",
+    "gemini-backup-monitor",
+    "litellm",
+    "open-webui",
+}
 expected_patches = {
     ("apps", "deployments"): apps,
     ("", "services"): apps - {"gemini-compression"},
-    ("", "configmaps"): {"litellm-config", "open-webui-activity"},
+    ("", "configmaps"): {"litellm-config", "open-webui-activity", "gemini-full-backup"},
     ("", "serviceaccounts"): {"gemini-studio"},
     ("", "persistentvolumeclaims"): {
         "gemini-catalog",

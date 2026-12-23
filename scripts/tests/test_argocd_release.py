@@ -1196,3 +1196,166 @@ def test_portable_studio_rejects_partial_freeze_and_checks_rollback_bindings():
     volumes["pv-0"]["spec"]["persistentVolumeReclaimPolicy"] = "Delete"
     with pytest.raises(ValueError, match="unsafe"):
         studio.verify_frozen(legacy, [], [], claims, volumes)
+
+
+def test_full_backup_render_extends_only_legacy_inventory(tmp_path, monkeypatch):
+    from copy import deepcopy
+
+    baseline = ar.render("gemini")
+    values = yaml.safe_load(ar.gemini_values().read_text())
+    values["fullBackup"] = dict(
+        enabled=True,
+        recipient="age1" + "a" * 58,
+        maxBytes="1073741824",
+        sourceRevision="a" * 40,
+        infrastructureRevision="b" * 40,
+        configRevision="c" * 40,
+    )
+    path = tmp_path / "gemini.yaml"
+    path.write_text(yaml.safe_dump(values))
+    monkeypatch.setattr(ar, "gemini_values", lambda: path)
+    rendered = ar.render("gemini")
+    assert set(rendered) - set(baseline) == set(ar.BACKUP_RESOURCES)
+    assert rendered["Deployment", ar.BACKUP_MONITOR]["spec"]["replicas"] == 1
+
+    altered = deepcopy(rendered)
+    altered["Deployment", ar.BACKUP_MONITOR]["spec"]["template"]["spec"][
+        "nodeSelector"
+    ] = {"kubernetes.io/hostname": "talos-worker-02"}
+    monkeypatch.setattr(ar, "render_source", lambda *args: altered)
+    with pytest.raises(ValueError, match="Unsafe backup monitor placement"):
+        ar.render("gemini")
+    del altered["Service", ar.BACKUP_MONITOR]
+    with pytest.raises(ValueError, match="Unexpected or missing"):
+        ar.render("gemini")
+
+
+def test_backup_bootstrap_checks_all_missing_resources_before_creating(monkeypatch):
+    docs = {
+        key: {"kind": key[0], "metadata": {"name": key[1]}, "spec": {"replicas": 1}}
+        for key in ar.BACKUP_RESOURCES
+    }
+    monkeypatch.setattr(ar, "render", lambda unit: docs)
+    calls = []
+
+    def kube(action, *args, obj=None):
+        if action == "create":
+            calls.append((args, obj))
+        return None
+
+    monkeypatch.setattr(ar, "kube", kube)
+    before = {"backup_bootstrap": [list(key) for key in ar.BACKUP_RESOURCES]}
+    ar.bootstrap_full_backup("gemini", before)
+    assert [obj["kind"] for _, obj in calls] == [
+        kind for kind, _ in ar.BACKUP_RESOURCES
+    ] * 2
+    assert all("--dry-run=server" in args for args, _ in calls[:4])
+    assert all("--dry-run=server" not in args for args, _ in calls[4:])
+    assert calls[-1][1]["spec"]["replicas"] == 0
+    assert docs["Deployment", ar.BACKUP_MONITOR]["spec"]["replicas"] == 1
+
+    def collide(action, *args, obj=None):
+        if action == "get" and args[0] == "Deployment":
+            return docs["Deployment", ar.BACKUP_MONITOR]
+        return kube(action, *args, obj=obj)
+
+    calls.clear()
+    monkeypatch.setattr(ar, "kube", collide)
+    with pytest.raises(ValueError, match="identity appeared"):
+        ar.bootstrap_full_backup("gemini", before)
+    assert len(calls) == 3 and all("--dry-run=server" in args for args, _ in calls)
+
+
+def test_full_backup_snapshot_requires_dedicated_credentials(monkeypatch):
+    baseline = {
+        ("ConfigMap", "gemini-legacy"): {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {"name": "gemini-legacy"},
+        }
+    }
+    docs = {
+        **baseline,
+        **{
+            key: {"kind": key[0], "metadata": {"name": key[1]}}
+            for key in ar.BACKUP_RESOURCES
+        },
+    }
+    monkeypatch.setattr(ar, "render", lambda unit: docs)
+    monkeypatch.setattr(
+        ar, "run", lambda *args: yaml.safe_dump_all(baseline.values()).encode()
+    )
+    secrets = {
+        "gemini-ghcr": {".dockerconfigjson": "present"},
+        "gemini-codec": {"token": "present"},
+        "gemini-transfer": {"token": "present"},
+        "gemini-remote": {"bucket": "present", "config": "present"},
+    }
+    live_baseline = {
+        "metadata": {
+            "annotations": {
+                "meta.helm.sh/release-name": "homelab-gemini-studio",
+                "meta.helm.sh/release-namespace": ar.NS,
+                ar.TRACKING: f"homelab-gemini-studio:/ConfigMap:{ar.NS}/gemini-legacy",
+            }
+        }
+    }
+
+    def kube(action, kind, name, *args):
+        assert action == "get"
+        if kind == "secret":
+            return {"data": secrets.get(name, {})}
+        if name == "gemini-federation":
+            return {"data": {"project": "present"}}
+        if name == "gemini-legacy":
+            return live_baseline
+        return None
+
+    monkeypatch.setattr(ar, "kube", kube)
+    with pytest.raises(ValueError, match="Adopt legacy Studio"):
+        ar.snapshot("gemini", True)
+    with pytest.raises(ValueError, match="gemini-recovery-monitor"):
+        ar.snapshot("gemini", False)
+    for secret in ("gemini-recovery-monitor", "gemini-backup-writer"):
+        secrets[secret] = dict.fromkeys(
+            ("bucket", "config", "tls.crt", "tls.key"), "present"
+        )
+    assert {
+        tuple(key) for key in ar.snapshot("gemini", False)["backup_bootstrap"]
+    } == set(ar.BACKUP_RESOURCES)
+    with pytest.raises(ValueError, match="Backup resource missing after"):
+        ar.snapshot("gemini", False, after=True)
+
+
+def test_full_backup_finish_calls_bootstrap_once_after_validating_application(
+    monkeypatch,
+):
+    desired = ar.application("gemini", SHA)
+    before = {
+        "storage": {},
+        "backup_bootstrap": [list(key) for key in ar.BACKUP_RESOURCES],
+    }
+    calls = []
+
+    def kube(action, *args, **kwargs):
+        if action == "apply":
+            calls.append("application")
+        return {"status": {}}
+
+    def api(token, name, payload=None):
+        calls.append("sync" if payload else "auth")
+        return desired
+
+    monkeypatch.setattr(ar, "kube", kube)
+    monkeypatch.setattr(ar, "api", api)
+    monkeypatch.setattr(ar, "healthy", lambda *_: True)
+    monkeypatch.setattr(
+        ar,
+        "snapshot",
+        lambda *args, **kwargs: {"storage": {}} if kwargs.get("after") else before,
+    )
+    monkeypatch.setattr(
+        ar, "bootstrap_full_backup", lambda *_: calls.append("bootstrap")
+    )
+    ar.finish([("gemini", desired, False, before)], "test")
+    assert calls == ["application", "auth", "bootstrap", "sync"]
