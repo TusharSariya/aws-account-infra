@@ -85,7 +85,9 @@ and budget in #444 and review a protected plan for additions only. Supply two
 distinct public CA certificates and exact leaf common names for `web` and
 `recovery`. Both identities default to disabled. The active bucket is separate
 from the existing originals archive and rolling catalog backups. Retain the
-archive, Google federation and MEGA credential paths.
+archive, Google federation and MEGA credential paths. The optional `migration`
+identity and the separate generation leaf are described in the
+[Studio runbook](../../../../../docs/runbooks/gemini-studio.md#generation-leaf).
 
 Use separate Roles Anywhere profiles with 900-second sessions. Enroll the web
 signer through the protected Kubernetes secret path. Give the codec and sync
