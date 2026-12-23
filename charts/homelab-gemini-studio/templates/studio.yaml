@@ -185,6 +185,9 @@ spec:
             - {name: STUDIO_FULL_BACKUP_BYTES, value: {{ $.Values.fullBackup.maxBytes | quote }}}
             - {name: STUDIO_FULL_BACKUP_CONFIG, value: /recovery/recovery-config.json}
             - {name: STUDIO_FULL_BACKUP_LEDGER, value: /recovery-budget/ledger.sqlite}
+            {{- if $.Values.fullBackup.incremental }}
+            - {name: STUDIO_INCREMENTAL_BACKUP, value: "1"}
+            {{- end }}
             {{- end }}
             {{- if $.Values.megaCmd }}
             - {name: STUDIO_LOCAL_STARS, value: "1"}
@@ -201,6 +204,9 @@ spec:
             - {name: MEGA_ENABLED, value: "true"}
           {{- else if $sync }}
             - {name: S3_REGION, value: us-east-1}
+            {{- if and $.Values.fullBackup.enabled $.Values.fullBackup.incremental }}
+            - {name: STUDIO_INCREMENTAL_BACKUP, value: "1"}
+            {{- end }}
             - {name: AWS_CONFIG_FILE, value: /remote/config}
             - {name: AWS_EC2_METADATA_DISABLED, value: "true"}
             {{- if $.Values.megaCmd }}

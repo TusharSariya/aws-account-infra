@@ -135,16 +135,26 @@ failures. Include the existing shared usage and monitor LIST requests within
 the bounds in [the durable storage decision](../plans/gemini-durable-storage.md).
 The active thumbnails alone are about 1.04 GB. Sixty unchanged full captures
 would write about 62.4 GB of thumbnail input before SQLite, chats or drains.
-The current complete tree does not fit an unattended trial. Keep scheduled
-capture disabled against this tree pending a reviewed incremental format or
-evidence that derived media can be excluded and recovered. Do not delete
-retained objects to fit the allocation.
+Use `fullBackup.incremental` only with the reviewed incremental release
+and trial plan. It encrypts bounded chunks separately and reuses an exact
+version only after the sync role confirms its length, checksum, storage
+class and age. Replacements leave older versions available. Estimate the
+first complete capture and the largest changed set from two fenced,
+representative fixtures. A failed size, request, timing or restore gate
+keeps automation disabled. Preserve retained objects.
+
+A synthetic fixture with 1.04 GB of thumbnail input and about 137 MB of chat
+files produced 235 encrypted chunks totaling 1.148 GB. One metadata edit
+reused 234 exact versions and added one 7.30 MB chunk. The local disk-backed
+versioned restore took 4.4 seconds. The modeled trial reserved 1.617 GB.
+Use measured operator captures and real S3 restore timing before activation.
 
 With the legacy app fenced, initialize the reviewed allocation once under
 `recovery-budget/ledger.sqlite` on the active claim, outside the application
-roots. The private tool durably reserves the complete maximum generation
-before streaming and reserves each state marker before upload. Ambiguous
-or failed attempts keep their reservation. Backup-specific S3 calls make
+roots. An incremental trial reserves the generation attempt before version
+checks and the worst-case sizes of all new chunks before the first upload.
+A full capture reserves the complete generation. Both paths reserve each
+state marker before upload. Ambiguous or failed attempts keep the reservation. Backup-specific S3 calls make
 one SDK attempt. A fresh app process opens the existing ledger. Preserve it
 independently across rollbacks and never recreate it to extend a trial.
 
@@ -161,8 +171,11 @@ Provide the control-plane monitor with the dedicated `gemini-recovery-monitor`
 Secret containing `bucket`, a Roles Anywhere `config`, and its credential
 material. Its read-only identity requires `s3:ListBucket` restricted to
 `v1/catalog/full-`, plus `s3:GetObject` restricted to completion and state
-records and `s3:GetObjectVersion` for the exact completion and encrypted
-chunk versions in that prefix. The monitor uses HEAD for encrypted chunks.
+records and `s3:GetObjectVersion` for exact completion and encrypted
+chunk versions under `v1/catalog/full-*` and `v1/catalog/chunk-*`.
+For incremental capture, provision the separately reviewed
+`gemini_archive.verify_incremental_chunks` policy switch. It gives the
+existing sync identity exact-version reads only for incremental ciphertext. The monitor uses HEAD for encrypted chunks.
 It does not need decryption material. Its AWS config uses a
 `[default]` profile and the installed signing helper with explicit
 read-only certificate and key paths under `/recovery-identity`.
@@ -171,7 +184,7 @@ Install the reviewed Prometheus discovery policy and confirm
 private Alertmanager UI. The monitor polls every 30 minutes with at most two
 S3 LIST pages per poll. Account for exact-version HEAD checks as GET-class
 requests. The monitor checks newly referenced chunks and repeats the check
-after six hours, with a maximum of 250 chunks per manifest. Prometheus
+after six hours, with a maximum of 384 chunks per manifest. Prometheus
 separately detects a broken scrape or a stopped poll. The monitor reports a verified quiesced generation as unchanged
 during sleep and alerts before current-version retention expires. Alertmanager
 in this environment has local UI routing.

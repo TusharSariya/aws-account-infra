@@ -146,3 +146,23 @@ def test_full_backup_uses_legacy_claim_and_independent_read_only_monitor():
         render(**{**options, "syncEnabled": False}, fullBackup=full)
     with pytest.raises(subprocess.CalledProcessError):
         render(**options, fullBackup={**full, "recipient": "invalid"})
+
+
+
+def test_incremental_configuration_fences_legacy_backup_and_sync():
+    with pytest.raises(subprocess.CalledProcessError):
+        render(fullBackup={"enabled": False, "incremental": True})
+    docs = render(enabled=True, migration=False, syncEnabled=True, fullBackup={
+        "enabled": True,
+        "incremental": True,
+        "recipient": "age1" + "a" * 58,
+        "maxBytes": "1400000000",
+        "sourceRevision": "1" * 40,
+        "infrastructureRevision": "2" * 40,
+        "configRevision": "3" * 64,
+    })
+    for name in ("gemini-studio", "gemini-sync"):
+        env = docs["Deployment", name]["spec"]["template"]["spec"]["containers"][0]["env"]
+        assert {"name": "STUDIO_INCREMENTAL_BACKUP", "value": "1"} in env
+    compression = docs["Deployment", "gemini-compression"]["spec"]["template"]["spec"]
+    assert "STUDIO_INCREMENTAL_BACKUP" not in str(compression)

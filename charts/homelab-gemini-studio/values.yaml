@@ -23,6 +23,7 @@ resources:
 # and separately provisioned read-only monitoring and recovery identities.
 fullBackup:
   enabled: false
+  incremental: false
   recipient: ""
   maxBytes: ""
   sourceRevision: ""

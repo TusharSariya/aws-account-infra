@@ -1,3 +1,6 @@
+{{- if and .Values.fullBackup.incremental (not .Values.fullBackup.enabled) }}
+{{- fail "Incremental Studio backup requires reviewed full-claim backup settings" }}
+{{- end }}
 {{- if .Values.fullBackup.enabled }}
 {{- $backup := .Values.fullBackup }}
 {{- if or (not .Values.enabled) .Values.migration .Values.portable (not .Values.syncEnabled) }}
