@@ -1,6 +1,7 @@
 """Guarded Helm adoption and explicit SHA-pinned Argo CD releases."""
 
 import argparse
+import copy
 import base64
 import hashlib
 import http.client
@@ -25,6 +26,15 @@ TF = ROOT / "live/kubernetes/homelab"
 NS = "homelab-services"
 REPO = "TusharSariya/aws-account-infra"
 UNITS = {"gemini": "helm_release.gemini[0]", "llm-chat": "helm_release.llm_chat"}
+BACKUP_MONITOR = "gemini-backup-monitor"
+BACKUP_RESOURCES = (
+    ("ConfigMap", "gemini-full-backup"),
+    ("NetworkPolicy", BACKUP_MONITOR),
+    ("Service", BACKUP_MONITOR),
+    ("Deployment", BACKUP_MONITOR),
+)
+BACKUP_MARKER = "homelab.tfdraw.dev/full-backup-bootstrap"
+
 TRACKING = "argocd.argoproj.io/tracking-id"
 
 
@@ -215,6 +225,8 @@ def preview_studio(values_path, artifacts_path, *, review_path=None, plan_path=N
 def render(unit):
     source = application(unit, "0" * 40)["spec"]["source"]
     values = ROOT / source["path"] / source["helm"]["valueFiles"][0]
+    if unit == "gemini":
+        values = gemini_values()
     docs = render_source(source, values)
     rules = next(
         o["rules"]
@@ -236,6 +248,10 @@ def render(unit):
         for n in r["resourceNames"]
         if n.startswith("gemini") == (unit == "gemini")
     }
+    if unit == "gemini" and not yaml.safe_load(values.read_text()).get(
+        "fullBackup", {}
+    ).get("enabled"):
+        allowed.difference_update(BACKUP_RESOURCES)
     require(set(docs) == allowed, "Unexpected or missing chart resources")
     portable = unit == "llm-chat" and cutover.portable(docs)
     for (kind, name), obj in docs.items():
@@ -250,16 +266,26 @@ def render(unit):
             require(options is None, "Resource sync overrides prohibited")
         if kind == "Deployment":
             pod = obj["spec"]["template"]["spec"]
-            require(
-                portable
-                or (
-                    pod["nodeSelector"].get("homelab.tfdraw.dev/worker-role")
-                    == SERVICE_HOST
-                    and pod["nodeSelector"].get("kubernetes.io/hostname")
-                    == service_node()[0]
-                ),
-                "Worker placement changed",
-            )
+            if name == BACKUP_MONITOR:
+                require(
+                    unit == "gemini"
+                    and pod["nodeSelector"]
+                    == {"node-role.kubernetes.io/control-plane": ""}
+                    and obj["spec"]["replicas"] == 1
+                    and pod.get("automountServiceAccountToken") is False,
+                    "Unsafe backup monitor placement",
+                )
+            else:
+                require(
+                    portable
+                    or (
+                        pod["nodeSelector"].get("homelab.tfdraw.dev/worker-role")
+                        == SERVICE_HOST
+                        and pod["nodeSelector"].get("kubernetes.io/hostname")
+                        == service_node()[0]
+                    ),
+                    "Worker placement changed",
+                )
             for c in pod["containers"] + pod.get("initContainers", []):
                 require(
                     re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", c["image"]),
@@ -271,6 +297,43 @@ def render(unit):
 def release_worker(portable):
     """Only a portable deployment follows the active Chat owner."""
     return cutover.owner(kube) if portable else service_node()[0]
+
+
+def backup_bootstrap_object(obj, release):
+    staged = copy.deepcopy(obj)
+    staged["metadata"].setdefault("annotations", {})[BACKUP_MARKER] = release
+    if staged["kind"] == "Deployment":
+        staged["spec"]["replicas"] = 0
+    return staged
+
+
+def bootstrap_full_backup(unit, before):
+    resources = before["backup_bootstrap"]
+    docs = render(unit)
+    release = application(unit, "0" * 40)["metadata"]["name"]
+    # Recheck the entire missing set before creating anything. An interrupted
+    # pass can resume through the same verified, zero-replica staging state.
+    for kind, name in BACKUP_RESOURCES:
+        if [kind, name] in resources:
+            require(
+                kube("get", kind, name, "--ignore-not-found") is None,
+                f"Backup bootstrap identity appeared for {name}",
+            )
+            kube(
+                "create",
+                "--dry-run=server",
+                "-f",
+                "-",
+                obj=backup_bootstrap_object(docs[kind, name], release),
+            )
+    for kind, name in BACKUP_RESOURCES:
+        if [kind, name] in resources:
+            kube(
+                "create",
+                "-f",
+                "-",
+                obj=backup_bootstrap_object(docs[kind, name], release),
+            )
 
 
 def snapshot(unit, adopting, after=False, *, parked_release=False):
@@ -307,28 +370,80 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
                 cutover.grouped_policy(kube)
     retained = run("helm", "get", "manifest", release, "-n", NS)
     old = documents(retained)
-    require(old.keys() == docs.keys(), "Retained Helm inventory differs")
+    full_backup = set(BACKUP_RESOURCES) <= docs.keys()
+    require(
+        not full_backup or not adopting,
+        "Adopt legacy Studio before enabling full backup",
+    )
+    expected_helm = docs.keys() - set(BACKUP_RESOURCES) if full_backup else docs.keys()
+    require(old.keys() == expected_helm, "Retained Helm inventory differs")
     evidence = {"helm": hashlib.sha256(retained).hexdigest(), "storage": {}, "pods": {}}
     if parked:
         evidence.update(parked=parked, grouped=grouped, live_grouped=live_grouped)
+    if full_backup:
+        evidence["backup_bootstrap"] = []
+        evidence["backup_staged"] = []
     for key, obj in docs.items():
         kind, name = key
-        live = kube("get", kind, name)
+        backup_resource = full_backup and key in BACKUP_RESOURCES
+        live = (
+            kube("get", kind, name, "--ignore-not-found")
+            if backup_resource
+            else kube("get", kind, name)
+        )
+        if backup_resource and live is None:
+            require(not after, f"Backup resource missing after synchronization: {name}")
+            evidence["backup_bootstrap"].append([kind, name])
+            continue
         meta = live["metadata"]
         annotations = meta.get("annotations", {})
         require(
-            not meta.get("deletionTimestamp")
-            and not meta.get("ownerReferences")
-            and annotations.get("meta.helm.sh/release-name") == release
-            and annotations.get("meta.helm.sh/release-namespace") == NS,
+            not meta.get("deletionTimestamp") and not meta.get("ownerReferences"),
             f"Unexpected owner for {name}",
         )
         group = obj["apiVersion"].split("/")[0] if "/" in obj["apiVersion"] else ""
         tracking = f"{release}:{group}/{kind}:{NS}/{name}"
-        require(
-            annotations.get(TRACKING) == (None if adopting and not after else tracking),
-            f"Unexpected tracking for {name}",
-        )
+        if backup_resource:
+            require(
+                not meta.get("finalizers")
+                and not annotations.get("meta.helm.sh/release-name")
+                and not annotations.get("meta.helm.sh/release-namespace")
+                and (
+                    annotations.get(TRACKING) == tracking
+                    or (
+                        not after
+                        and not annotations.get(TRACKING)
+                        and annotations.get(BACKUP_MARKER) == release
+                    )
+                ),
+                f"Unexpected backup ownership for {name}",
+            )
+            if not annotations.get(TRACKING):
+                evidence["backup_staged"].append([kind, name])
+                staged = backup_bootstrap_object(obj, release)
+                expected = kube("apply", "--dry-run=server", "-f", "-", obj=staged)
+                require(
+                    live.get("spec") == expected.get("spec")
+                    and live.get("data") == expected.get("data"),
+                    f"Staged backup resource differs: {name}",
+                )
+                if kind == "Deployment":
+                    require(
+                        not kube("get", "pods", "-l", "app=" + name)["items"],
+                        "Untracked backup monitor must stay stopped",
+                    )
+                continue
+        else:
+            require(
+                annotations.get("meta.helm.sh/release-name") == release
+                and annotations.get("meta.helm.sh/release-namespace") == NS,
+                f"Unexpected owner for {name}",
+            )
+            require(
+                annotations.get(TRACKING)
+                == (None if adopting and not after else tracking),
+                f"Unexpected tracking for {name}",
+            )
         if adopting or kind == "PersistentVolumeClaim":
             for field in ("apiVersion", "spec", "data", "automountServiceAccountToken"):
                 require(
@@ -389,6 +504,9 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
                 )
                 continue
             pods = kube("get", "pods", "-l", "app=" + name)["items"]
+            if backup_resource and not after and live["spec"]["replicas"] == 0:
+                require(not pods, "Staged backup monitor must be stopped")
+                continue
             if unit == "llm-chat" and not portable:
                 require(
                     cutover.OWNER
@@ -402,7 +520,7 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
                 )
                 evidence["cutover"] = True
                 continue
-            worker = release_worker(portable)
+            worker = "talos-cp-01" if backup_resource else release_worker(portable)
             require(
                 worker and (not portable or live["spec"]["replicas"] == 1),
                 "Missing Chat owner",
@@ -430,6 +548,9 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
         if unit == "gemini"
         else {"llm-chat-secrets": ["WEBUI_SECRET_KEY", "LITELLM_MASTER_KEY"]}
     )
+    if full_backup:
+        for secret in ("gemini-recovery-monitor", "gemini-backup-writer"):
+            keys[secret] = ["bucket", "config", "tls.crt", "tls.key"]
     if parked:
         keys["llm-chat-storage"] = ["password", "tls.crt", "tls.key", "ca.crt"]
         evidence["chat_credentials"] = {}
@@ -744,10 +865,32 @@ def prepare(private, summary, credentials):
                 continue
             if not changed(unit, paths):
                 continue
+        if (
+            current
+            and unit == "gemini"
+            and not yaml.safe_load(gemini_values().read_text())
+            .get("fullBackup", {})
+            .get("enabled")
+        ):
+            if any(
+                r.get("kind") == "Deployment" and r.get("name") == BACKUP_MONITOR
+                for r in current.get("status", {}).get("resources", [])
+            ):
+                monitor = kube("get", "deployment", BACKUP_MONITOR)
+                require(
+                    monitor["spec"]["replicas"] == 0
+                    and not kube("get", "pods", "-l", "app=" + BACKUP_MONITOR)["items"],
+                    "Stop the backup monitor before disabling FullBackup",
+                )
         before = snapshot(unit, adopting)
         if before.get("grouped"):
             desired = application(unit, sha, grouped=True)
         kube("apply", "--dry-run=server", "-f", "-", ns="argocd", obj=desired)
+        if before.get("backup_bootstrap") or before.get("backup_staged"):
+            require(
+                all(item["actions"] == ["no-op"] for item in summary),
+                "Backup bootstrap requires an empty infrastructure plan",
+            )
         if before.get("cutover") or before.get("parked"):
             require(
                 not pending and all(item["actions"] == ["no-op"] for item in summary),
@@ -766,6 +909,11 @@ def prepare(private, summary, credentials):
     require(
         len(pending) == 1 or not any(b.get("parked") for _, _, _, b in pending),
         "Isolate the parked Chat release",
+    )
+    require(
+        len(pending) == 1
+        or not any(b.get("backup_bootstrap") for _, _, _, b in pending),
+        "Isolate the full backup bootstrap release",
     )
     require(
         credentials["ARGOCD_AUTH_TOKEN"] and credentials["HOMELAB_RELEASE_TOKEN"],
@@ -790,6 +938,9 @@ def finish(pending, token):
                 "Isolate the Chat transfer",
             )
             cutover.migrate(kube, run, render(unit))
+        if "backup_bootstrap" in before:
+            fresh = snapshot(unit, adopting)
+            require(fresh == before, "Backup bootstrap evidence changed")
         if before.get("parked"):
             fresh = snapshot(unit, adopting)
             require(fresh == before, "Chat maintenance evidence changed before sync")
@@ -803,6 +954,8 @@ def finish(pending, token):
             and not live.get("operation"),
             "Refusing unsafe synchronization",
         )
+        if before.get("backup_bootstrap"):
+            bootstrap_full_backup(unit, before)
         api(
             token,
             name,
@@ -879,9 +1032,9 @@ if __name__ == "__main__":
         preview_studio(
             args.portable_values.resolve(),
             args.portable_artifacts.resolve(),
-            review_path=args.portable_review.resolve()
-            if args.portable_review
-            else None,
+            review_path=(
+                args.portable_review.resolve() if args.portable_review else None
+            ),
             plan_path=args.portable_plan.resolve() if args.portable_plan else None,
         )
         print("Portable Studio artifact and manifest preview passed")
