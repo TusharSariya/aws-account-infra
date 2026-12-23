@@ -307,3 +307,31 @@ This one-time copy requires 7,026 live entries, a completed backup and no pendin
 ## Rollback
 
 Hold the primary, disable ingress and drain active work. Stop all cluster writers and snapshot the retained claim before restarting any Mac process. Reconcile post-cutover changes and queued paths in a separate restore copy, including new stars and saved chats. Keep the original Mac copy intact. Verify no web or sync Pod can restart by keeping the release in migration mode with sync and ingress disabled. Restore from the verified copy and enable one Mac writer. Keep the claim and manifests until rollback acceptance.
+
+### Legacy image releases
+
+The protected legacy Recreate release supports one reviewed image update at a
+time under the service-host power hold. Before changing the Argo revision, the
+release checks the healthy current Application and the exact no-op
+infrastructure plan. It verifies that the three ready workload groups belong
+to their existing Deployments and that web and sync each have one ready
+Service endpoint.
+
+The release claims the gateway Lease with a run-owned `parked:` token. It
+requires fresh transport and Studio acknowledgements from the same ready
+gateway pod, with zero active requests, runs, pending work and background
+work. It then fences the gateway Service and waits for its endpoints to clear.
+The coordinator preserves the parked token while the rollout runs. Studio
+remains closed until Argo reports the reviewed revision healthy, the retained
+claim bindings match, the new pods and endpoints pass verification and the
+new web process acknowledges the drain. The release clears only its own token
+and restores only the original selector. The legacy gateway does not count
+passive HTTP reads without the Studio action header. Those responses can be
+interrupted by Recreate. Ensure external MEGA writers are stopped before the
+rollout because this gate verifies the in-cluster sync owner.
+
+On interruption or ambiguous ownership, use the retained power hold for the
+affected workflow run. The Lease's `parked:gemini-release:` prefix includes
+the run ID. Check the recorded Argo operation, gateway Lease owner, fenced
+selector, tracked Deployments and protected bindings before resuming or
+rolling back. Reopen the gateway only after a verified release or rollback.

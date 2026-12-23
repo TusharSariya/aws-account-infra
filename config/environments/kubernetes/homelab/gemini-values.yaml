@@ -7,8 +7,11 @@ expose: true
 syncEnabled: true
 megaCmd: true
 compressionReplicas: 2
-sourceRevision: 7c492cbf34fd9c09e5f67c6c9fd16475304f2392
+fullBackup:
+  enabled: false
+  incremental: false
+sourceRevision: bf3c3c630bcd3c6beba4419d542c288884fd9ffc
 images:
-  web: ghcr.io/tusharsariya/gemini-studio@sha256:cb1fa3d3593208ca781bc36f3dad3ecfc06dcd872e55771c4dc79dad536baf21
-  compression: ghcr.io/tusharsariya/gemini-studio@sha256:372c5f38a57986732eb38fbe5a29ee8f306efa38d529cf5a6c5b7482713becf8
-  sync: ghcr.io/tusharsariya/gemini-studio@sha256:bfefb7dabacb8a5a30d59caeb3dc180efd108cea3c987e9ca420274651e0f67b
+  web: ghcr.io/tusharsariya/gemini-studio@sha256:3f56148eb8d3e8856322d177c1e537d00a407aa59403498e14bb0e19e8578d90
+  compression: ghcr.io/tusharsariya/gemini-studio@sha256:62d3a2a94f469801f299fd7c586a42b6f7a6ca1d9adf8990751bbf88106d24dd
+  sync: ghcr.io/tusharsariya/gemini-studio@sha256:a2abb05f4b8dca62ddda23e2a612477337f4d0379db5517a517898fa230dbbcf
