@@ -20,7 +20,7 @@ from production import check_connection
 from transfer import BUCKET
 
 APP = "homelab-llm-chat"
-RETAINED_COPY = "w02-" + cut.VOLUME
+RETAINED_COPY = cut.RETAINED_COPY
 MINIMUM = {"user": 1, "chat": 5, "chat_message": 64, "config": 1, "file": 3}
 
 
@@ -140,26 +140,10 @@ def container_evidence():
 
 
 def retained_binding():
-    claim = kube("get", "pvc", cut.CLAIM)
-    bound = kube("get", "pv", RETAINED_COPY)
-    source = kube("get", "pv", cut.VOLUME)
-    claim_uid = claim["metadata"]["uid"]
-    require(
-        claim["status"]["phase"] == "Bound"
-        and claim["spec"]["volumeName"] == RETAINED_COPY
-        and bound["status"]["phase"] == "Bound"
-        and source["status"]["phase"] == "Released"
-        and all(
-            pv["spec"]["persistentVolumeReclaimPolicy"] == "Retain"
-            and pv["spec"]["claimRef"]["namespace"] == cut.NS
-            and pv["spec"]["claimRef"]["name"] == cut.CLAIM
-            for pv in (bound, source)
-        )
-        and bound["spec"]["claimRef"]["uid"] == claim_uid
-        and source["spec"]["claimRef"]["uid"] != claim_uid,
-        "Retained Chat copy or fenced original binding changed",
-    )
-    return [claim_uid, bound["metadata"]["uid"], source["metadata"]["uid"]]
+    try:
+        return cut.retained_binding(kube)
+    except ValueError as exc:
+        raise VerificationError(str(exc)) from exc
 
 
 def serving_topology(worker):

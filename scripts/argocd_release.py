@@ -296,9 +296,7 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
                     {
                         "key": "kubernetes.io/hostname",
                         "operator": "In",
-                        "values": [
-                            cutover.SOURCE if unit == "llm-chat" else service_node()[0]
-                        ],
+                        "values": [cutover.TARGET if parked else service_node()[0]],
                     }
                     in t.get("matchExpressions", [])
                     for t in terms
@@ -311,6 +309,10 @@ def snapshot(unit, adopting, after=False, *, parked_release=False):
                 spec["volumeName"],
                 volume["metadata"]["uid"],
             ]
+            if parked:
+                evidence["storage"]["chat_retained_binding"] = cutover.retained_binding(
+                    kube
+                )
         if parked and after and kind == "Service" and name in cutover.NAMES:
             require(
                 live["spec"]["selector"] == obj["spec"]["selector"]

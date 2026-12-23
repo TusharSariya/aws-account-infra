@@ -18,6 +18,7 @@ SOURCE = "talos-worker-01"
 TARGET = "talos-worker-02"
 CLAIM = "open-webui-data"
 VOLUME = "pvc-b00b4463-0fff-4b34-bfa8-ee3302e6837c"
+RETAINED_COPY = "w02-" + VOLUME
 RECEIPT = "llm-chat-frozen-backup"
 NAMES = ("litellm", "open-webui")
 QUEUE = "kueue.x-k8s.io/queue-name"
@@ -213,6 +214,29 @@ def parked(kube, deployments):
             name: dep["metadata"]["uid"] for name, dep in deployments.items()
         },
     }
+
+
+def retained_binding(kube):
+    claim = kube("get", "pvc", CLAIM)
+    bound = kube("get", "pv", RETAINED_COPY)
+    source = kube("get", "pv", VOLUME)
+    claim_uid = claim["metadata"]["uid"]
+    check(
+        claim["status"]["phase"] == "Bound"
+        and claim["spec"]["volumeName"] == RETAINED_COPY
+        and bound["status"]["phase"] == "Bound"
+        and source["status"]["phase"] == "Released"
+        and all(
+            pv["spec"]["persistentVolumeReclaimPolicy"] == "Retain"
+            and pv["spec"]["claimRef"]["namespace"] == NS
+            and pv["spec"]["claimRef"]["name"] == CLAIM
+            for pv in (bound, source)
+        )
+        and bound["spec"]["claimRef"]["uid"] == claim_uid
+        and source["spec"]["claimRef"]["uid"] != claim_uid,
+        "Retained Chat copy or fenced original binding changed",
+    )
+    return [claim_uid, bound["metadata"]["uid"], source["metadata"]["uid"]]
 
 
 def clear_parked_pin(kube, evidence):

@@ -887,17 +887,17 @@ def test_snapshot_checks_real_parked_chart_inventory(monkeypatch, parked_chat, g
             obj["spec"]["replicas"] = 0
             obj["status"] = {"observedGeneration": 2}
         if kind == "PersistentVolumeClaim":
-            obj["spec"]["volumeName"] = cut.VOLUME
+            obj["spec"]["volumeName"] = cut.RETAINED_COPY
             obj["status"] = {"phase": "Bound"}
         objects["get", kind, name] = obj
         objects["get", kind.lower(), name] = obj
 
-    objects["get", "pv", cut.VOLUME] = {
+    objects["get", "pv", cut.RETAINED_COPY] = {
         "metadata": {"uid": "retained-volume"},
         "spec": {
             "storageClassName": "worker-local-retain",
             "persistentVolumeReclaimPolicy": "Retain",
-            "claimRef": {"uid": cut.CLAIM},
+            "claimRef": {"uid": cut.CLAIM, "namespace": ar.NS, "name": cut.CLAIM},
             "nodeAffinity": {
                 "required": {
                     "nodeSelectorTerms": [
@@ -906,7 +906,7 @@ def test_snapshot_checks_real_parked_chart_inventory(monkeypatch, parked_chat, g
                                 {
                                     "key": "kubernetes.io/hostname",
                                     "operator": "In",
-                                    "values": [cut.SOURCE],
+                                    "values": [cut.TARGET],
                                 }
                             ]
                         }
@@ -915,6 +915,19 @@ def test_snapshot_checks_real_parked_chart_inventory(monkeypatch, parked_chat, g
             },
         },
         "status": {"phase": "Bound"},
+    }
+    objects["get", "pvc", cut.CLAIM] = live["PersistentVolumeClaim", cut.CLAIM]
+    objects["get", "pv", cut.VOLUME] = {
+        "metadata": {"uid": "original-volume"},
+        "spec": {
+            "persistentVolumeReclaimPolicy": "Retain",
+            "claimRef": {
+                "uid": "released-claim",
+                "namespace": ar.NS,
+                "name": cut.CLAIM,
+            },
+        },
+        "status": {"phase": "Released"},
     }
     for name, keys in {
         "llm-chat-secrets": ["WEBUI_SECRET_KEY", "LITELLM_MASTER_KEY"],
@@ -930,13 +943,24 @@ def test_snapshot_checks_real_parked_chart_inventory(monkeypatch, parked_chat, g
 
     policy_checks = []
     monkeypatch.setattr(ar, "render", lambda unit: desired)
-    monkeypatch.setattr(ar, "run", lambda *args: yaml.safe_dump_all(split.values()).encode())
+    monkeypatch.setattr(
+        ar, "run", lambda *args: yaml.safe_dump_all(split.values()).encode()
+    )
     monkeypatch.setattr(ar, "kube", kube)
     monkeypatch.setattr(cut, "grouped_policy", lambda k: policy_checks.append(k))
     evidence = ar.snapshot(
         "llm-chat", False, after=not grouped, parked_release=not grouped
     )
     assert evidence["grouped"] == grouped
-    assert evidence["storage"][cut.CLAIM] == [cut.CLAIM, cut.VOLUME, "retained-volume"]
+    assert evidence["storage"][cut.CLAIM] == [
+        cut.CLAIM,
+        cut.RETAINED_COPY,
+        "retained-volume",
+    ]
+    assert evidence["storage"]["chat_retained_binding"] == [
+        cut.CLAIM,
+        "retained-volume",
+        "original-volume",
+    ]
     assert evidence["parked"]["deployments"] == dict(zip(cut.NAMES, cut.NAMES))
     assert len(policy_checks) == int(grouped)

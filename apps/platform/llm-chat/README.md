@@ -260,8 +260,10 @@ application change to set `groupedAdmission: true`.
    and `homelab.tfdraw.dev/chat-parked-ack` to equal the current token.
 3. Run the SHA-pinned protected release with an empty infrastructure plan.
    It verifies the parked fence, writer identities, existing Helm and Argo
-   ownership and retained PVC before and after sync. It leaves ingress fenced
-   and the Deployments parked. The original importer is excluded.
+   ownership and retained PVC before and after sync. The worker 02 copy is
+   Bound with reclaim policy Retain. The original worker 01 PV is separately
+   Released with reclaim policy Retain. It leaves ingress fenced and the
+   Deployments parked. The original importer is excluded.
 4. Verify the protected release succeeded before clearing the Lease token and
    restoring the original gateway Service selector. A fresh private browser
    navigation should create one interactive Workload. Observe its assigned
