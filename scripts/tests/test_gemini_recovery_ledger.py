@@ -191,6 +191,9 @@ def test_disabled_ledger_observation_uses_shared_template_guard(tmp_path, monkey
     ar, studio = LEDGER["ar"], LEDGER["studio"]
     values = yaml.safe_load(ar.gemini_values().read_text())
     values["fullBackup"] = {"enabled": False, "incremental": False}
+    # Initialization ran once, for this release. The tool refuses later ones.
+    values["sourceRevision"] = LEDGER["SOURCE"]
+    values["images"]["web"] = LEDGER["IMAGE"]
     path = tmp_path / "disabled.yaml"
     path.write_text(yaml.safe_dump(values))
     monkeypatch.setattr(ar, "gemini_values", lambda: path)
