@@ -138,6 +138,10 @@ spec:
   template:
     metadata:
       labels: {app: {{ $app }}}
+      {{- if and $web $.Values.fullBackup.enabled }}
+      annotations:
+        homelab.tfdraw.dev/full-backup-config: {{ dict "source_revision" $.Values.fullBackup.sourceRevision "infrastructure_revision" $.Values.fullBackup.infrastructureRevision "config_revision" $.Values.fullBackup.configRevision | toJson | sha256sum }}
+      {{- end }}
     spec:
       {{- if $web }}
       serviceAccountName: gemini-studio
