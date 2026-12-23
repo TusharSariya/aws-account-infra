@@ -72,15 +72,25 @@ filesystem protections in place.
 
 ## Activation
 
-1. Use a fresh protected management plan from the exact intended revision.
-   Verify the already deployed alias-aware coordinator image, Kueue
-   0.19.6, host identities, the normal protected apply runner and absence
+1. Verify the ready `retained-host-coordinator` Pod uses the reviewed
+   alias-aware image. The coordinator image pinned in #550 contains
+   protected flavor accounting and the standalone quota partitioner.
+   If the active image predates this support, use a protected management
+   plan that changes only the image while the existing queue shapes are
+   still in place. The management configuration applies the queue before
+   the coordinator when both releases change. Verify the replacement
+   writer is ready, has loaded its configuration and has restored the
+   current quota and admission check before planning the alias stage.
+   Use a fresh protected plan from the exact intended revision. Verify
+   Kueue 0.19.6, host identities, the protected apply runner and absence
    of competing deployments. Quiesce producer submissions and wait for
    active work before structural changes. Apply the alias-only stage with
    an empty reserve, StrictFIFO and the native Job gate still closed.
-   Check protected aliases are zero, standard quota and normal admission
-   recover, policy type-check warnings are empty, no new preemption is
-   enabled, and the registry/data/Chat/Studio services stay healthy.
+   Wait for the coordinator rollout and Kueue to observe the current
+   queue generation. Check both protected aliases are zero for all four
+   resources, standard quota and normal admission recover, policy
+   type-check warnings are empty, preemption remains disabled, and the
+   registry/data/Chat/Studio services stay healthy.
 2. Before assigning protected quota, review workloads admitted under the
    previous limits. Wait for any reservation that would exceed its new
    standard ceiling. Verify a genuine approved app opts into the exact
@@ -95,7 +105,11 @@ filesystem protections in place.
    prerequisites before changing their application releases. Keep the
    current writer and StrictFIFO for this phase.
 3. Adopt shared quota in a separate drained maintenance window after the
-   aging actuator tests and rollback rehearsal. Stop new producers,
+   aging actuator tests and rollback rehearsal. Before enabling a reviewed
+   Deployment, publish and verify a coordinator image containing its UID
+   handoff code and pin it through a separate protected management plan.
+   Confirm the new writer runs with the current standalone queue before
+   planning Cohort adoption. Stop new producers,
    including native dispatch. Hold `homelab-compute` using `Hold`, leave any
    running reservation to finish, and confirm Kueue observes the hold.
    Pause the standalone writer through the reviewed coordinator mode
