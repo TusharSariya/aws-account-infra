@@ -1,0 +1,126 @@
+{{- /* Scheduled PostgreSQL recovery points. Separate from Studio: nothing
+waits for it and it never wakes a worker. */}}
+{{- if .Values.portableBackup.enabled }}
+{{- $backup := .Values.portableBackup }}
+{{- if or (not .Values.enabled) (not .Values.portable) }}
+{{- fail "Portable backup requires the portable Studio release" }}
+{{- end }}
+{{- if not (regexMatch "^ghcr[.]io/tusharsariya/gemini-studio@sha256:[a-f0-9]{64}$" (toString $backup.image)) }}
+{{- fail "Pin a private web image digest for the portable backup" }}
+{{- end }}
+{{- if not (regexMatch "^age1[a-z0-9]{58}$" (toString $backup.recipient)) }}
+{{- fail "Supply the public age recovery recipient for the portable backup" }}
+{{- end }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gemini-portable-backup-ledger
+  annotations:
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  storageClassName: laptop-local-retain
+  volumeName: laptop-gemini-portable-backup
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 512Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gemini-portable-backup}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: gemini-portable-backup}}
+  template:
+    metadata: {labels: {app: gemini-portable-backup}}
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets: [{name: gemini-ghcr}]
+      nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        # A recursive group change would widen the private ledger directory.
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: backup
+          image: {{ $backup.image | quote }}
+          command: [node, --import, tsx, cluster/portable-backup.ts, serve]
+          env:
+            - {name: NODE_OPTIONS, value: --max-old-space-size=512}
+            - {name: STUDIO_PORTABLE_BACKUP_RECIPIENT, value: {{ $backup.recipient | quote }}}
+            - {name: STUDIO_PORTABLE_BACKUP_VERIFY_IDENTITY_FILE, value: /custody/verify.agekey}
+            - {name: STUDIO_PORTABLE_BACKUP_LEDGER_KEY_FILE, value: /custody/ledger.key}
+            - {name: STUDIO_PORTABLE_BACKUP_LEDGER, value: /ledger/state/ledger.sqlite}
+            - {name: STUDIO_PORTABLE_BACKUP_DATABASE_URL_FILE, value: /database/url}
+            - {name: STUDIO_DATABASE_CA_FILE, value: /database/ca.crt}
+            - name: STUDIO_BACKUP_BUCKET
+              valueFrom: {secretKeyRef: {name: gemini-portable-backup-writer, key: bucket}}
+            - {name: STUDIO_BACKUP_AWS_REGION, value: us-east-1}
+            - {name: STUDIO_BACKUP_AWS_CONFIG, value: /writer/config}
+            - {name: STUDIO_BACKUP_VERIFIER_AWS_CONFIG, value: /verifier/config}
+            - {name: AWS_EC2_METADATA_DISABLED, value: "true"}
+          ports: [{name: metrics, containerPort: 8080}]
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: ledger, mountPath: /ledger}
+            - {name: custody, mountPath: /custody, readOnly: true}
+            - {name: database, mountPath: /database, readOnly: true}
+            - {name: writer, mountPath: /writer, readOnly: true}
+            - {name: verifier, mountPath: /verifier, readOnly: true}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 50m, memory: 192Mi, ephemeral-storage: 256Mi}
+            limits: {cpu: 500m, memory: 768Mi, ephemeral-storage: 512Mi}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 256Mi}
+        - name: ledger
+          persistentVolumeClaim: {claimName: gemini-portable-backup-ledger}
+        - name: custody
+          secret: {secretName: gemini-portable-backup-custody, defaultMode: 0440}
+        - name: database
+          secret: {secretName: gemini-portable-backup-database, defaultMode: 0440}
+        - name: writer
+          secret: {secretName: gemini-portable-backup-writer, defaultMode: 0440}
+        - name: verifier
+          secret: {secretName: gemini-portable-backup-verifier, defaultMode: 0440}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gemini-portable-backup
+  labels: {app: gemini-portable-backup}
+spec:
+  selector: {app: gemini-portable-backup}
+  ports: [{name: metrics, port: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: gemini-portable-backup}
+spec:
+  podSelector: {matchLabels: {app: gemini-portable-backup}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+          podSelector: {matchLabels: {app: prometheus}}
+      ports: [{port: 8080, protocol: TCP}]
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+      ports: [{port: 443, protocol: TCP}, {port: 5432, protocol: TCP}]
+{{- end }}

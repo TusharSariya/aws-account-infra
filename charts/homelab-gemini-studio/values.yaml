@@ -54,3 +54,11 @@ fullBackup:
   sourceRevision: ""
   infrastructureRevision: ""
   configRevision: ""
+
+# Scheduled PostgreSQL recovery points on the always-on node. Enable only with
+# the portable release, the ledger volume, the delivered Secrets and the
+# separately provisioned writer and verifier identities.
+portableBackup:
+  enabled: false
+  image: ""
+  recipient: ""
