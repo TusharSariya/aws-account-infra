@@ -16,11 +16,16 @@ def pod(owner, phase='Running'):
             'status': {'phase': phase}}
 
 
-def test_management_plan_accepts_running_jobs_and_listeners():
-    nodes = [{'metadata': {'name': name}, 'status': {
-        'allocatable': {'cpu': '64', 'memory': '256Gi'},
+def observed_nodes():
+    allocatable = {'cpu': '64', 'memory': '256Gi', 'ephemeral-storage': '2Ti', 'pods': '110'}
+    return [{'metadata': {'name': name}, 'status': {
+        'allocatable': allocatable.copy(),
         'conditions': [{'type': 'Ready', 'status': 'True'}]}}
         for name in ('talos-cp-01', 'talos-worker-01', 'talos-worker-02')]
+
+
+def test_management_plan_accepts_running_jobs_and_listeners():
+    nodes = observed_nodes()
     def run(command, *args):
         if 'nodes' in command:
             return json.dumps({'items': nodes})
@@ -29,6 +34,24 @@ def test_management_plan_accepts_running_jobs_and_listeners():
         return b''
     with patch.object(ci, 'run', side_effect=run):
         assert ci.management_preflight(['kubectl'])['talos-worker-01']['ready']
+
+
+@pytest.mark.parametrize('scratch', [None, '1Gi'])
+def test_management_plan_rejects_unknown_or_reduced_worker_storage(scratch):
+    nodes = observed_nodes()
+    allocatable = nodes[1]['status']['allocatable']
+    if scratch is None:
+        del allocatable['ephemeral-storage']
+    else:
+        allocatable['ephemeral-storage'] = scratch
+
+    def run(command, *args):
+        return json.dumps({'items': nodes}) if 'nodes' in command else b''
+
+    with patch.object(ci, 'run', side_effect=run), pytest.raises(
+        ValueError, match='talos-worker-01 reviewed ephemeral-storage profile'
+    ):
+        ci.management_preflight(['kubectl'])
 
 
 def test_apply_idle_guard_ignores_listeners_but_rejects_running_and_gated_jobs():
