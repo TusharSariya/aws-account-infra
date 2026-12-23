@@ -3,7 +3,7 @@
 import uuid
 from contextlib import nullcontext
 
-from . import placement
+from . import placement, studio
 from .chat import APPLICATIONS, GATEWAY, NAMESPACE, parked
 from .config import INVENTORY
 from .policy import AWAKE_ONLY, NODES, PLATFORM
@@ -14,6 +14,8 @@ from .roles import SERVICE_HOST
 ORDER = [
     "gemini-compression",
     "gemini-sync",
+    studio.SYNC,
+    studio.GENERATION,
     "gemini-studio",
     "open-webui",
     "litellm",
@@ -132,11 +134,19 @@ class Platform:
                 {"resource": "deployments", "object": d, "portable": True}
                 for d in portable.values()
             )
+        studio_items = studio.deployments(objects)
+        if studio_items and studio.owner(objects) == host:
+            record["objects"].extend(
+                {"resource": "deployments", "object": item, "studio": True}
+                for item in studio_items.values()
+            )
         if host == SERVICE_HOST:
             for resource in ["deployments", "statefulsets"]:
                 for obj in objects[resource]:
                     m = obj["metadata"]
-                    if portable and placement.member(m):
+                    if (portable and placement.member(m)) or (
+                        studio_items and studio.member(m)
+                    ):
                         continue
                     if (m["namespace"], m["name"]) in PLATFORM and (
                         resource == "deployments"
@@ -401,6 +411,8 @@ class Platform:
                 or placement.owner(objects) != host
             ):
                 entries = {k: e for k, e in entries.items() if not e.get("portable")}
+        # Studio reconciles its own replicas after live owner verification.
+        entries = {k: entry for k, entry in entries.items() if not entry.get("studio")}
         # Start every independent chain before waiting on any one service.
         # Reconciliation observes readiness without a serial 20-second wait per
         # component. UID/CAS guards and the journal remain authoritative.

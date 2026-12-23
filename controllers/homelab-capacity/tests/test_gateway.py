@@ -934,12 +934,14 @@ def test_warm_chat_navigation_does_not_extend_idle_and_drain_rejects_writes():
         backend.server_close()
 
 
-def test_studio_access_precedes_wake_and_passive_polls_do_not_wake():
+@pytest.mark.parametrize("portable", [False, True])
+def test_studio_access_precedes_wake_and_passive_polls_do_not_wake(portable):
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     server = gateway(probe.getsockname())
     server.chat_policy = True
     server.studio_login = "owner@example.com"
+    server.portable_studio = portable
     server.activity.chat_drain = ""
     try:
         def request(method, path, **headers):
@@ -958,6 +960,9 @@ def test_studio_access_precedes_wake_and_passive_polls_do_not_wake():
         assert request("GET", "/_power/chat-activity", **owner)[0] == 404
         assert request("GET", "/api/images/library/stars", **owner)[0] == 503
         assert request("GET", "/ready", **owner)[0] == 503
+        if portable:
+            assert request("GET", "/api/images/library/stars", **owner, **{"X-Studio-Action": "1"})[0] == 503
+            assert request("POST", "/api/chat/stream", **owner, **{"Tailscale-User-Tags": "tag:non-owner"})[0] == 403
         assert server.activity.begins == 0
         assert request("GET", "/", Accept="text/html", **owner) == (503, "10")
         assert request("GET", "/api/images/library", **owner, **{"X-Studio-Action":"1"}) == (503, None)

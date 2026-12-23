@@ -4,7 +4,7 @@ Only explicitly registered background controllers are quiescible. Unknown pods,
 unfinished jobs, and missing observations prevent automatic host retirement.
 """
 
-from . import placement
+from . import placement, studio
 from .chat import APPLICATIONS
 from .kueue import dependencies
 from .roles import SERVICE_HOST
@@ -54,7 +54,7 @@ def housekeeping_jobs(objects):
     }
 
 
-def classify(host, objects, *, verified_ai_idle=False):
+def classify(host, objects, *, verified_ai_idle=False, portable_studio_off=False):
     """Input is a complete API snapshot, not an eventually-empty partial list."""
     required = {"pods", "replicasets", "jobs", "workloads", "backups", "applications"}
     if not required <= objects.keys():
@@ -73,8 +73,24 @@ def classify(host, objects, *, verified_ai_idle=False):
         and p["metadata"].get("labels", {}).get("app") == "ai-runtime"
         and not done(p)
     }
+    studio_items = studio.deployments(objects)
+    studio_owners = {
+        (item["metadata"]["uid"], "Deployment") for item in studio_items.values()
+    }
+    if studio_items and portable_studio_off:
+        studio_owners.update(
+            (pod["metadata"]["uid"], "Pod")
+            for name in studio_items
+            for pod in studio.pods(objects, name)
+        )
     for workload in objects["workloads"]:
         parent = owner(workload)
+        if (
+            portable_studio_off
+            and parent
+            and (parent["uid"], parent["kind"]) in studio_owners
+        ):
+            continue  # The independently fenced Studio owner controls cold wake.
         ai = (
             workload["metadata"]["namespace"] == "homelab-models"
             and parent
@@ -184,6 +200,16 @@ def classify(host, objects, *, verified_ai_idle=False):
             if placement.owner(objects) == host:
                 continue
             blockers.append("Chat placement mismatch")
+            continue
+        if (
+            parent
+            and parent["kind"] == "Deployment"
+            and studio.member({"namespace": ns, "name": parent["name"]})
+            and studio_items
+        ):
+            if studio.owner(objects) == host:
+                continue
+            blockers.append("Studio placement mismatch")
             continue
         if host == SERVICE_HOST and parent:
             if (

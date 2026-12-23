@@ -96,6 +96,34 @@ class CacheTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'quota'): verify_cache_storage(*args, now=100)
         with self.assertRaises(ValueError): verify_cache_storage(*self.fixture(), now=200)
 
+    def test_project_usage_does_not_block_preflight(self):
+        guest, physical, volumes, config, pvs = self.fixture()
+        for percent in (80, 99.9, 100):
+            for name in volumes:
+                guest['cache.' + name]['used_percent'] = percent
+            with self.subTest(percent=percent):
+                self.assertEqual(verify_cache_storage(guest, physical, volumes, config, pvs, now=100)['cache_bytes'],
+                                 str(64 * 1024**3))
+
+    def test_project_telemetry_must_still_be_valid(self):
+        for field, value in (('used_percent', -1), ('used_percent', 101), ('used_percent', float('nan')),
+                             ('used_percent', '85'), ('used_percent', True), ('used_percent', None),
+                             ('identity', 'wrong'), ('healthy', False), ('measured_at', 9), ('measured_at', 101)):
+            with self.subTest(field=field, value=value):
+                args = self.fixture()
+                args[0]['cache.blobs'][field] = value
+                with self.assertRaisesRegex(ValueError, 'sample required: cache.blobs'):
+                    verify_cache_storage(*args, now=100)
+
+    def test_filesystem_and_thin_pool_keep_the_eighty_percent_gate(self):
+        for source, name in ((0, 'filesystem.bytes'), (0, 'filesystem.inodes'),
+                             (1, 'pool.data'), (1, 'pool.metadata')):
+            with self.subTest(name=name):
+                args = self.fixture()
+                args[source][name]['used_percent'] = 80
+                with self.assertRaisesRegex(ValueError, 'below 80%'):
+                    verify_cache_storage(*args, now=100)
+
     def test_chart_has_separate_bounded_services_and_no_host_mount(self):
         volumes = self.fixture()[2]
         docs = [x for x in yaml.safe_load_all(subprocess.check_output(

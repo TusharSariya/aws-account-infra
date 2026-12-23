@@ -138,7 +138,7 @@ spec:
             - {name: CLIENT_KEEPALIVE_SECONDS, value: {{ .clientKeepaliveSeconds | default "30.0" | quote }}}
             - {name: UPSTREAM_POOL_MAX_IDLE, value: {{ .upstreamPoolMaxIdle | default 32 | quote }}}
             - {name: UPSTREAM_POOL_IDLE_SECONDS, value: {{ .upstreamPoolIdleSeconds | default "4.0" | quote }}}
-{{- if eq (.activityPolicy | default "") "gemini-studio" }}
+{{- if has (.activityPolicy | default "") (list "gemini-studio" "gemini-studio-portable") }}
             - name: STUDIO_LOGIN
               valueFrom: {secretKeyRef: {name: gemini-access, key: login}}
 {{- end }}

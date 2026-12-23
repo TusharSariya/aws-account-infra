@@ -135,6 +135,12 @@ rules:
     resources: [deployments]
     resourceNames: [open-webui, litellm, gemini-studio, gemini-compression, gemini-sync]
     verbs: [patch]
+{{- if .Values.coordinator.studioPlacement }}
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [gemini-generation, gemini-sync-owner]
+    verbs: [patch]
+{{- end }}
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     resourceNames: [llm-chat-gateway, gemini-gateway]

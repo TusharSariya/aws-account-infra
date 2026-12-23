@@ -31,7 +31,8 @@ spec:
     - name: app
       expression: "'app' in variables.labels ? variables.labels['app'] : ''"
     - name: interactive
-      expression: "variables.app in ['open-webui', 'litellm', 'gemini-studio', 'gemini-generation']"
+      expression: >-
+        variables.app in {{ include "homelab-queue.interactive-apps" $ }}
     - name: expectedQueue
       expression: "variables.interactive ? 'homelab-interactive' : 'homelab-background'"
     - name: expectedPriority
@@ -58,11 +59,21 @@ spec:
       expression: "has(object.spec.template.metadata.annotations) ? object.spec.template.metadata.annotations : {}"
     # The Deployment webhook can materialize only these two Kueue markers
     # on the first startup of a previously stopped template.
-    - name: chatStartup
+    - name: studioStartup
+      expression: >-
+        request.operation == 'UPDATE' && object.metadata.name == variables.app &&
+        variables.app in ['gemini-studio', 'gemini-generation']
+    - name: ownerLabel
+      expression: >-
+        variables.studioStartup ? 'homelab.tfdraw.dev/gemini-studio-owner' : 'homelab.tfdraw.dev/llm-chat-owner'
+    - name: studioFenceKeys
+      expression: >-
+        ['homelab.tfdraw.dev/gemini-owner-generation', 'homelab.tfdraw.dev/gemini-previous-generation']
+    - name: ownerStartup
       expression: >-
         request.operation == 'UPDATE' &&
         request.userInfo.username == 'system:serviceaccount:homelab-platform:retained-host-coordinator' &&
-        object.metadata.name == 'open-webui' && variables.app == 'open-webui' &&
+        ((object.metadata.name == 'open-webui' && variables.app == 'open-webui') || variables.studioStartup) &&
         oldObject.spec.replicas == 0 && object.spec.replicas == 1 &&
         has(oldObject.metadata.labels) && variables.metadataLabels == oldObject.metadata.labels &&
         dyn(object.spec.template.metadata).all(k, k in ['labels', 'annotations'] ||
@@ -72,19 +83,25 @@ spec:
         variables.labels.all(k, k in variables.oldTemplateLabels ||
           (k == 'kueue.x-k8s.io/managed' && variables.labels[k] == 'true')) &&
         variables.oldTemplateAnnotations.all(k,
-          k in variables.templateAnnotations && variables.templateAnnotations[k] == variables.oldTemplateAnnotations[k]) &&
+          (variables.studioStartup && k in variables.studioFenceKeys) ||
+          (k in variables.templateAnnotations && variables.templateAnnotations[k] == variables.oldTemplateAnnotations[k])) &&
         variables.templateAnnotations.all(k, k in variables.oldTemplateAnnotations ||
+          (variables.studioStartup && k in variables.studioFenceKeys) ||
           (k == 'kueue.x-k8s.io/pod-suspending-parent' && variables.templateAnnotations[k] == 'deployment')) &&
+        (!variables.studioStartup || variables.studioFenceKeys.all(k,
+          k in variables.templateAnnotations &&
+          ((k == 'homelab.tfdraw.dev/gemini-previous-generation' && variables.templateAnnotations[k] == '') ||
+           variables.templateAnnotations[k].matches('^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$')))) &&
         has(object.spec.template.spec.nodeSelector) && has(oldObject.spec.template.spec.nodeSelector) &&
         'kubernetes.io/hostname' in object.spec.template.spec.nodeSelector &&
         object.spec.template.spec.nodeSelector == {
-          'homelab.tfdraw.dev/stateless-compute': 'true', 'homelab.tfdraw.dev/llm-chat-owner': 'true',
+          'homelab.tfdraw.dev/stateless-compute': 'true', string(variables.ownerLabel): 'true',
           'kubernetes.io/hostname': string(object.spec.template.spec.nodeSelector['kubernetes.io/hostname'])} &&
         oldObject.spec.template.spec.nodeSelector.all(k,
           k == 'kubernetes.io/hostname' ||
           (k in object.spec.template.spec.nodeSelector &&
            oldObject.spec.template.spec.nodeSelector[k] == object.spec.template.spec.nodeSelector[k])) &&
-        ['homelab.tfdraw.dev/stateless-compute', 'homelab.tfdraw.dev/llm-chat-owner'].all(k,
+        ['homelab.tfdraw.dev/stateless-compute', string(variables.ownerLabel)].all(k,
           k in oldObject.spec.template.spec.nodeSelector && oldObject.spec.template.spec.nodeSelector[k] == 'true') &&
         object.spec.template.spec.nodeSelector['kubernetes.io/hostname'] in ['talos-worker-01', 'talos-worker-02'] &&
         size(dyn(object.spec)) == size(dyn(oldObject.spec)) &&
@@ -129,8 +146,8 @@ spec:
           has(oldObject.metadata.labels) && variables.queueKeys.all(k,
             (k in variables.metadataLabels) == (k in oldObject.metadata.labels) &&
             (!(k in variables.metadataLabels) || variables.metadataLabels[k] == oldObject.metadata.labels[k]))) ||
-         variables.release || variables.chatStartup))
-      message: Only a trusted release or the fenced Chat startup may change a queued Deployment template.
+         variables.release || variables.ownerStartup))
+      message: Only a trusted release or the fenced application startup may change a queued Deployment template.
     - expression: >-
         !variables.wasQueued || variables.queued ||
         (variables.release && oldObject.spec.replicas == 0 && object.spec.replicas == 0)
