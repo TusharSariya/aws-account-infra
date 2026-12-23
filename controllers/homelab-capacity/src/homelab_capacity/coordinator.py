@@ -8,7 +8,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import chat, placement
+from . import chat, placement, studio
 from .capacity import verify, verify_storage
 from .config import INVENTORY, load
 from .effective import effective
@@ -180,6 +180,15 @@ class Coordinator:
             host + "-command-result.json", {"id": request["id"], "action": action}
         )
 
+    def application_route(self, gateway, objects):
+        if studio.enabled(gateway):
+            if not studio.deployments(objects):
+                raise RetryObservation(
+                    "Portable Studio gateway requires portable Deployments"
+                )
+            return studio.owner(objects)
+        return placement.route(gateway, objects)
+
     def observation(self, host, objects):
         registration = INVENTORY[host]
         node = next(
@@ -285,12 +294,16 @@ class Coordinator:
                     and 0 <= time.time() - sources[name].get("at", 0) <= 15
                     for name in ["ollama", "odysseus"]
                 )
-        demand, blockers = classify(host, objects, verified_ai_idle=ai_idle)
+        demand, blockers = classify(
+            host, objects, verified_ai_idle=ai_idle, portable_studio_off=power == "off"
+        )
 
         chat_activity = None
         applications = {}
         registered = {
-            g["name"] for g in self.config.get("gateways", []) if chat.enabled(g)
+            g["name"]
+            for g in self.config.get("gateways", [])
+            if chat.enabled(g) or studio.enabled(g)
         }
         if host == SERVICE_HOST:
             for name, workloads in chat.REGISTRY.items():
@@ -301,7 +314,7 @@ class Coordinator:
                 ):
                     blockers.append("Application activity policy is missing: " + name)
         for gateway in self.config.get("gateways", []):
-            if placement.route(gateway, objects) != host:
+            if self.application_route(gateway, objects) != host:
                 continue
             lease = next(
                 (
@@ -335,14 +348,25 @@ class Coordinator:
                 if active < 0:
                     raise ValueError("Invalid activity")
                 # Portable wake selection must run before asking the old owner to boot.
+                if studio.enabled(gateway) and power == "off":
+                    continue  # Studio placement owns cold wake and fenced failover.
                 if gateway["name"] == chat.GATEWAY and placement.deployments(objects):
                     if power == "on" and self.journal.read(placement.INTENT, {}):
                         blockers.append("Chat handoff pending")
                     if power == "off":
                         continue
                 demand |= active > 0
-                if chat.enabled(gateway):
+                if chat.enabled(gateway) or studio.enabled(gateway):
                     sample = chat.observe(objects, annotations, active, gateway["name"])
+                    if studio.enabled(gateway) and chat.expecting_telemetry(
+                        objects, gateway["name"]
+                    ):
+                        token = self.journal.read(studio.JOURNAL, {}).get("generation")
+                        if (
+                            not token
+                            or chat.read_status(annotations).get("generation") != token
+                        ):
+                            raise ValueError("Studio telemetry has stale ownership")
                     applications[gateway["namespace"] + "/" + gateway["name"]] = sample
                     if gateway["name"] == chat.GATEWAY:
                         chat_activity = sample
@@ -515,13 +539,18 @@ class Coordinator:
             gateways = [
                 g
                 for g in self.config.get("gateways", [])
-                if chat.enabled(g) and placement.route(g, objects) == host
+                if (chat.enabled(g) or studio.enabled(g))
+                and self.application_route(g, objects) == host
             ]
             if gateways:
                 seen = self.journal.read("gateway-activity.json", {})
                 # Close every admission gate in this reconciliation, even if one is busy.
                 acknowledgements = [
-                    chat.drained(
+                    studio.drained(
+                        self, objects, seen.get(g["namespace"] + "/" + g["name"], 0)
+                    )
+                    if studio.enabled(g)
+                    else chat.drained(
                         self.kube,
                         objects,
                         seen.get(g["namespace"] + "/" + g["name"], 0),
@@ -756,6 +785,8 @@ class Coordinator:
                     flush=True,
                 )
         for gateway in self.config.get("gateways", []):
+            if studio.enabled(gateway):
+                continue  # Studio verifies activity and owns its separate request cursor.
             target = placement.route(gateway, objects)
             if target is None or (placement_wait and gateway["name"] == chat.GATEWAY):
                 continue
@@ -817,6 +848,17 @@ class Coordinator:
             except Exception as exc:  # noqa: BLE001 - fail closed per host
                 self.observation_failed(host, exc)
 
+        if studio.deployments(objects):
+            if not any(studio.enabled(g) for g in self.config.get("gateways", [])):
+                raise RetryObservation("Portable Studio requires a registered gateway")
+            try:
+                studio.reconcile(self, objects, observations)
+            except (PowerBlocked, RetryObservation) as exc:
+                print(
+                    json.dumps({"event": "studio-placement-wait", "reason": str(exc)}),
+                    flush=True,
+                )
+
         # Compare both freshly observed workers before issuing any generic wake.
         awake, sleeping, recovering = set(), set(), set()
         for host, obs in observations.items():
@@ -864,6 +906,11 @@ class Coordinator:
                 for h in sleeping | recovering
             },
         )
+        for obs in observations.values():
+            key = chat.NAMESPACE + "/" + studio.GATEWAY
+            if key in obs.applications:
+                seen[key] = obs.applications[key]["last_activity"]
+        self.journal.write("gateway-activity.json", seen)
         observed, ready = {}, set()
         for host, obs in observations.items():
             state = self.states[host]

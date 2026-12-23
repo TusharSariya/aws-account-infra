@@ -10,6 +10,7 @@ import http.client
 import json
 import math
 import os
+import re
 import select
 import signal
 import socket
@@ -97,7 +98,7 @@ def chat_work(method, target):
     )
 
 
-def chat_sample(backend, drain=None):
+def chat_sample(backend, drain=None, *, portable_studio=False):
     """No credentials, chat contents, browser traffic or activity side effects."""
     connection = http.client.HTTPConnection(*backend, timeout=2)
     try:
@@ -127,9 +128,25 @@ def chat_sample(backend, drain=None):
             pending_backup = drain and data["drained"] == "" and data["background"] > 0
             if data["drained"] != drain and not pending_backup:
                 raise ValueError("Invalid Studio drain acknowledgement")
-            return {
+            sample = {
                 key: data[key] for key in ("runs", "pending", "completed", "background")
             }
+            if portable_studio:
+                sample["generation"] = data["generation"]
+                for key in ("foregroundGeneration", "foregroundSync"):
+                    role = data.get(key)
+                    if role is not None:
+                        if (
+                            type(role["pending"]) is not int
+                            or role["pending"] < 0
+                            or not isinstance(role["drained"], str)
+                        ):
+                            raise ValueError("Invalid Studio role activity")
+                        sample[key] = {
+                            "pending": role["pending"],
+                            "drained": role["drained"],
+                        }
+            return sample
         return {key: data[key] for key in ("runs", "pending", "completed")}
     finally:
         connection.close()
@@ -139,6 +156,7 @@ class Activity:
     """Coalesced Kubernetes Lease publisher with fail-closed 0->1 wake gating."""
 
     studio = False
+    portable_studio = False
     chat_backend = None
     chat_drain = ""
     chat_status = ""
@@ -150,7 +168,9 @@ class Activity:
             drain = self.chat_drain if self.active == 0 else ""
         try:
             sample = (
-                chat_sample(self.chat_backend, drain)
+                chat_sample(self.chat_backend, drain, portable_studio=True)
+                if self.portable_studio
+                else chat_sample(self.chat_backend, drain)
                 if self.studio
                 else chat_sample(self.chat_backend)
             )
@@ -995,6 +1015,7 @@ class Server:
         self.wake_paths = set()
         self.chat_policy = False
         self.studio_login = None
+        self.portable_studio = False
         self.wake_message = DEFAULT_WAKE_MESSAGE
         self.start_ai = False
         self.hold = None
@@ -1218,6 +1239,33 @@ class Server:
             )
             return False, False
 
+    @staticmethod
+    def portable_studio_work(method, target, headers):
+        path, _, query = target.partition("?")
+        if method == "POST":
+            return path in {
+                "/api/chat/stream",
+                "/api/images/generate",
+                "/api/images/save",
+                "/api/images/inspect",
+                "/api/images/library/delete",
+                "/api/images/library/stars",
+                "/api/chats",
+            }
+        if method == "DELETE":
+            return bool(re.fullmatch(r"/api/chats/[a-zA-Z0-9_-]+", path))
+        if method != "GET":
+            return False
+        explicitly_opened = _header_values(headers, "x-studio-action") == ["1"]
+        if explicitly_opened and (
+            path == "/api/images/library"
+            or re.fullmatch(r"/api/images/library/[^/]+/metadata", path)
+        ):
+            return True
+        return bool(
+            re.fullmatch(r"/api/images/library/[^/]+", path)
+        ) and "download" in query.split("&")
+
     async def _proxy_request(
         self,
         method,
@@ -1237,7 +1285,14 @@ class Server:
             )
             if self.studio_login is not None:
                 logins = _header_values(headers, "tailscale-user-login")
-                if not self.studio_login or logins != [self.studio_login]:
+                if (
+                    not self.studio_login
+                    or logins != [self.studio_login]
+                    or (
+                        self.portable_studio
+                        and _header_values(headers, "tailscale-user-tags")
+                    )
+                ):
                     await self._send_reply(client_writer, method, 403, "Forbidden")
                     return False
             if self.chat_policy and self.activity.chat_drain.startswith((STARTUP_PREFIX, PARKED_PREFIX)):
@@ -1277,6 +1332,8 @@ class Server:
                 if self.chat_policy
                 else not self.wake_paths or target.split("?", 1)[0] in self.wake_paths
             )
+            if self.portable_studio:
+                tracked = self.portable_studio_work(method, target, headers)
             if tracked and self.activity is not None:
                 fast = getattr(self.activity, "try_fast_begin", None)
                 if callable(fast):
@@ -1324,23 +1381,30 @@ class Server:
                     wake_msg = (
                         '<!doctype html><html lang="en"><meta charset="utf-8">'
                         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-                        '<title>Starting Gemini Studio</title>'
-                        '<style>body{font:1.1rem system-ui;color-scheme:light dark;'
-                        'max-width:34rem;margin:20vh auto;padding:1rem}progress{width:100%}</style>'
+                        "<title>Starting Gemini Studio</title>"
+                        "<style>body{font:1.1rem system-ui;color-scheme:light dark;"
+                        "max-width:34rem;margin:20vh auto;padding:1rem}progress{width:100%}</style>"
                         '<main><h1>Gemini Studio</h1><progress aria-label="Starting"></progress>'
-                        f'<p>{html.escape(wake_msg)}</p></main></html>'
+                        f"<p>{html.escape(wake_msg)}</p></main></html>"
                     )
+                if (
+                    self.portable_studio
+                    and tracked
+                    and method not in {"GET", "HEAD", "OPTIONS"}
+                ):
+                    wake_msg += " Submit this request again once Studio is ready."
                 await self._send_reply(
                     client_writer,
                     method,
                     503,
                     wake_msg + "\n",
-                    content_type="text/html; charset=utf-8" if page else "text/plain; charset=utf-8",
+                    content_type="text/html; charset=utf-8"
+                    if page
+                    else "text/plain; charset=utf-8",
                     extra_headers=extra,
                     keep_alive=False,
                 )
                 return False
-
             upstream_reusable = False
             client_reusable = False
             try:
@@ -1382,6 +1446,7 @@ class Server:
                         client_wants_close=client_wants_close,
                     )
                 else:
+
                     async def send_body():
                         if req_mode == "fixed":
                             await _relay_fixed_body(
@@ -1687,7 +1752,7 @@ def main():
     server.activity = activity
     server.backend = (os.environ["UPSTREAM_HOST"], int(os.environ["UPSTREAM_PORT"]))
     policy = os.environ.get("ACTIVITY_POLICY", "")
-    if policy not in ("", "open-webui", "gemini-studio"):
+    if policy not in ("", "open-webui", "gemini-studio", "gemini-studio-portable"):
         raise ValueError("Unknown activity policy")
     server.chat_policy = bool(policy)
     if server.chat_policy:
@@ -1695,7 +1760,10 @@ def main():
         if policy == "open-webui":
             activity.chat_drain = STARTUP_PREFIX
         activity.chat_backend = server.backend
-        if policy == "gemini-studio":
+        if policy in {"gemini-studio", "gemini-studio-portable"}:
+            server.portable_studio = activity.portable_studio = (
+                policy == "gemini-studio-portable"
+            )
             server.studio_login = os.environ["STUDIO_LOGIN"]
             activity.studio = True
             activity.chat_backend = (server.backend[0], 3001)
