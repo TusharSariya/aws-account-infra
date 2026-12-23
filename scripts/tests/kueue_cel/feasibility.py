@@ -32,6 +32,9 @@ def generate(*, with_reserve=False):
             "--set-string", "interactiveHeadroom.byWorker.primary.cpu=2,interactiveHeadroom.byWorker.primary.memory=11Gi,interactiveHeadroom.byWorker.primary.ephemeral-storage=9Gi,interactiveHeadroom.byWorker.primary.pods=3",
             "--set-string", "interactiveHeadroom.byWorker.secondary.cpu=3,interactiveHeadroom.byWorker.secondary.memory=11Gi,interactiveHeadroom.byWorker.secondary.ephemeral-storage=9Gi,interactiveHeadroom.byWorker.secondary.pods=3",
         ]
+    else:
+        # Production reserves capacity. Cover the closed reserve used for rollback too.
+        args += ["--set", "interactiveHeadroom.byWorker.primary=null,interactiveHeadroom.byWorker.secondary=null"]
     docs = yaml.safe_load_all(subprocess.check_output(
         args, cwd=ROOT
     ))
