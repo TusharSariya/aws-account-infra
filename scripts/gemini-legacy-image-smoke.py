@@ -8,6 +8,7 @@ import json
 import re
 import runpy
 import subprocess
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -15,6 +16,20 @@ STORAGE = runpy.run_path(str(ROOT / "gemini-physical-storage-execution.py"))
 CANARY = STORAGE["CANARY"]
 NAMESPACE = CANARY["NAMESPACE"]
 RUN_LABEL = CANARY["RUN_LABEL"]
+POD_DEADLINE_SECONDS = 300
+COHORT_WAIT_SECONDS = POD_DEADLINE_SECONDS + 15
+PROBE_PHASES = (
+    "setup",
+    "signing helper",
+    "MEGAcmd executable",
+    "codec executables",
+    "loopback listener",
+    "readiness",
+    "local protocol",
+    "shutdown",
+    "child killed",
+    "monitor missing identity",
+)
 PROBE = ROOT / "gemini-legacy-image-smoke.cjs"
 CONTROL_PLANE = "talos-cp-01"
 CONTROL_ROLE = "node-role.kubernetes.io/control-plane"
@@ -77,8 +92,13 @@ def resources(run):
             pod = CANARY["smoke_pod"](NAMESPACE, run, IMAGES[role], node)
             pod["metadata"]["name"] = f"{name}-{node.removeprefix('talos-')}-{role}"
             pod["spec"]["serviceAccountName"] = name
-            pod["spec"]["containers"][0]["command"] = ["node", "-e", program, role]
-            pod["spec"]["containers"][0]["workingDir"] = "/app"
+            pod["spec"]["activeDeadlineSeconds"] = POD_DEADLINE_SECONDS
+            container = pod["spec"]["containers"][0]
+            container["command"] = ["node", "-e", program, role]
+            container["workingDir"] = "/app"
+            container["terminationMessagePolicy"] = "FallbackToLogsOnError"
+            if role in {"sync", "monitor"}:
+                container["resources"]["limits"]["cpu"] = "500m"
             if node == CONTROL_PLANE:
                 pod["spec"]["nodeSelector"][CONTROL_ROLE] = ""
                 pod["spec"]["tolerations"] = [
@@ -232,6 +252,60 @@ def clean_resource(kube, run, kind, name, uid):
                 raise
 
 
+class SmokeFailed(RuntimeError):
+    """An allowlisted diagnostic from the isolated Pod cohort."""
+
+
+def failure_phase(pod):
+    status = pod.get("status", {})
+    if status.get("reason") == "DeadlineExceeded":
+        return "Pod deadline exceeded"
+    containers = status.get("containerStatuses", [])
+    if len(containers) == 1:
+        state = containers[0].get("state", {})
+        termination = state.get("terminated", {})
+        if termination.get("reason") == "OOMKilled":
+            return "container memory limit exceeded"
+        for phase in PROBE_PHASES:
+            if (
+                termination.get("message", "").strip()
+                == f"Studio image smoke failed at {phase}"
+            ):
+                return phase
+        if state.get("waiting", {}).get("reason") in {
+            "ImagePullBackOff",
+            "ErrImagePull",
+        }:
+            return "image pull did not complete"
+    if status.get("phase") == "Failed":
+        return "container failed without an approved diagnostic"
+    return "did not reach a terminal state"
+
+
+def wait_for_cohort(kube, run, workloads):
+    names = {pod["metadata"]["name"]: uid for pod, uid in workloads}
+    deadline = time.monotonic() + COHORT_WAIT_SECONDS
+    while True:
+        pods = kube.list("pods", NAMESPACE, selector=f"{RUN_LABEL}={run}")
+        observed = {pod["metadata"]["name"]: pod["metadata"]["uid"] for pod in pods}
+        if len(pods) != len(names) or observed != names:
+            raise ValueError("Smoke Pod membership or identity changed")
+        results = {pod["metadata"]["name"]: pod for pod in pods}
+        phases = {pod.get("status", {}).get("phase") for pod in pods}
+        if phases == {"Succeeded"}:
+            return results
+        if phases <= {"Succeeded", "Failed"} or time.monotonic() >= deadline:
+            failures = [
+                f"{name}: {failure_phase(results[name])}"
+                for name in sorted(names)
+                if results[name].get("status", {}).get("phase") != "Succeeded"
+            ]
+            raise SmokeFailed(
+                "Protected Studio image smoke failed. " + "; ".join(failures)
+            )
+        time.sleep(2)
+
+
 def execute(kube, plan, digest, expected):
     STORAGE["require_reviewed_digest"](digest, expected)
     run = plan["run"]
@@ -261,10 +335,11 @@ def execute(kube, plan, digest, expected):
             check_isolation()
             actual = create(pod, inspected_pod)
             workloads.append((pod, actual["metadata"]["uid"]))
+        completed = wait_for_cohort(kube, run, workloads)
         for pod, uid in workloads:
             name = pod["metadata"]["name"]
             node = pod["spec"]["nodeSelector"]["kubernetes.io/hostname"]
-            done = inspected_pod(kube.completed_smoke(NAMESPACE, name), pod)
+            done = inspected_pod(completed[name], pod)
             if node_identity(node, kube.get("node", node)) != plan["nodes"][node]:
                 raise ValueError("Physical node identity changed during smoke")
             CANARY["verify_completed_smoke"](done, pod, uid, node)
@@ -313,6 +388,9 @@ def main():
                 "placements": NODE_ROLES,
             }
         print(json.dumps(result))
+    except SmokeFailed as error:
+        print(error)
+        return 1
     except (
         KeyError,
         OSError,

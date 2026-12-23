@@ -21,7 +21,7 @@ jobs:
   smoke:
     if: github.repository == 'TusharSariya/aws-account-infra' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.event.repository.fork == false
     runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
-    timeout-minutes: 10
+    timeout-minutes: 12
     environment: prod
     concurrency:
       group: tofu-apply

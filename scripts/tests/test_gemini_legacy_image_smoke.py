@@ -22,6 +22,9 @@ class Kube:
         self.mutate = None
         self.node_override = {}
         self.runtime_image_id = None
+        self.terminal_after = {}
+        self.failures = {}
+        self.observations = 0
         self.unexpected_network_policy = None
 
     def get(self, kind, name, namespace=None, ignore=False):
@@ -67,9 +70,10 @@ class Kube:
                 if resource_type == "NetworkPolicy"
             ]
         if kind == "pods":
+            self.observations += 1
             return [
-                copy.deepcopy(item)
-                for (resource_type, _), item in self.resources.items()
+                self.pod_status(name)
+                for resource_type, name in self.resources
                 if resource_type == "Pod"
             ]
         return []
@@ -90,8 +94,13 @@ class Kube:
             self.resources[kind, name] = item
         return copy.deepcopy(item)
 
-    def completed_smoke(self, namespace, name):
+    def pod_status(self, name):
         pod = self.resources["Pod", name]
+        if self.observations < self.terminal_after.get(name, 0):
+            # Pending image pulls may have no container status.
+            return {**pod, "status": {"phase": "Pending"}}
+        if name in self.failures:
+            return {**pod, "status": self.failures[name]}
         pod["metadata"]["resourceVersion"] = "10"
         spec = pod["spec"]
         spec["nodeName"] = spec["nodeSelector"]["kubernetes.io/hostname"]
@@ -155,6 +164,11 @@ def test_plan_binds_role_images_and_physical_nodes():
         assert spec["imagePullSecrets"] == [{"name": "gemini-ghcr"}]
         assert container["image"] == SMOKE["IMAGES"][role]
         assert container["imagePullPolicy"] == "Always"
+        assert spec["activeDeadlineSeconds"] == 300
+        assert container["terminationMessagePolicy"] == "FallbackToLogsOnError"
+        assert container["resources"]["limits"]["cpu"] == (
+            "250m" if role == "compression" else "500m"
+        )
         assert (SMOKE["CONTROL_ROLE"] in spec["nodeSelector"]) == (role == "monitor")
     kube.node_override["uid"] = "new-control-plane-uid"
     with pytest.raises(ValueError, match="worker identity"):
@@ -230,6 +244,68 @@ def test_unexpected_selector_and_replacement_uid_fail_closed():
     with pytest.raises(ValueError, match="ownership changed"):
         SMOKE["clean_resource"](kube, RUN, "Pod", pod["metadata"]["name"], "old-uid")
     assert not kube.deleted
+
+
+def test_failed_sync_does_not_interrupt_the_cold_monitor(monkeypatch):
+    kube = Kube()
+    plan, digest = SMOKE["review"](kube, RUN, REVISION)
+    sync_name = SMOKE["fixture_name"](RUN) + "-worker-01-sync"
+    monitor_name = SMOKE["fixture_name"](RUN) + "-cp-01-monitor"
+    kube.terminal_after[monitor_name] = kube.observations + 3
+    kube.failures[sync_name] = {
+        "phase": "Failed",
+        "containerStatuses": [
+            {
+                "state": {
+                    "terminated": {"message": "Studio image smoke failed at readiness"}
+                }
+            }
+        ],
+    }
+    sleeps = []
+    monkeypatch.setattr(SMOKE["time"], "sleep", sleeps.append)
+
+    with pytest.raises(SMOKE["SmokeFailed"], match=sync_name + ": readiness"):
+        SMOKE["execute"](kube, plan, digest, digest)
+    assert sleeps == [2, 2]
+    assert not kube.resources
+
+
+def test_cohort_timeout_redacts_raw_termination_and_image_errors(monkeypatch):
+    kube = Kube()
+    plan, digest = SMOKE["review"](kube, RUN, REVISION)
+    sync_name = SMOKE["fixture_name"](RUN) + "-worker-01-sync"
+    monitor_name = SMOKE["fixture_name"](RUN) + "-cp-01-monitor"
+    kube.failures[sync_name] = {
+        "phase": "Failed",
+        "containerStatuses": [
+            {"state": {"terminated": {"message": "raw output must stay private"}}}
+        ],
+    }
+    kube.failures[monitor_name] = {
+        "phase": "Pending",
+        "containerStatuses": [
+            {
+                "state": {
+                    "waiting": {
+                        "reason": "ImagePullBackOff",
+                        "message": "raw registry error",
+                    }
+                }
+            }
+        ],
+    }
+    ticks = iter((0, SMOKE["COHORT_WAIT_SECONDS"]))
+    monkeypatch.setattr(SMOKE["time"], "monotonic", lambda: next(ticks))
+
+    with pytest.raises(SMOKE["SmokeFailed"]) as result:
+        SMOKE["execute"](kube, plan, digest, digest)
+    assert sync_name + ": container failed without an approved diagnostic" in str(
+        result.value
+    )
+    assert monitor_name + ": image pull did not complete" in str(result.value)
+    assert "raw" not in str(result.value)
+    assert not kube.resources
 
 
 def test_plan_summary_excludes_pull_secret_and_node_identifiers(monkeypatch, capsys):
