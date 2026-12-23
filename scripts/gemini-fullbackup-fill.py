@@ -43,7 +43,7 @@ def release(receipt):
         require(receipt.get(field) == value, f"Unexpected receipt {field}")
     revision = receipt.get("sourceRevision", "")
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "Invalid receipt sourceRevision")
-    digests = {role: receipt["roles"][role]["indexDigest"] for role in ROLES}
+    digests = {role: receipt["roles"][role]["manifestDigest"] for role in ROLES}
     require(
         all(re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in digests.values())
         and len(set(digests.values())) == len(ROLES),

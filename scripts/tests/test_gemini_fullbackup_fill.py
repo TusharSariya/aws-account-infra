@@ -19,7 +19,7 @@ RECEIPT = {
     "image": "ghcr.io/tusharsariya/gemini-studio",
     "anonymousPullDenied": True,
     "roles": {
-        role: {"indexDigest": "sha256:" + letter * 64}
+        role: {"manifestDigest": "sha256:" + letter * 64}
         for role, letter in (("web", "1"), ("compression", "2"), ("sync", "3"), ("generation", "4"))
     },
 }
@@ -80,7 +80,7 @@ def test_fill_pins_receipt_gitlink_and_runbook_config_revision(checkout):
     {"sourceRepository": "other/repository"},
     {"sourceRevision": "main"},
     {"version": 2},
-    {"roles": {**RECEIPT["roles"], "web": {"indexDigest": "sha256:short"}}},
+    {"roles": {**RECEIPT["roles"], "web": {"manifestDigest": "sha256:short"}}},
     {"roles": {**RECEIPT["roles"], "web": RECEIPT["roles"]["sync"]}},
 ])
 def test_fill_rejects_an_unpublished_or_altered_receipt(checkout, change):
