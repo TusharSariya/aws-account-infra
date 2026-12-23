@@ -19,7 +19,7 @@ permissions:
 jobs:
   rollout:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[vars.CI_EXECUTOR || 'github-hosted'] }}
     environment: prod
     concurrency:
       group: tofu-apply
@@ -28,6 +28,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
       - uses: ./.github/actions/setup-opentofu
         with:
           tofu_version: 1.11.5
