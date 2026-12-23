@@ -2,6 +2,9 @@
 preferWorker02: false
 dynamic: true
 worker: talos-worker-01
+interactiveHeadroom:
+  flavorsEnabled: false
+  byWorker: {}
 # Allocatable already excludes Kubernetes reservations and eviction thresholds.
 storageHeadroom: 0
 # StrictFIFO: the AI runtime needs the whole worker pool; at the head of the queue it blocks new
@@ -23,3 +26,6 @@ queues:
 # Enable only after the always-on admission controller has passed wake-only acceptance.
 power:
   enabled: true
+# Keep suspended Job submissions closed until dispatcher and durable-worker gates pass.
+geminiJobs:
+  enabled: false

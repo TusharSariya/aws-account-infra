@@ -29,5 +29,5 @@ managerConfig:
           operator: In
           values: [homelab-models, homelab-jobs, arc-runners, homelab-services]
     integrations:
-      # Batch/CronJob compute uses labeled, gated Pods under the same admission policy.
-      frameworks: [pod, deployment]
+      # Unlabeled Jobs stay outside Kueue. The queue policy gates Gemini submissions.
+      frameworks: [pod, deployment, batch/job]

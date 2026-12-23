@@ -5,6 +5,7 @@ import json
 import os
 import time
 from pathlib import Path
+from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
 NS = "homelab-services"
@@ -17,7 +18,17 @@ SOURCE = "talos-worker-01"
 TARGET = "talos-worker-02"
 CLAIM = "open-webui-data"
 VOLUME = "pvc-b00b4463-0fff-4b34-bfa8-ee3302e6837c"
+RETAINED_COPY = "w02-" + VOLUME
 RECEIPT = "llm-chat-frozen-backup"
+NAMES = ("litellm", "open-webui")
+QUEUE = "kueue.x-k8s.io/queue-name"
+PRIORITY = "kueue.x-k8s.io/priority-class"
+INTERACTIVE = "homelab-interactive"
+HOSTNAME = "kubernetes.io/hostname"
+DRAIN = "homelab.tfdraw.dev/chat-drain"
+STARTUP_ACK = "homelab.tfdraw.dev/chat-startup-ack"
+PARKED_ACK = "homelab.tfdraw.dev/chat-parked-ack"
+PARKED_PREFIX = "parked:"
 
 
 def check(condition, message):
@@ -25,14 +36,24 @@ def check(condition, message):
         raise ValueError(message)
 
 
+def grouped(web):
+    queue = web["metadata"].get("labels", {}).get(QUEUE)
+    check(queue in (None, INTERACTIVE), "Unapproved Chat queue")
+    return queue == INTERACTIVE
+
+
 def portable(docs):
-    specs = [docs["Deployment", name]["spec"] for name in ("litellm", "open-webui")]
+    web = docs["Deployment", "open-webui"]
+    is_grouped = grouped(web)
+    specs = [docs["Deployment", name]["spec"] for name in NAMES]
     pods = [s["template"]["spec"] for s in specs]
     if not any(OWNER in p["nodeSelector"] for p in pods):
+        check(not is_grouped, "Grouped Chat requires portable storage")
         return False
     check(
         all(
-            s.get("replicas") == 1 and s["strategy"]["type"] == "Recreate"
+            s.get("replicas") == (0 if is_grouped else 1)
+            and s["strategy"]["type"] == "Recreate"
             for s in specs
         )
         and all(
@@ -45,6 +66,24 @@ def portable(docs):
         ),
         "Incomplete portable release",
     )
+    if is_grouped:
+        template = specs[1]["template"]
+        labels = template["metadata"]["labels"]
+        check(
+            labels.get(QUEUE) == labels.get(PRIORITY) == INTERACTIVE
+            and web["metadata"]["labels"].get(PRIORITY) == INTERACTIVE
+            and pods[1].get("serviceAccountName") == "open-webui"
+            and pods[1].get("priorityClassName") == "homelab-nonpreempting"
+            and pods[1].get("schedulingGates") == [{"name": "kueue.x-k8s.io/admission"}]
+            and [c["name"] for c in pods[1]["containers"]] == ["open-webui", "litellm"]
+            and all(c.get("readinessProbe") for c in pods[1]["containers"])
+            and all(
+                docs["Service", name]["spec"]["selector"] == {"app": "open-webui"}
+                and not docs["Service", name]["spec"].get("publishNotReadyAddresses")
+                for name in NAMES
+            ),
+            "Unsafe grouped Chat manifest",
+        )
     env = {e["name"]: e for e in pods[1]["containers"][0]["env"]}
     check(
         env["DATABASE_URL"]["value"]
@@ -93,6 +132,176 @@ def owner(kube):
     return marked[0]["metadata"]["name"]
 
 
+def live_portable(deployments, *, grouped_mode):
+    for name, dep in deployments.items():
+        pod = dep["spec"]["template"]["spec"]
+        selector = pod["nodeSelector"].copy()
+        hostname = selector.pop(HOSTNAME, None)
+        if (
+            selector != SELECTOR
+            or pod.get("nodeName")
+            or pod.get("affinity")
+            or any("persistentVolumeClaim" in v for v in pod["volumes"])
+            or (
+                hostname
+                and not (
+                    grouped_mode
+                    and name == "open-webui"
+                    and hostname in (SOURCE, TARGET)
+                )
+            )
+        ):
+            return False
+    return True
+
+
+def parked(kube, deployments):
+    """Validate the live maintenance barrier and return only its identity."""
+    service = kube("get", "service", GATEWAY)
+    lease = kube("get", "lease", GATEWAY)
+    annotations = lease["metadata"]["annotations"]
+    token = annotations.get(DRAIN, "")
+    now = datetime.now(timezone.utc)
+    renew = datetime.fromisoformat(lease["spec"]["renewTime"])
+    gateway_pods = kube("get", "pods", "-l", "app=" + GATEWAY)["items"]
+    check(
+        service["spec"]["selector"] == FENCE
+        and not any(
+            s.get("endpoints")
+            for s in kube(
+                "get", "endpointslices", "-l", "kubernetes.io/service-name=" + GATEWAY
+            )["items"]
+        )
+        and token.startswith(PARKED_PREFIX)
+        and len(token) > len(PARKED_PREFIX)
+        and annotations.get(STARTUP_ACK) == annotations.get(PARKED_ACK) == token
+        and annotations.get("homelab.tfdraw.dev/active") == "0"
+        and 0 <= (now - renew).total_seconds() <= 30
+        and len(gateway_pods) == 1
+        and gateway_pods[0]["metadata"]["uid"] == lease["spec"]["holderIdentity"]
+        and not gateway_pods[0]["metadata"].get("deletionTimestamp")
+        and any(
+            c["type"] == "Ready" and c["status"] == "True"
+            for c in gateway_pods[0]["status"]["conditions"]
+        ),
+        "Chat requires a live acknowledged maintenance fence",
+    )
+    for name, dep in deployments.items():
+        status = dep.get("status", {})
+        check(
+            dep["spec"]["replicas"] == 0
+            and status.get("observedGeneration", 0) >= dep["metadata"]["generation"]
+            and not status.get("replicas")
+            and not kube("get", "pods", "-l", "app=" + name)["items"],
+            "Chat writers must be fully parked",
+        )
+    check(
+        not any(
+            any(
+                r.get("kind") == "Pod"
+                and r.get("name", "").startswith(("open-webui-", "litellm-"))
+                for r in w["metadata"].get("ownerReferences", [])
+            )
+            for w in kube("get", "workloads.kueue.x-k8s.io")["items"]
+        ),
+        "Chat Workloads must finish quota cleanup before release",
+    )
+    return {
+        "service": service["metadata"]["uid"],
+        "lease": lease["metadata"]["uid"],
+        "token": token,
+        "deployments": {
+            name: dep["metadata"]["uid"] for name, dep in deployments.items()
+        },
+    }
+
+
+def retained_binding(kube):
+    claim = kube("get", "pvc", CLAIM)
+    bound = kube("get", "pv", RETAINED_COPY)
+    source = kube("get", "pv", VOLUME)
+    claim_uid = claim["metadata"]["uid"]
+    check(
+        claim["status"]["phase"] == "Bound"
+        and claim["spec"]["volumeName"] == RETAINED_COPY
+        and bound["status"]["phase"] == "Bound"
+        and source["status"]["phase"] == "Released"
+        and all(
+            pv["spec"]["persistentVolumeReclaimPolicy"] == "Retain"
+            and pv["spec"]["claimRef"]["namespace"] == NS
+            and pv["spec"]["claimRef"]["name"] == CLAIM
+            for pv in (bound, source)
+        )
+        and bound["spec"]["claimRef"]["uid"] == claim_uid
+        and source["spec"]["claimRef"]["uid"] != claim_uid,
+        "Retained Chat copy or fenced original binding changed",
+    )
+    return [claim_uid, bound["metadata"]["uid"], source["metadata"]["uid"]]
+
+
+def clear_parked_pin(kube, evidence):
+    """Remove only the coordinator-owned hostname before returning to split mode."""
+    deployments = {name: kube("get", "deployment", name) for name in NAMES}
+    check(parked(kube, deployments) == evidence, "Chat rollback fence changed")
+    web = deployments["open-webui"]
+    selector = web["spec"]["template"]["spec"]["nodeSelector"]
+    if HOSTNAME not in selector:
+        return
+    metadata = web["metadata"]
+    path = "/spec/template/spec/nodeSelector/kubernetes.io~1hostname"
+    patch = [
+        {"op": "test", "path": "/metadata/uid", "value": metadata["uid"]},
+        {
+            "op": "test",
+            "path": "/metadata/resourceVersion",
+            "value": metadata["resourceVersion"],
+        },
+        {"op": "test", "path": "/spec/replicas", "value": 0},
+        {"op": "test", "path": path, "value": selector[HOSTNAME]},
+        {"op": "remove", "path": path},
+    ]
+    kube("patch", "deployment", "open-webui", "--type=json", "-p", json.dumps(patch))
+
+
+def grouped_policy(kube):
+    queue = kube("get", "localqueue", INTERACTIVE)
+    cluster_queue = kube("get", "clusterqueue", "homelab-compute")
+    admission = kube("get", "admissioncheck", "homelab-host-ready")
+    check(
+        queue["spec"]["clusterQueue"] == "homelab-compute"
+        and cluster_queue["spec"]["preemption"]["withinClusterQueue"] == "Never"
+        and {"name": "homelab-host-ready"}
+        in cluster_queue["spec"]["admissionChecksStrategy"]["admissionChecks"]
+        and admission["spec"]["controllerName"]
+        == "homelab.tfdraw.dev/retained-host-power"
+        and any(
+            c["type"] == "Active" and c["status"] == "True"
+            for c in admission.get("status", {}).get("conditions", [])
+        )
+        and any(
+            c["type"] == "Active" and c["status"] == "True"
+            for c in queue.get("status", {}).get("conditions", [])
+        )
+        and kube("get", "workloadpriorityclass", INTERACTIVE)["value"] == 1000
+        and kube("get", "priorityclass", "homelab-nonpreempting")["preemptionPolicy"]
+        == "Never"
+        and kube("get", "serviceaccount", "open-webui")["automountServiceAccountToken"]
+        is False,
+        "Shared interactive policy is unavailable",
+    )
+    for resource in ("deployment", "replicaset", "pod"):
+        binding = kube(
+            "get",
+            "validatingadmissionpolicybinding",
+            f"homelab-app-{resource}-admission",
+        )
+        check(
+            binding["spec"]["policyName"] == binding["metadata"]["name"]
+            and binding["spec"]["validationActions"] == ["Deny"],
+            "Shared application admission policy is unavailable",
+        )
+
+
 def frozen(kube, head):
     service = kube("get", "service", GATEWAY)
     slices = kube(
@@ -128,7 +337,12 @@ def frozen(kube, head):
 
 
 def worker(docs, name, mode):
-    check(mode in ("transfer", "probe") and portable(docs), "Invalid transfer mode")
+    check(
+        mode in ("transfer", "probe")
+        and portable(docs)
+        and not grouped(docs["Deployment", "open-webui"]),
+        "Invalid transfer mode",
+    )
     pod = copy.deepcopy(docs["Deployment", "open-webui"]["spec"]["template"]["spec"])
     (container,) = pod["containers"]
     (data,) = [v for v in pod["volumes"] if v["name"] == "data"]

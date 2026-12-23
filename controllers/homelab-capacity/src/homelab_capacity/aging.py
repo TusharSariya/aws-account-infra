@@ -1,11 +1,13 @@
 """Plan worker-local batch protection. Only a pre-reservation actuator may use it."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 
 from .effective import RESOURCES
 
 JOURNAL = "kueue-aging.json"
+ADMISSION_GATE = "homelab.tfdraw.dev/batch-aging"
 
 
 @dataclass(frozen=True)
@@ -137,3 +139,116 @@ def plan_protection(
     if previous != state:
         journal.write(JOURNAL, state)
     return result
+
+
+def observe_batch_protection(
+    journal,
+    objects,
+    ready_budgets,
+    *,
+    registry_ready,
+    headroom,
+    now,
+    profiles=None,
+    thresholds=Thresholds(),
+):
+    """Map trusted cluster observations into the durable planner's standard ledger."""
+    from collections import defaultdict
+
+    from .capacity import quantity
+    from .config import INVENTORY
+    from .feasibility import excess, placement, podset_requests
+    from .kueue import FLAVORS, finished, owned, pending_hosts
+    from .roles import SERVICE_HOST, WAKE_ORDER
+
+    protected_usage = defaultdict(lambda: defaultdict(Decimal))
+    standard_usage = defaultdict(lambda: defaultdict(Decimal))
+    claims = set()
+    for workload in objects["workloads"]:
+        if not owned(workload) or finished(workload):
+            continue
+        claims.add(workload["metadata"]["uid"])
+        for assignment in workload["status"]["admission"].get("podSetAssignments", []):
+            for resource, flavor in assignment.get("flavors", {}).items():
+                if resource not in RESOURCES:
+                    continue
+                # Interactive aliases are accounted once against the headroom
+                # partition. All other known retained flavors charge standard.
+                usage = (
+                    protected_usage if flavor.endswith("-protected") else standard_usage
+                )
+                usage[FLAVORS[flavor]][resource] += quantity(
+                    assignment.get("resourceUsage", {}).get(
+                        resource,
+                        assignment.get("count", 1) if resource == "pods" else 0,
+                    )
+                )
+
+    nodes = {node["metadata"]["name"]: node for node in objects["nodes"]}
+    workers, capacity = {}, {}
+    for host in WAKE_ORDER:
+        node = nodes.get(INVENTORY[host]["node"])
+        budget = ready_budgets.get(host, {})
+        if not node or not all(resource in budget for resource in RESOURCES):
+            continue
+        if node.get("spec", {}).get("unschedulable") or any(
+            c["type"] in {"DiskPressure", "MemoryPressure", "PIDPressure"}
+            and c["status"] == "True"
+            for c in node.get("status", {}).get("conditions", [])
+        ):
+            continue
+        workers[host] = node
+        bounds = (
+            (profiles or {}).get(node["metadata"]["name"], {}),
+            node.get("status", {}).get("allocatable", {}),
+            budget,
+        )
+        capacity[host] = {
+            r: max(
+                Decimal(0),
+                min(quantity(bound[r]) for bound in bounds if r in bound)
+                - max(
+                    quantity(headroom.get(host, {}).get(r, 0)), protected_usage[host][r]
+                ),
+            )
+            for r in RESOURCES
+        }
+
+    waiting = []
+    for workload in objects["workloads"]:
+        spec = workload.get("spec", {})
+        metadata = workload["metadata"]
+        if not pending_hosts(workload) or spec.get("priority", 0) != 0:
+            continue
+        if spec.get("queueName") == "homelab-interactive":
+            continue
+        if metadata["namespace"] == "arc-runners" and (
+            not registry_ready or SERVICE_HOST not in workers
+        ):
+            continue
+        gate = metadata.get("annotations", {}).get("kueue.x-k8s.io/admission-gated-by")
+        if gate and gate != ADMISSION_GATE:
+            continue
+        podsets = spec.get("podSets", [])
+        requests = {r: Decimal(0) for r in RESOURCES}
+        for podset in podsets:
+            for r, amount in podset_requests(podset).items():
+                requests[r] = requests.get(r, Decimal(0)) + amount
+        eligible = tuple(
+            h
+            for h in workers
+            if not excess(requests, capacity[h])
+            and placement(podsets, {h: workers[h]}, {h: capacity[h]}) is not None
+        )
+        timestamp = metadata.get("creationTimestamp")
+        queued_at = datetime.fromisoformat(timestamp).timestamp() if timestamp else now
+        waiting.append(WaitingBatch(metadata["uid"], requests, queued_at, eligible))
+    return plan_protection(
+        journal,
+        waiting,
+        capacity,
+        standard_usage,
+        claims,
+        now=now,
+        thresholds=thresholds,
+    )

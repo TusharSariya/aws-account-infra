@@ -33,6 +33,34 @@ class Contracts(unittest.TestCase):
         self.assertEqual(queue['spec']['admissionChecksStrategy'], {'admissionChecks': [{'name': 'homelab-host-ready'}]})
         self.assertEqual([f['name'] for f in queue['spec']['resourceGroups'][0]['flavors']], ['homelab-secondary', 'homelab-worker'])
 
+    def test_opt_in_protected_flavors_select_the_same_workers_and_start_closed(self):
+        result = subprocess.run(
+            ['helm', 'template', 'homelab-queue', 'charts/homelab-queue',
+             '-f', 'config/environments/kubernetes/homelab-ci/pool-values.yaml',
+             '--set', 'interactiveHeadroom.flavorsEnabled=true'],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        )
+        docs = [value for value in yaml.safe_load_all(result.stdout) if value]
+        flavors = {
+            obj['metadata']['name']: obj['spec'] for obj in docs
+            if obj['kind'] == 'ResourceFlavor'
+        }
+        for name in ('homelab-secondary', 'homelab-worker'):
+            protected = flavors[name + '-protected']
+            self.assertEqual(protected['nodeLabels'], flavors[name]['nodeLabels'])
+            self.assertEqual(protected['nodeTaints'], [{
+                'key': 'homelab.tfdraw.dev/interactive-headroom',
+                'value': 'true',
+                'effect': 'NoSchedule',
+            }])
+        queue = next(obj for obj in docs if obj['kind'] == 'ClusterQueue')
+        protected, overflow, *standard = queue['spec']['resourceGroups'][0]['flavors']
+        self.assertEqual(protected['name'], 'homelab-secondary-protected')
+        self.assertEqual(overflow['name'], 'homelab-worker-protected')
+        self.assertEqual([flavor['name'] for flavor in standard], ['homelab-secondary', 'homelab-worker'])
+        for flavor in (protected, overflow):
+            self.assertTrue(all(resource['nominalQuota'] == '0' for resource in flavor['resources']))
+
     def test_pool_values_select_strict_fifo_and_register_the_operational_gateways(self):
         pool = yaml.safe_load((ROOT/'config/environments/kubernetes/homelab-ci/pool-values.yaml').read_text())
         self.assertEqual(pool['strategy'], 'StrictFIFO')
@@ -287,7 +315,7 @@ class Contracts(unittest.TestCase):
                           namespace='kueue-system',values='config/environments/kubernetes/homelab-ci/kueue-values.yaml')
         config = next(d for d in raw if d['kind']=='ConfigMap' and d['metadata']['name']=='kueue-manager-config')
         manager = yaml.safe_load(config['data']['controller_manager_config.yaml'])
-        self.assertEqual(manager['integrations']['frameworks'],['pod','deployment'])
+        self.assertEqual(manager['integrations']['frameworks'],['pod','deployment','batch/job'])
         self.assertFalse(manager['manageJobsWithoutQueueName'])
         namespaces = manager['managedJobsNamespaceSelector']['matchExpressions'][0]['values']
         self.assertIn('homelab-services', namespaces)
@@ -302,6 +330,13 @@ class Contracts(unittest.TestCase):
             if 'deployment' in name:
                 self.assertIn('object.spec.replicas != 0',hook['matchConditions'][-1]['expression'])
                 self.assertIn('oldObject.spec.template',hook['matchConditions'][-1]['expression'])
+
+        for name in ('mjob.kb.io', 'vjob.kb.io'):
+            hook = next(h for h in hooks if h['name'] == name)
+            self.assertEqual(hook['failurePolicy'], 'Fail')
+            self.assertEqual(hook['namespaceSelector']['matchExpressions'][0]['values'], ['homelab-services'])
+            self.assertEqual(hook['objectSelector']['matchExpressions'],
+                             [{'key': 'kueue.x-k8s.io/queue-name', 'operator': 'Exists'}])
 
     def test_only_execution_workflows_are_queued(self):
         docs = self.render('charts/homelab-jobs')

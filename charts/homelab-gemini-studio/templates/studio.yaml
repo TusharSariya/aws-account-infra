@@ -1,4 +1,4 @@
-{{- if .Values.enabled }}
+{{- if and .Values.enabled (not .Values.portable) }}
 {{- if not (has .Values.node (list "talos-worker-01" "talos-worker-02")) }}{{ fail "Invalid Gemini storage node" }}{{ end }}
 {{- if not (regexMatch "^ghcr[.]io/tusharsariya/gemini-studio@sha256:[a-f0-9]{64}$" (default "" .Values.images.web)) }}{{ fail "Pin private web digest" }}{{ end }}
 apiVersion: v1

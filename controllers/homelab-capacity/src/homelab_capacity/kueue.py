@@ -1,25 +1,38 @@
 """Kueue admission protocol for retained, bounded worker capacity."""
 
+from collections import defaultdict
 from datetime import UTC, datetime
+from decimal import Decimal
 
+from .capacity import quantity
 from .config import INVENTORY
+from .effective import RESOURCES
 from .roles import SERVICE_HOST, WAKE_ORDER
 
 CHECK = "homelab-host-ready"
 CONTROLLER = "homelab.tfdraw.dev/retained-host-power"
-FLAVORS = {"homelab-worker": "primary", "homelab-secondary": "secondary"}
+STANDARD_FLAVORS = {"homelab-worker": "primary", "homelab-secondary": "secondary"}
+PROTECTED_FLAVORS = {
+    f"{flavor}-protected": host for flavor, host in STANDARD_FLAVORS.items()
+}
+FLAVORS = STANDARD_FLAVORS | PROTECTED_FLAVORS
+PROTECTED_TAINT = "homelab.tfdraw.dev/interactive-headroom"
 
 
-def queue_order(workload):
-    """Match the retained queue's Kueue priority, requeue timestamp and UID order."""
-    meta, spec = workload["metadata"], workload.get("spec", {})
+def interactive_priority(workload):
+    spec = workload.get("spec", {})
     ref = spec.get("priorityClassRef") or {}
-    interactive = (
+    return (
         ref.get("name") == "homelab-interactive"
         and ref.get("group") == "kueue.x-k8s.io"
         and ref.get("kind") == "WorkloadPriorityClass"
         and spec.get("priority") == 1000
     )
+
+
+def queue_order(workload):
+    """Match the retained queue's Kueue priority, requeue timestamp and UID order."""
+    meta = workload["metadata"]
     timestamp = meta.get("creationTimestamp", "")
     for condition in workload.get("status", {}).get("conditions", []):
         if (
@@ -30,7 +43,16 @@ def queue_order(workload):
             timestamp = condition.get("lastTransitionTime", timestamp)
             break
     # Kubernetes serializes these timestamps in UTC RFC 3339.
-    return (-1000 if interactive else 0, timestamp, meta["uid"])
+    return (-1000 if interactive_priority(workload) else 0, timestamp, meta["uid"])
+
+
+def interactive_headroom(pool):
+    config = pool.get("interactiveHeadroom", {})
+    return config.get("byWorker", {}) if config.get("flavorsEnabled") else {}
+
+
+def protected_quota(total, requested):
+    return {r: min(amount, quantity(requested.get(r, 0))) for r, amount in total.items()}
 
 
 def finished(workload):
@@ -135,16 +157,79 @@ def admission_patch(workload, ready_hosts, *, registry_ready=True):
     ]
 
 
-def reconcile_quotas(kube, budgets):
+def partition_quotas(queue, budgets, headroom):
+    """Partition one physical capacity budget across the flavors on each worker."""
+    nominal = {
+        flavor["name"]: {
+            resource["name"]: quantity(resource["nominalQuota"])
+            for resource in flavor["resources"]
+        }
+        for group in queue["spec"]["resourceGroups"]
+        for flavor in group["flavors"]
+    }
+    status = queue.get("status", {})
+    observed = any(
+        condition["type"] == "Active"
+        and condition.get("observedGeneration") == queue["metadata"].get("generation")
+        for condition in status.get("conditions", [])
+    )
+    reserved = {
+        flavor["name"]: {
+            resource["name"]: quantity(resource.get("total", 0))
+            for resource in flavor["resources"]
+        }
+        for flavor in status.get("flavorsReservation", [])
+    }
+    values = {}
+    for standard, host in STANDARD_FLAVORS.items():
+        if standard not in nominal:
+            continue
+        protected = f"{standard}-protected"
+        budget = budgets.get(host, {})
+        if protected not in nominal:
+            values[standard] = budget
+            continue
+        for flavor in (standard, protected):
+            values[flavor] = {}
+        if not budget:
+            continue
+        total = {resource: quantity(budget.get(resource, 0)) for resource in RESOURCES}
+        usage = {
+            flavor: {
+                resource: reserved.get(flavor, {}).get(resource, Decimal(0))
+                for resource in RESOURCES
+            }
+            for flavor in (standard, protected)
+        }
+        if any(usage[standard][r] + usage[protected][r] > total[r] for r in RESOURCES):
+            continue
+        target_protected = protected_quota(total, headroom.get(host, {}))
+        target_standard = {r: total[r] - target_protected[r] for r in RESOURCES}
+        for flavor, other, target in (
+            (standard, protected, target_standard),
+            (protected, standard, target_protected),
+        ):
+            for r in RESOURCES:
+                # Retain room for both previously granted quota and existing reservations.
+                # Only transfer room after Kueue has observed the smaller earlier quota.
+                occupied = max(nominal[other][r], usage[other][r])
+                safe = max(Decimal(0), min(target[r], total[r] - occupied))
+                values[flavor][r] = format(
+                    safe if observed else min(safe, nominal[flavor][r]), "f"
+                )
+    return values
+
+
+def reconcile_quotas(kube, budgets, headroom=None):
     """Only runtime nominalQuota fields belong to this controller."""
     queue = kube.get("clusterqueues.kueue.x-k8s.io", "homelab-compute")
+    values = partition_quotas(queue, budgets, headroom or {})
     operations = []
     for gi, group in enumerate(queue["spec"]["resourceGroups"]):
         for fi, flavor in enumerate(group["flavors"]):
-            host = FLAVORS[flavor["name"]]
             for ri, resource in enumerate(flavor["resources"]):
-                value = budgets.get(host, {}).get(resource["name"], "0")
-                if str(resource["nominalQuota"]) != value:
+                value = values[flavor["name"]].get(resource["name"], "0")
+                if quantity(resource["nominalQuota"]) != quantity(value):
                     operations.append(
                         {
                             "op": "replace",
@@ -194,9 +279,6 @@ def admission_budget(workloads, budgets, ready, *, registry_ready=True):
     Kueue normally accounts for these resources. Rechecking closes the window
     between a service commitment increase and old reservations being admitted.
     """
-    from .capacity import quantity
-    from .effective import RESOURCES
-
     available = {
         h: {r: quantity(budgets.get(h, {}).get(r, "0")) for r in RESOURCES}
         for h in ready
@@ -254,6 +336,20 @@ def admission_budget(workloads, budgets, ready, *, registry_ready=True):
     return allowed
 
 
+def owns_sleep_cordon(node, record):
+    metadata = node["metadata"]
+    annotations = metadata.get("annotations", {})
+    return (
+        record.get("phase") == "quiesced"
+        and record.get("service_host", "primary") == SERVICE_HOST
+        and bool(record.get("id"))
+        and annotations.get("homelab.tfdraw.dev/power-intent") == "sleep"
+        and annotations.get("homelab.tfdraw.dev/power-operation") == record["id"]
+        and bool(metadata.get("uid"))
+        and record.get("node", {}).get("metadata", {}).get("uid") == metadata["uid"]
+    )
+
+
 def unreserved_demand(
     objects,
     potential,
@@ -262,21 +358,53 @@ def unreserved_demand(
     awake=frozenset(),
     recovering=frozenset(),
     profiles=None,
+    headroom=None,
+    sleep_records=None,
 ):
     """Wake only when reviewed placement and a measured budget both fit."""
-    from .capacity import quantity
     from .feasibility import available_budget, placement
+
+    def permits_protected(podset, flavor):
+        if flavor not in PROTECTED_FLAVORS:
+            return True
+        return protected_producer and any(
+            toleration.get("key") == PROTECTED_TAINT
+            and toleration.get("operator", "Equal") == "Equal"
+            and toleration.get("value") == "true"
+            and toleration.get("effect") == "NoSchedule"
+            for toleration in podset["template"]["spec"].get("tolerations", [])
+        )
+
+    usage = defaultdict(lambda: defaultdict(Decimal))
+    for workload in objects["workloads"]:
+        if not owned(workload) or finished(workload):
+            continue
+        for assignment in workload["status"]["admission"].get("podSetAssignments", []):
+            for resource, flavor in assignment.get("flavors", {}).items():
+                if flavor not in FLAVORS:
+                    continue
+                usage[flavor][resource] += quantity(
+                    assignment.get("resourceUsage", {}).get(
+                        resource, assignment.get("count", 1) if resource == "pods" else 0
+                    )
+                )
 
     nodes = {node["metadata"]["name"]: node for node in objects["nodes"]}
     workers, free = {}, {}
+    standard_flavor = {host: flavor for flavor, host in STANDARD_FLAVORS.items()}
+    blocked = set(unavailable)
     ordered_hosts = sorted(WAKE_ORDER, key=lambda host: (host not in awake, host not in recovering))
     for host in ordered_hosts:
         name = INVENTORY[host]["node"]
         node, sample = nodes.get(name), potential.get(host)
-        if (
-            host in unavailable or not node or not sample
-            or node.get("spec", {}).get("unschedulable", False)
+        if host in blocked or not node:
+            continue
+        if node.get("spec", {}).get("unschedulable") and not owns_sleep_cordon(
+            node, (sleep_records or {}).get(host, {})
         ):
+            blocked.add(host)
+            continue
+        if not sample:
             continue
         status = node.get("status", {})
         if any(
@@ -295,33 +423,37 @@ def unreserved_demand(
                 if resource in bound
             )
             budget[resource] = ceiling
-        workers[host], free[host] = node, budget
-
-    for workload in objects["workloads"]:
-        if not owned(workload) or finished(workload):
-            continue
-        for assignment in workload["status"]["admission"].get("podSetAssignments", []):
-            for resource, flavor in assignment.get("flavors", {}).items():
-                host = FLAVORS.get(flavor)
-                budget = free.get(host, {})
-                if resource in budget:
-                    budget[resource] -= quantity(
-                        assignment.get("resourceUsage", {}).get(
-                            resource, assignment.get("count", 1) if resource == "pods" else 0
-                        )
-                    )
+        standard = standard_flavor[host]
+        protected = f"{standard}-protected"
+        reserve = protected_quota(budget, (headroom or {}).get(host, {}))
+        # A reservation from an older partition can consume the other side's
+        # unused capacity. Charge each flavor's existing reservations once.
+        for flavor, other, other_quota in (
+            (protected, standard, {r: budget[r] - reserve[r] for r in budget}),
+            (standard, protected, reserve),
+        ):
+            workers[flavor] = node
+            free[flavor] = {
+                r: total - max(other_quota[r], usage[other][r]) - usage[flavor][r]
+                for r, total in budget.items()
+            }
 
     demand = set()
     pending = (workload for workload in objects["workloads"] if pending_hosts(workload))
     for workload in sorted(pending, key=queue_order):
         ci = workload["metadata"]["namespace"] == "arc-runners"
-        if ci and SERVICE_HOST in unavailable:
+        if ci and SERVICE_HOST in blocked:
             continue
         podsets = workload.get("spec", {}).get("podSets", [])
-        after = placement(podsets, workers, free)
+        protected_producer = (
+            workload["metadata"]["namespace"] == "homelab-services"
+            and workload["spec"].get("queueName") == "homelab-interactive"
+            and interactive_priority(workload)
+        )
+        after = placement(podsets, workers, free, allows=permits_protected)
         if after is None:
             continue
-        demand.update(host for host in workers if after[host] is not free[host])
+        demand.update(FLAVORS[f] for f in workers if after[f] is not free[f])
         if ci:
             demand.add(SERVICE_HOST)
         free = after

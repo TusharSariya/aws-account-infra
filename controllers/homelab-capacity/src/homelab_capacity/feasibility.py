@@ -39,7 +39,7 @@ def excess(demand, budget):
     ]
 
 
-def placement(podsets, workers, free):
+def placement(podsets, workers, free, *, allows=None):
     """Find one flavor per PodSet, charging all retained replicas to that flavor.
 
     A distinct PodSet can use a different worker. Stop searching a pathological
@@ -52,7 +52,9 @@ def placement(podsets, workers, free):
         hosts = [
             host
             for host, node in workers.items()
-            if eligible(podset["template"]["spec"], node) and not excess(demand, free[host])
+            if (allows is None or allows(podset, host))
+            and eligible(podset["template"]["spec"], node)
+            and not excess(demand, free[host])
         ]
         if not hosts:
             return None
