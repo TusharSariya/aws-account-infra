@@ -22,6 +22,35 @@ IMAGE = "ghcr.io/tusharsariya/gemini-studio"
 SOURCE = "TusharSariya/googleCloudAgentPlatformStudio"
 REVISION_KEY = "homelab.tfdraw.dev/studio-source-revision"
 JOB_CONFIG = "gemini-background-jobs"
+GATEWAY_FENCE = {"homelab.tfdraw.dev/gemini-cutover": "closed"}
+PARK_ANNOTATION = "argocd.argoproj.io/compare-options"
+PARK_VALUE = "IgnoreExtraneous"
+PARK_HOLD_MARKER = "homelab.tfdraw.dev/studio-parking-hold"
+NO_PRUNE_ANNOTATION = "argocd.argoproj.io/sync-options"
+NO_PRUNE_VALUE = "Prune=false,Delete=false"
+BACKUP_MONITOR = "gemini-backup-monitor"
+BACKUP_RESOURCES = (
+    ("ConfigMap", "gemini-full-backup"),
+    ("NetworkPolicy", BACKUP_MONITOR),
+    ("Service", BACKUP_MONITOR),
+    ("Deployment", BACKUP_MONITOR),
+)
+LEGACY_ONLY = {
+    ("Deployment", "gemini-compression"),
+    ("Deployment", "gemini-sync"),
+    ("Ingress", "gemini"),
+    ("Service", "gemini-sync"),
+    *(("PersistentVolumeClaim", name) for name in CLAIMS),
+}
+PORTABLE_ONLY = {
+    ("ConfigMap", JOB_CONFIG),
+    ("ServiceAccount", "gemini-sync-owner"),
+    *(
+        (kind, name)
+        for kind in ("Deployment", "Service", "NetworkPolicy")
+        for name in ("gemini-generation", "gemini-sync-owner")
+    ),
+}
 SHA = re.compile(r"[a-f0-9]{40}")
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 RUNTIME_POINTERS = [
@@ -198,8 +227,15 @@ def verify_plan(head, reviewed, saved_plan, plan, now=None):
         and reviewed["head"] == head
         and 0 <= now - reviewed["reviewedAt"] <= 3600
         and reviewed["planSha256"] == hashlib.sha256(saved_plan).hexdigest()
-        and plan.get("complete") is True
+        and plan.get("format_version") == "1.2"
+        and plan.get("terraform_version") == "1.11.5"
+        and isinstance(plan.get("configuration"), dict)
+        and isinstance(plan.get("planned_values"), dict)
+        # OpenTofu 1.11.5 omits complete and applyable on its no-op plans.
+        and plan.get("complete", True) is True
+        and plan.get("applyable", False) is False
         and plan.get("errored") is False
+        and not plan.get("deferred_changes")
         and all(
             item["change"]["actions"] == ["no-op"]
             for field in ("resource_changes", "resource_drift")
@@ -213,10 +249,112 @@ def verify_plan(head, reviewed, saved_plan, plan, now=None):
     )
 
 
-def verify_frozen(legacy_deployments, pods, endpoints, claims, volumes):
-    """Return stable rollback claim/PV identities to compare after sync."""
+def transition_inventory(legacy, portable):
+    """Keep named rollback objects and bootstrap only the reviewed portable additions."""
+    legacy_only = legacy.keys() - portable.keys()
     expect(
-        set(legacy_deployments) == LEGACY
+        legacy_only in (LEGACY_ONLY, LEGACY_ONLY | set(BACKUP_RESOURCES))
+        and portable.keys() - legacy.keys() == PORTABLE_ONLY,
+        "Studio transition inventory changed",
+    )
+    expect(
+        all(
+            portable["Deployment", name]["spec"]["replicas"] == 0
+            for name in DEPLOYMENTS
+        ),
+        "Portable bootstrap may not start a writer",
+    )
+    return sorted(legacy_only), sorted(PORTABLE_ONLY)
+
+
+def verify_gateway_fence(gateway, endpoints):
+    meta = gateway["metadata"]
+    expect(
+        meta["name"] == "gemini-gateway"
+        and meta["namespace"] == NS
+        and meta.get("uid")
+        and not meta.get("deletionTimestamp")
+        and gateway["spec"].get("selector") == GATEWAY_FENCE
+        and not endpoints,
+        "Gemini gateway must be fenced and have zero endpoints",
+    )
+
+
+def parking_patch(obj, *, parked, gateway, endpoints):
+    """Generate an identity-checked patch for a stopped, already tracked resource."""
+    verify_gateway_fence(gateway, endpoints)
+    kind, metadata = obj["kind"], obj["metadata"]
+    name = metadata["name"]
+    annotations = metadata.get("annotations", {})
+    version = obj["apiVersion"]
+    group = version.split("/")[0] if "/" in version else ""
+    expect(
+        (kind, name) in LEGACY_ONLY | PORTABLE_ONLY | set(BACKUP_RESOURCES)
+        and metadata.get("namespace") == NS
+        and not metadata.get("deletionTimestamp")
+        and not metadata.get("ownerReferences")
+        and annotations.get("argocd.argoproj.io/tracking-id")
+        == f"homelab-gemini-studio:{group}/{kind}:{NS}/{name}"
+        and (kind != "Deployment" or obj["spec"]["replicas"] == 0),
+        "Parking requires a stopped resource tracked by the Studio Application",
+    )
+    if kind == "PersistentVolumeClaim":
+        expect(
+            annotations.get("helm.sh/resource-policy") == "keep"
+            and annotations.get("argocd.argoproj.io/sync-options")
+            == "Prune=false,Delete=false",
+            "Refusing to park an unprotected rollback claim",
+        )
+    current = annotations.get(PARK_ANNOTATION)
+    hold = annotations.get(NO_PRUNE_ANNOTATION)
+    marker = annotations.get(PARK_HOLD_MARKER)
+    expect(
+        current in (None, PARK_VALUE)
+        and hold in (None, NO_PRUNE_VALUE)
+        and (marker is None or (marker == "true" and hold == NO_PRUNE_VALUE))
+        and (kind != "PersistentVolumeClaim" or marker is None),
+        "Unreviewed existing Studio compare or retention options",
+    )
+    changes = {}
+    if parked:
+        if current is None:
+            changes[PARK_ANNOTATION] = PARK_VALUE
+        if hold is None:
+            changes[NO_PRUNE_ANNOTATION] = NO_PRUNE_VALUE
+            changes[PARK_HOLD_MARKER] = "true"
+    else:
+        if current is not None:
+            changes[PARK_ANNOTATION] = None
+        if marker is not None:
+            changes[NO_PRUNE_ANNOTATION] = None
+            changes[PARK_HOLD_MARKER] = None
+    if not changes:
+        return []
+    return [
+        {"op": "test", "path": "/metadata/uid", "value": metadata["uid"]},
+        {
+            "op": "test",
+            "path": "/metadata/resourceVersion",
+            "value": metadata["resourceVersion"],
+        },
+        *(
+            {
+                "op": "add" if value is not None else "remove",
+                "path": "/metadata/annotations/" + key.replace("/", "~1"),
+                **({"value": value} if value is not None else {}),
+            }
+            for key, value in changes.items()
+        ),
+    ]
+
+
+def verify_frozen(
+    legacy_deployments, pods, endpoints, claims, volumes, *, full_backup=False
+):
+    """Return stable rollback claim/PV identities to compare after sync."""
+    expected = LEGACY | ({BACKUP_MONITOR} if full_backup else set())
+    expect(
+        set(legacy_deployments) == expected
         and all(d["spec"]["replicas"] == 0 for d in legacy_deployments.values())
         and not pods
         and not endpoints,
