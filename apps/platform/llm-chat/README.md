@@ -117,3 +117,49 @@ writes, the original Deployments can be restored to one replica on primary,
 then the gateway selector restored to app=llm-chat-gateway after checking the
 retained PVC and health. After commit, recover forward from verified PostgreSQL
 and S3 data. Reconcile new writes before considering a return to SQLite.
+
+## Verify independent serving and failover
+
+Use a reviewed checkout and the same enrolled workstation as the cutover. Start
+with worker 02 serving and worker 01 physically off. Confirm host identity and
+physical power through the coordinator's enrolled management observation.
+Kubernetes readiness alone cannot establish isolation. Leave the retained PVC
+fenced. Coordinate the normal managed drain and shutdown with the Nexus,
+PostgreSQL, Gemini and CI owners before isolating worker 02. Confirm those
+services recover on 02 afterward. Keep the other worker available to wake.
+
+Keep the Chat application idle and avoid logins, uploads and writes during the
+comparison. From the repository root, use a private directory outside Git.
+
+```sh
+umask 077
+receipt_dir=$(mktemp -d)
+python3 apps/platform/llm-chat/verify_topology.py capture talos-worker-02 "$receipt_dir/chat.json"
+```
+
+Once the coordinator has confirmed physical isolation of 02, let it place both
+Chat pods together on 01. Use ordinary private gateway demand if needed. Check
+that the previous owner's pods have exited and that only the new worker holds
+the owner label. An unreachable kubelet is insufficient to transfer ownership.
+If the handoff stalls, recover the previous owner through the managed path and
+investigate the coordinator's guard. Never force-delete old pods or move the
+owner label manually to make the drill pass.
+
+```sh
+python3 apps/platform/llm-chat/verify_topology.py compare talos-worker-01 "$receipt_dir/chat.json"
+```
+
+Each sample requires one ready replica of each application on the indicated
+owner, Argo Synced and Healthy, and the same retained, unmounted claim. The
+probe uses the live WebUI pod's TLS-verified database connection in read-only
+mode and downloads existing encrypted, versioned S3 objects with temporary
+credentials. It checks the migrated record minimums and compares the observed
+rows, object versions and contents, and the active signing key. S3 reads are
+bounded to 100 referenced paths and 64 MiB. The receipt stays private. Record
+only the observed workers, aggregate counts and pass or fail in the issue.
+Recheck unexpected data changes privately before continuing the drill.
+
+Confirm authenticated streaming separately after the data comparison. Recheck
+normal gateway health, absence of temporary power holds and the required
+service placements after restoring normal operation. Compare again on 02 if
+moving Chat back before allowing new writes. Keep the original backup and PVC.
