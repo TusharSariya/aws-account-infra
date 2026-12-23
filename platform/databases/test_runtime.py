@@ -202,14 +202,16 @@ def test_transition(admin, project, foreign_roles, passwords):
 
 
 def run(environment, project):
+    foreign_roles = [
+        runtime.role for other in PROJECTS.values() if other != project for runtime in other.runtimes
+    ]
+    # Deferred logins are created and tested by test_gemini_schema.py.
+    project = replace(project, runtimes=tuple(item for item in project.runtimes if not item.deferred))
     passwords = {runtime.password_key: secrets.token_hex(32) for runtime in project.runtimes if runtime.password_key}
     users = {runtime.role: passwords[runtime.password_key] for runtime in project.runtimes if runtime.password_key}
     users["postgres"] = secrets.token_hex(32)
     users["project_admin"] = secrets.token_hex(32)
     app = "llm-chat" if environment == "production" else "backstage"
-    foreign_roles = [
-        runtime.role for other in PROJECTS.values() if other != project for runtime in other.runtimes
-    ]
     db = docker(
         "run", "-d", "--pull=missing", "-p", "127.0.0.1::5432", "-e",
         "POSTGRES_PASSWORD=" + users["postgres"], IMAGE,

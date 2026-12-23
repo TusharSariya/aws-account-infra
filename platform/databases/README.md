@@ -10,11 +10,13 @@ project references, TLS enforcement and destroy protection.
 | Production | `gemini` | `gemini_prod_runtime` | 6 | `SUPABASE_GEMINI_PROD_RUNTIME_PASSWORD` |
 | Production | `gemini` | `gemini_prod_migration` | 1 | `SUPABASE_GEMINI_PROD_MIGRATION_PASSWORD` |
 | Production | `gemini` | `gemini_prod_recovery` | 1 | `SUPABASE_GEMINI_PROD_RECOVERY_PASSWORD` |
+| Production | `gemini` (one view) | `gemini_prod_backlog` | 2 | `SUPABASE_GEMINI_PROD_BACKLOG_PASSWORD` |
 | Production | `portal_*` | `portal_prod_runtime` | 0 | Backstage role staged with `NOLOGIN` under #483 |
 | Sandbox | `chat` | `chat_sandbox_runtime` | 4 | `SUPABASE_CHAT_SANDBOX_RUNTIME_PASSWORD` |
 | Sandbox | `gemini` | `gemini_sandbox_runtime` | 4 | `SUPABASE_GEMINI_SANDBOX_RUNTIME_PASSWORD` |
 | Sandbox | `gemini` | `gemini_sandbox_migration` | 1 | `SUPABASE_GEMINI_SANDBOX_MIGRATION_PASSWORD` |
 | Sandbox | `gemini` | `gemini_sandbox_recovery` | 1 | `SUPABASE_GEMINI_SANDBOX_RECOVERY_PASSWORD` |
+| Sandbox | `gemini` (one view) | `gemini_sandbox_backlog` | 2 | `SUPABASE_GEMINI_SANDBOX_BACKLOG_PASSWORD` |
 | Sandbox | `portal_*` | `portal_runtime` | 20 | `SUPABASE_BACKSTAGE_RUNTIME_PASSWORD` (existing if already provisioned) |
 
 For each new login, generate a separate password of at least 32 random URL-safe
@@ -57,6 +59,68 @@ schema CREATE when the role owns no database objects. If the old runtime
 already owns objects, hold the rollout and review a backed-up ownership
 transfer into the migration role before running configure. Chat and Backstage
 continue using their existing app roles and grants.
+
+## Gemini schema and backlog login
+
+The `gemini-schema` workflow is the only reviewed path that applies the Studio
+migrations to a hosted project and creates the backlog login. `portal-databases
+configure` must have run first. It leaves an absent backlog login absent and
+verifies it once it exists.
+
+The SQL stays private. The job reads the Studio gitlink of the dispatched `main`
+revision, fetches that one commit with a read-only deploy key and reads
+`supabase/migrations` from it. Released Studio images exclude those files.
+Logs hold names, SHA-256 checksums and aggregate measurements. Server error
+messages are withheld because they can quote SQL.
+
+Protected `prod` secrets, in addition to those above:
+
+- `GEMINI_STUDIO_DEPLOY_KEY`: private half of a read-only deploy key on
+  `TusharSariya/googleCloudAgentPlatformStudio`, used for nothing else.
+- `SUPABASE_GEMINI_{SANDBOX,PROD}_BACKLOG_PASSWORD`: independent, at least 32
+  URL-safe characters.
+
+Run it:
+
+1. Dispatch `gemini-schema` with `operation=plan`, `environment=sandbox`. Review
+   `pending`, `provisioning`, the database size against the 350 MB gate, spare
+   connections (at least 10) and `plan_digest`.
+2. Dispatch `operation=apply` with that `reviewed_digest`. Apply refuses when
+   the plan differs from the one reviewed, including after a new `main` commit.
+3. For production, plan with `environment=production` and confirm
+   `sandbox_proof: true`. Apply with the digest and
+   `production_confirmation` set to `apply gemini schema to production`.
+
+The proof is read live from the sandbox ledger with the sandbox recovery login:
+the same Studio commit, migration checksums and runner code must have completed
+there, and the sandbox ledger must list exactly those migrations.
+
+Records live in `gemini_ledger`, outside `gemini`, because Studio portable
+recovery rejects unreviewed tables in its schema. A version unknown to the
+pinned commit, a changed checksum or name, an out-of-order version, a ledger
+written for another project, or unrecorded objects in `gemini` stop the run.
+Apply compares the Chat catalog (structure, ownership, privileges, default
+privileges, roles and memberships, never rows) before and after. A concurrent
+Chat schema change also trips that check, so hold Chat releases during apply.
+
+### Recovering from a partial apply
+
+There is no automatic rollback and nothing should be dropped to retry.
+
+- Each migration commits together with its ledger row. A failed one leaves no
+  trace, and earlier ones stay. Keep Studio writers off the database, fix the
+  cause, run `plan` again and apply the new digest. Only the remainder runs.
+- A migration that already committed is immutable. Correct it with a new, later
+  migration in Studio and move the gitlink.
+- The ledger schema and backlog login may exist after a failed run. The next
+  plan omits them. A backlog password is not changed by a later run.
+- If every migration applied but verification failed, no completion is recorded.
+  Correct the reported privilege or setting through review, then plan and apply
+  again with nothing pending.
+- "The chat catalog changed during apply" needs investigation before any rerun.
+- "The gemini schema holds objects that no ledger records" means someone applied
+  SQL by another route. Review it; do not edit the ledger by hand to match.
+- Size refusal during a migration rolls that migration back.
 
 ## Review, configure and confirm
 

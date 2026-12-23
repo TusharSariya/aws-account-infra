@@ -52,6 +52,8 @@ CIRCULAR = {
     ('homelab-coordinator-image', 'build'),
     # Recovery must finish if worker admission or power fails.
     ('portal-databases', 'configure'),
+    # Hosted database change with no cluster access, like portal-databases.
+    ('gemini-schema', 'schema'),
 }
 # Circular or bootstrap jobs that stay hosted and never use CI_OPERATOR.
 HOSTED_ONLY = {
@@ -73,6 +75,8 @@ HOSTED_ONLY = {
     ('homelab-coordinator-image', 'build'),
     # Recovery must finish if worker admission or power fails.
     ('portal-databases', 'configure'),
+    # Hosted database change with no cluster access, like portal-databases.
+    ('gemini-schema', 'schema'),
 }
 # Operator jobs whose runs-on also carries a CI_EXECUTOR branch for other units.
 MIXED_OPERATOR = {
