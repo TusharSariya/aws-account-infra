@@ -223,6 +223,7 @@ class ActiveStorageTest(unittest.TestCase):
                 arguments = {"actions": ["create"], "catalog": self.catalog_input, **overrides}
                 result, calls = self.protected_run(self.input, digest=digest, **arguments)
                 self.assertIn("digest changed", result.stderr)
+                self.assertNotIn("Review digest", result.stdout)
                 self.assertEqual(calls, ["plan True True", "show True True"])
 
         result, calls = self.protected_run(self.input, ["create"], digest="")

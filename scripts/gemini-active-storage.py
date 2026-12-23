@@ -267,19 +267,17 @@ def protected_rollout(args):
             if planned != expected:
                 raise ValueError("Recovery plan input differs from protected configuration")
         digest, changes = reviewed_plan(saved, configs, args.revision)
+        if args.mode == "apply" and digest != args.reviewed_digest:
+            raise ValueError("Recovery plan digest changed; review a new plan")
         print("### Gemini storage plan", flush=True)
         for address, change in changes:
             print(f"- `{change['actions'][0]}` `{address}`", flush=True)
         if not changes:
             print("No storage changes.", flush=True)
         print(f"\nReview digest: `{digest}`", flush=True)
-        if args.mode == "apply":
-            if digest != args.reviewed_digest:
-                raise ValueError("Recovery plan digest changed; review a new plan")
-            if changes:
-                run(tofu + ["apply", "-input=false", "-no-color", "-lock-timeout=60s", plan], env=env)
-                print("Applied the reviewed recovery plan.", flush=True)
-
+        if args.mode == "apply" and changes:
+            run(tofu + ["apply", "-input=false", "-no-color", "-lock-timeout=60s", plan], env=env)
+            print("Applied the reviewed recovery plan.", flush=True)
 
 
 def main():
