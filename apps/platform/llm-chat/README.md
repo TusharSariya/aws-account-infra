@@ -117,3 +117,32 @@ writes, the original Deployments can be restored to one replica on primary,
 then the gateway selector restored to app=llm-chat-gateway after checking the
 retained PVC and health. After commit, recover forward from verified PostgreSQL
 and S3 data. Reconcile new writes before considering a return to SQLite.
+
+## Authenticated streaming acceptance
+
+On the private workstation, confirm the gateway health, Chat owner and both
+ready pods for the worker under test. Use an existing authorized Open WebUI
+credential and verify that the selected plain chat model and provider account
+can serve the test without charges. Run the probe once against the same HTTPS
+origin used by the browser.
+
+    python3 apps/platform/llm-chat/stream_probe.py "$CHAT_ORIGIN" --model "$CHAT_MODEL"
+
+Enter the existing Open WebUI bearer credential at the hidden prompt. Keep
+the credential out of the shell history, arguments, environment and evidence.
+The probe first checks anonymous model access is denied. It then sends a
+synthetic prompt with no saved-chat or browser session identifier and requires
+multiple text frames, a finish reason and the SSE completion marker. The only
+success output contains the frame count and elapsed times. Compare the first
+text and completion times when investigating gateway buffering. If the gateway
+reports startup, verify readiness before running the probe again.
+
+The browser uses a separate Socket.IO path for interactive completions.
+During the approved live test, sign in normally and use a dedicated synthetic
+test conversation with the same model. Observe text arriving in the browser
+before completion and confirm the reply finishes without a reconnect. Observe
+the gateway Lease or coordinator Chat summary while generating and after the
+reply. Record the active request or run, its return to zero, and the updated
+last-activity time. Correlate the UTC timestamps with the worker, pod
+readiness, Argo revision and outcome. Keep response text, browser traffic
+captures and credentials out of the evidence.
