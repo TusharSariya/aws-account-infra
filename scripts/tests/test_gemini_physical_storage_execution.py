@@ -6,6 +6,8 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import shutil
+import socket
+import ssl
 from threading import Thread
 from pathlib import Path
 import runpy
@@ -300,16 +302,14 @@ def test_dns_rotation_changes_plan_and_prevents_cluster_write():
     assert kube.writes == []
 
 
-@pytest.mark.parametrize("fallback_needed", (False, True))
-def test_registry_proves_exact_image_and_never_returns_a_credential(monkeypatch, fallback_needed):
+def test_registry_proves_exact_image_using_only_protected_credential(monkeypatch):
     media = EXECUTION["MANIFEST_TYPES"][0]
     manifest = json.dumps(
         {"schemaVersion": 2, "mediaType": media, "config": {}, "layers": []}
     ).encode()
     image_digest = "sha256:" + hashlib.sha256(manifest).hexdigest()
     monkeypatch.setitem(EXECUTION["CANARY"], "PINNED_IMAGE", "example@" + image_digest)
-    primary = ("job-user", "job-password")
-    fallback = ("approved-user", "approved-password")
+    credential = ("approved-user", "approved-password")
     calls = []
     states = {}
 
@@ -323,19 +323,15 @@ def test_registry_proves_exact_image_and_never_returns_a_credential(monkeypatch,
         assert path == EXECUTION["TOKEN_PATH"]
         _, auth = headers["Authorization"].split()
         login = base64.b64decode(auth).decode()
-        if fallback_needed and login == "job-user:job-password":
-            raise EXECUTION["RegistryDenied"]("synthetic denial")
-        assert login == (":".join(fallback if fallback_needed else primary))
+        assert login == ":".join(credential)
         return b'{"token":"scoped"}'
 
-    identity = EXECUTION["registry_preflight"](primary, fallback, get=exchange, diagnostics=states)
-    assert identity == ("protectedRead" if fallback_needed else "actionsJob")
-    assert states["actionsJob"] == ("exchange-denied" if fallback_needed else "manifest-verified")
-    assert states[identity] == "manifest-verified"
-    assert len(calls) == (3 if fallback_needed else 2)
+    assert EXECUTION["registry_preflight"](credential, get=exchange, diagnostic=states) is None
+    assert states == {"phase": "manifest", "status": "manifest-verified", "httpStatus": 200}
+    assert len(calls) == 2
 
 
-def test_registry_wrong_digest_fails_without_using_fallback():
+def test_registry_wrong_digest_fails_closed():
     states = {}
 
     def exchange(path, headers):
@@ -346,10 +342,9 @@ def test_registry_wrong_digest_fails_without_using_fallback():
 
     with pytest.raises(ValueError, match="pinned image manifest"):
         EXECUTION["registry_preflight"](
-            ("job-user", "job-password"), ("approved-user", "approved-password"),
-            get=exchange, diagnostics=states,
+            ("job-user", "job-password"), get=exchange, diagnostic=states,
         )
-    assert states == {"actionsJob": "manifest-digest-mismatch"}
+    assert states == {"phase": "manifest", "status": "manifest-digest-mismatch", "httpStatus": None}
 
 
 def test_cli_registry_failure_prevents_all_cluster_writes(monkeypatch, capsys):
@@ -369,10 +364,11 @@ def test_cli_registry_failure_prevents_all_cluster_writes(monkeypatch, capsys):
         main.__globals__, "canary_secret", lambda *_: (web_fixture(), "b" * 64)
     )
 
-    def denied(*_, **_kwargs):
+    def denied(*_, diagnostic):
         assert "GHCR_READ_TOKEN" not in os.environ
         assert not kube.writes
-        raise EXECUTION["RegistryDenied"]("private synthetic failure")
+        diagnostic.update(phase="token", status="http-error", httpStatus=403)
+        raise EXECUTION["RegistryPreflightError"]("private synthetic failure", "http-error")
 
     monkeypatch.setitem(main.__globals__, "registry_preflight", denied)
     assert main() == 1
@@ -387,8 +383,8 @@ def test_registry_only_does_not_touch_cluster_or_aws_credentials(monkeypatch, ca
     main = EXECUTION["main"]
     monkeypatch.setattr("sys.argv", ["canary", "registry"])
     monkeypatch.setenv("STUDIO_CANARY_CREDENTIAL_BUNDLE", "not-available")
-    monkeypatch.setenv("CANARY_PULL_TOKEN", "ephemeral-actions-token")
-    monkeypatch.setenv("CANARY_PULL_USER", "actions-user")
+    monkeypatch.setenv("GHCR_READ_TOKEN", "protected-registry-token")
+    monkeypatch.setenv("GHCR_READ_USER", "protected-user")
 
     def no_cluster(*_):
         pytest.fail("registry-only accessed cluster or AWS configuration")
@@ -396,16 +392,16 @@ def test_registry_only_does_not_touch_cluster_or_aws_credentials(monkeypatch, ca
     for name in ("Kube", "canary_secret", "resolve_endpoints", "tls_health"):
         monkeypatch.setitem(main.__globals__, name, no_cluster)
 
-    def registry(primary, fallback, *, diagnostics):
-        assert primary == ("actions-user", "ephemeral-actions-token")
-        diagnostics["actionsJob"] = "manifest-verified"
+    def registry(credential, *, diagnostic):
+        assert credential == ("protected-user", "protected-registry-token")
+        diagnostic.update(phase="manifest", status="manifest-verified", httpStatus=200)
 
     monkeypatch.setitem(main.__globals__, "registry_preflight", registry)
     assert main() == 0
     assert json.loads(capsys.readouterr().out) == {
         "image": FIXTURES["IMAGE"],
         "registryPullVerified": True,
-        "registryStatuses": {"actionsJob": "manifest-verified", "protectedRead": "not-tried"},
+        "registryStatus": {"phase": "manifest", "status": "manifest-verified", "httpStatus": 200},
     }
 
 
@@ -517,19 +513,87 @@ def test_new_selector_before_job_refuses_admission_and_removes_only_web_secret()
     assert kube.deleted == [(NS, WEB_SECRET, WEB_SECRET + "-uid", "1")]
 
 
-def test_registry_diagnostics_distinguish_denials_and_missing_identity():
-    notes = {}
-    preflight = EXECUTION["registry_preflight"]
-    denial = EXECUTION["RegistryDenied"]("sensitive remote text")
+@pytest.mark.parametrize(
+    "error, status",
+    [
+        (socket.gaierror("fixture secret"), "dns-error"),
+        (ssl.SSLError("fixture secret"), "tls-error"),
+        (TimeoutError("fixture secret"), "timeout"),
+        (OSError("fixture secret"), "transport-error"),
+    ],
+)
+def test_registry_transport_errors_are_classified(monkeypatch, error, status):
+    _fake_registry(monkeypatch, [error])
+    diagnostic = {}
+    with pytest.raises(EXECUTION["RegistryPreflightError"]):
+        EXECUTION["registry_preflight"](("synthetic-user", "synthetic-password"), diagnostic=diagnostic)
+    assert diagnostic == {"phase": "token", "status": status, "httpStatus": None}
 
-    def request(path, _):
-        if path.startswith("/token"):
-            return b'{"token": "fixture"}'
-        raise denial
 
-    with pytest.raises(EXECUTION["RegistryDenied"]):
-        preflight(("job-user", "job-password"), ("", ""), get=request, diagnostics=notes)
-    assert notes == {"actionsJob": "manifest-denied", "protectedRead": "identity-missing"}
+def _fake_registry(monkeypatch, results):
+    requests = []
+
+    class Response:
+        def __init__(self, status, data):
+            self.status, self.data = status, data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def read(self, _):
+            assert self.status == 200, "non-success response body was read"
+            return self.data
+
+    class Connection:
+        def __init__(self, host, *, timeout):
+            assert host == "ghcr.io" and timeout == 8
+
+        def request(self, verb, path, *, headers):
+            assert verb == "GET"
+            assert headers["User-Agent"] == "gemini-physical-storage-canary/1"
+            requests.append(path)
+
+        def getresponse(self):
+            entry = results.pop(0)
+            if isinstance(entry, Exception):
+                raise entry
+            return Response(*entry)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(EXECUTION["http"].client, "HTTPSConnection", Connection)
+    return requests
+
+
+@pytest.mark.parametrize(
+    "results, phase, code",
+    [
+        ([(403, b"fixture secret")], "token", 403),
+        ([(200, b'{"token":"fixture"}'), (404, b"fixture secret")], "manifest", 404),
+        ([(307, b"fixture secret")], "token", 307),
+    ],
+)
+def test_registry_http_failure_includes_phase_and_status_only(monkeypatch, results, phase, code):
+    requests = _fake_registry(monkeypatch, list(results))
+    diagnostic = {}
+    with pytest.raises(EXECUTION["RegistryPreflightError"]):
+        EXECUTION["registry_preflight"](("synthetic-user", "synthetic-password"), diagnostic=diagnostic)
+    assert diagnostic == {"phase": phase, "status": "http-error", "httpStatus": code}
+    assert len(requests) == len(results)
+    assert requests[0] == "/token?service=ghcr.io&scope=repository%3Atusharsariya%2Fgemini-studio%3Apull"
+
+
+def test_registry_missing_protected_identity_makes_no_request(monkeypatch):
+    requests = _fake_registry(monkeypatch, [])
+    diagnostic = {}
+    with pytest.raises(EXECUTION["RegistryPreflightError"]):
+        EXECUTION["registry_preflight"](("", ""), diagnostic=diagnostic)
+    assert diagnostic == {"phase": "credential", "status": "identity-missing", "httpStatus": None}
+    assert not requests
 
 
 def test_admission_injected_secret_reference_refuses_job_create():

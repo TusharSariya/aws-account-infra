@@ -25,6 +25,7 @@ DELIVERY = runpy.run_path(str(ROOT / "gemini-credential-delivery.py"))
 RUN_LABEL = CANARY["RUN_LABEL"]
 UNKNOWN = object()
 REGISTRY = "ghcr.io"
+REGISTRY_USER_AGENT = "gemini-physical-storage-canary/1"
 REPOSITORY = "tusharsariya/gemini-studio"
 MANIFEST_TYPES = (
     "application/vnd.oci.image.manifest.v1+json",
@@ -36,14 +37,14 @@ TOKEN_PATH = "/token?" + urlencode(
 
 
 class RegistryStatus(StrEnum):
-    NOT_TRIED = "not-tried"
     IDENTITY_MISSING = "identity-missing"
     IDENTITY_INVALID = "identity-invalid"
-    REQUEST_FAILED = "request-failed"
+    HTTP_ERROR = "http-error"
     RESPONSE_TOO_LARGE = "response-too-large"
-    AUTH_DENIED = "auth-denied"
-    EXCHANGE_DENIED = "exchange-denied"
-    MANIFEST_DENIED = "manifest-denied"
+    DNS_ERROR = "dns-error"
+    TLS_ERROR = "tls-error"
+    TIMEOUT = "timeout"
+    TRANSPORT_ERROR = "transport-error"
     MALFORMED_TOKEN_RESPONSE = "malformed-token-response"
     MANIFEST_DIGEST_MISMATCH = "manifest-digest-mismatch"
     MANIFEST_FORMAT_INVALID = "manifest-format-invalid"
@@ -51,33 +52,39 @@ class RegistryStatus(StrEnum):
 
 
 class RegistryPreflightError(ValueError):
-    def __init__(self, message, status=RegistryStatus.REQUEST_FAILED):
+    def __init__(self, message, status, *, http_status=None):
         super().__init__(message)
         self.status = status
-
-
-class RegistryDenied(RegistryPreflightError):
-    def __init__(self, message):
-        super().__init__(message, RegistryStatus.AUTH_DENIED)
+        self.http_status = http_status
 
 
 def registry_get(path, headers):
     connection = http.client.HTTPSConnection(REGISTRY, timeout=8)
     try:
-        connection.request("GET", path, headers=headers)
+        connection.request("GET", path, headers={**headers, "User-Agent": REGISTRY_USER_AGENT})
         with connection.getresponse() as response:
-            if response.status in (401, 403):
-                raise RegistryDenied("Registry authentication denied")
             if response.status != 200:
-                raise RegistryPreflightError("Registry preflight request failed")
+                raise RegistryPreflightError(
+                    "Registry HTTP request failed", RegistryStatus.HTTP_ERROR,
+                    http_status=response.status,
+                )
             body = response.read(1024 * 1024 + 1)
             if len(body) > 1024 * 1024:
                 raise RegistryPreflightError(
-                    "Registry preflight response too large", RegistryStatus.RESPONSE_TOO_LARGE
+                    "Registry preflight response too large", RegistryStatus.RESPONSE_TOO_LARGE,
+                    http_status=response.status,
                 )
             return body
-    except (OSError, http.client.HTTPException):
-        raise RegistryPreflightError("Registry transport failed") from None
+    except (OSError, http.client.HTTPException) as exc:
+        if isinstance(exc, socket.gaierror):
+            status = RegistryStatus.DNS_ERROR
+        elif isinstance(exc, ssl.SSLError):
+            status = RegistryStatus.TLS_ERROR
+        elif isinstance(exc, TimeoutError):
+            status = RegistryStatus.TIMEOUT
+        else:
+            status = RegistryStatus.TRANSPORT_ERROR
+        raise RegistryPreflightError("Registry transport failed", status) from None
     finally:
         connection.close()
 
@@ -103,10 +110,9 @@ def registry_json(body, status):
     return document
 
 
-def registry_token(get, username, token):
-    auth = basic_auth(username, token)
+def registry_token(get, auth):
     response = registry_json(
-        get(TOKEN_PATH, {"Authorization": "Basic " + auth}),
+        get(TOKEN_PATH, {"Authorization": "Basic " + auth, "Accept": "application/json"}),
         RegistryStatus.MALFORMED_TOKEN_RESPONSE,
     )
     candidate = response.get("token") or response.get("access_token")
@@ -141,32 +147,27 @@ def verify_manifest(get, token):
         )
 
 
-def registry_preflight(primary, fallback, *, get=registry_get, diagnostics=None):
-    states = {} if diagnostics is None else diagnostics
-    for source, identity in (("actionsJob", primary), ("protectedRead", fallback)):
-        if not all(identity):
-            states[source] = RegistryStatus.IDENTITY_MISSING
-            continue
-        username, credential = identity
-        try:
-            scoped = registry_token(get, username, credential)
-        except RegistryDenied:
-            states[source] = RegistryStatus.EXCHANGE_DENIED
-            continue
-        except RegistryPreflightError as exc:
-            states[source] = exc.status
-            raise
-        try:
-            verify_manifest(get, scoped)
-        except RegistryDenied:
-            states[source] = RegistryStatus.MANIFEST_DENIED
-            continue
-        except RegistryPreflightError as exc:
-            states[source] = exc.status
-            raise
-        states[source] = RegistryStatus.MANIFEST_VERIFIED
-        return source
-    raise RegistryDenied("Neither approved identity could access the pinned manifest")
+def registry_preflight(credential, *, get=registry_get, diagnostic=None):
+    result = {} if diagnostic is None else diagnostic
+    username, token = credential
+    result["phase"] = "credential"
+    try:
+        if not username or not token:
+            raise RegistryPreflightError(
+                "Missing protected registry credential", RegistryStatus.IDENTITY_MISSING
+            )
+        # Validate inputs before making an exchange and associate failures
+        # only with fixed operation names, never a URL or response body.
+        auth = basic_auth(username, token)
+        result["phase"] = "token"
+        scoped = registry_token(get, auth)
+        result["phase"] = "manifest"
+        verify_manifest(get, scoped)
+    except RegistryPreflightError as exc:
+        result.update(status=exc.status, httpStatus=exc.http_status)
+        raise
+    result.update(status=RegistryStatus.MANIFEST_VERIFIED, httpStatus=200)
+
 
 def resolve_endpoints(resolve=socket.getaddrinfo):
     endpoints = {
@@ -526,23 +527,19 @@ def main():
     parser.add_argument("--kubeconfig")
     parser.add_argument("--kubectl")
     args = parser.parse_args()
-    diagnostics = dict.fromkeys(("actionsJob", "protectedRead"), RegistryStatus.NOT_TRIED)
+    diagnostic = {}
     try:
         image = CANARY["PINNED_IMAGE"]
-        primary = (
-            os.environ.pop("CANARY_PULL_USER", ""),
-            os.environ.pop("CANARY_PULL_TOKEN", ""),
-        )
-        fallback = (
+        read_credential = (
             os.environ.pop("GHCR_READ_USER", ""),
             os.environ.pop("GHCR_READ_TOKEN", ""),
         )
         if args.operation == "registry":
-            registry_preflight(primary, fallback, diagnostics=diagnostics)
+            registry_preflight(read_credential, diagnostic=diagnostic)
             print(json.dumps({
                 "image": image,
                 "registryPullVerified": True,
-                "registryStatuses": diagnostics,
+                "registryStatus": diagnostic,
             }))
             return 0
         if not all((args.run, args.revision, args.kubectl, args.kubeconfig)):
@@ -560,13 +557,13 @@ def main():
         if args.operation == "apply":
             require_reviewed_digest(digest, args.expected_digest)
             tls_health(plan["endpoints"])
-        registry_preflight(primary, fallback, diagnostics=diagnostics)
+        registry_preflight(read_credential, diagnostic=diagnostic)
         if args.operation == "plan":
             print(json.dumps(plan_summary(plan, digest)))
         else:
             print(json.dumps(execute(kube, plan, digest, args.expected_digest, web)))
     except RegistryPreflightError:
-        print(json.dumps({"registryPullVerified": False, "registryStatuses": diagnostics}))
+        print(json.dumps({"registryPullVerified": False, "registryStatus": diagnostic}))
         return 1
     except (
         ValueError,
