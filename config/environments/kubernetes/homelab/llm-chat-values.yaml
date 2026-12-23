@@ -19,3 +19,8 @@ openWebui:
       memory: 1152Mi
 
 portable: true
+# One Pod holds both services, so Kueue admits them together at interactive
+# priority. Changing this needs the parked release in apps/platform/llm-chat/README.md.
+groupedAdmission: true
+# Tolerate the protected lanes. They stay at zero until byWorker is populated.
+interactiveHeadroom: true
