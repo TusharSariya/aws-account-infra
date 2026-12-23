@@ -333,7 +333,15 @@ class Fixture:
             ),
         )
         for role in ("gemini-studio", "gemini-generation"):
+            require(
+                ("Deployment", role) in studio,
+                f"Missing portable Gemini Deployment {role}; include #506 in the candidate",
+            )
             self.roles[role] = studio[("Deployment", role)]
+        require(
+            ("ConfigMap", "gemini-background-jobs") in studio,
+            "Missing portable Gemini Job templates; include #506 in the candidate",
+        )
         jobs = studio[("ConfigMap", "gemini-background-jobs")]["data"]
         for key in ("compression", "sync"):
             self.roles["gemini-" + key] = yaml.safe_load(jobs[key + ".yaml"])
