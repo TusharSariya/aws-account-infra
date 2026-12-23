@@ -332,35 +332,37 @@ REFRESH_FIELDS = {
 }
 
 
-def refresh_require(condition, reason):
+def refresh_require(condition, reason, address=None):
     if not condition:
-        raise RolloutFailure(f"State-only refresh rejected: {reason}")
+        target = f" ({address})" if address and protected_address(address) else ""
+        raise RolloutFailure(f"State-only refresh rejected{target}: {reason}")
 
 
-def refresh_drift(saved):
+def refresh_drift(saved, mode):
     refresh_require(
         saved.get("errored") is not True and saved.get("complete") is not False and not saved.get("deferred_changes"),
-        "the plan is incomplete",
+        f"the {mode} plan is incomplete",
     )
     for item in saved.get("resource_changes", []):
         change = item["change"]
         refresh_require(
             change["actions"] == ["no-op"] and change.get("before") == change.get("after")
             and not item.get("previous_address") and not change.get("importing") and not change.get("after_unknown"),
-            "a resource change, import or move is pending",
+            f"a resource change, import or move is pending in the {mode} plan",
+            item.get("address"),
         )
     for change in saved.get("output_changes", {}).values():
         refresh_require(
             change["actions"] == ["no-op"] and change.get("before") == change.get("after")
             and not change.get("after_unknown"),
-            "an output change is pending",
+            f"an output change is pending in the {mode} plan",
         )
     return sorted(saved.get("resource_drift", []), key=lambda item: item["address"])
 
 
-def only_block(value):
+def only_block(value, field):
     refresh_require(isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict),
-                    "an expected singleton bucket block is missing")
+                    f"an expected singleton bucket block is missing: {field}")
     return value[0]
 
 
@@ -388,75 +390,136 @@ def bucket_refresh(before, after, evidence):
     encryption = evidence(f"aws_s3_bucket_server_side_encryption_configuration.{scope}")
     refresh_require(
         isinstance(after.get("id"), str) and bool(after["id"])
-        and all(resource.get("bucket") == after["id"] for resource in [policy, versioning, lifecycle, owners, access, encryption])
-        and only_block(owners["rule"])["object_ownership"] == "BucketOwnerEnforced"
-        and all(access.get(field) is True for field in (
-            "block_public_acls", "block_public_policy", "ignore_public_acls", "restrict_public_buckets",
-        ))
-        and only_block(only_block(encryption["rule"])["apply_server_side_encryption_by_default"])["sse_algorithm"] == "AES256",
-        "bucket controls do not match the managed controls",
+        and all(resource.get("bucket") == after["id"] for resource in [policy, versioning, lifecycle, owners, access, encryption]),
+        "bucket controls do not match the target bucket",
     )
-
-    old_policy = before.get("policy")
-    observed_policy = json.loads(after["policy"], object_pairs_hook=unique_pairs)
     refresh_require(
-        observed_policy == json.loads(policy["policy"], object_pairs_hook=unique_pairs)
-        and (old_policy in (None, "") or json.loads(old_policy, object_pairs_hook=unique_pairs) == observed_policy),
+        only_block(owners.get("rule"), "ownership").get("object_ownership") == "BucketOwnerEnforced",
+        "bucket controls do not match the managed ownership",
+    )
+    refresh_require(
+        all(access.get(field) is True for field in (
+            "block_public_acls", "block_public_policy", "ignore_public_acls", "restrict_public_buckets",
+        )),
+        "bucket controls do not match the required public access block",
+    )
+    encryption_rule = only_block(encryption.get("rule"), "encryption")
+    default_encryption = only_block(encryption_rule.get("apply_server_side_encryption_by_default"), "default encryption")
+    refresh_require(default_encryption.get("sse_algorithm") == "AES256", "bucket controls do not match required SSE-S3 encryption")
+
+    try:
+        observed_policy = json.loads(after.get("policy"), object_pairs_hook=unique_pairs)
+        managed_policy = json.loads(policy.get("policy"), object_pairs_hook=unique_pairs)
+        old_policy = before.get("policy")
+        if old_policy not in (None, ""):
+            old_policy = json.loads(old_policy, object_pairs_hook=unique_pairs)
+    except (TypeError, ValueError):
+        raise RolloutFailure("State-only refresh rejected: bucket policy evidence is missing or invalid") from None
+    refresh_require(
+        isinstance(observed_policy, dict) and observed_policy == managed_policy
+        and (old_policy in (None, "") or old_policy == observed_policy),
         "the bucket policy differs from the managed policy",
     )
 
     old_version = before.get("versioning")
-    current_version = only_block(after["versioning"])
-    managed_version = only_block(versioning["versioning_configuration"])
+    current_version = only_block(after.get("versioning"), "observed versioning")
+    managed_version = only_block(versioning.get("versioning_configuration"), "managed versioning")
     refresh_require(
         current_version.get("enabled") is True and current_version.get("mfa_delete") in (None, False)
-        and managed_version["status"] == "Enabled" and managed_version.get("mfa_delete") in (None, "", "Disabled")
+        and managed_version.get("status") == "Enabled" and managed_version.get("mfa_delete") in (None, "", "Disabled")
         and (old_version in (None, []) or old_version == after["versioning"] or (
-            set(only_block(old_version)) <= {"enabled", "mfa_delete"}
-            and only_block(old_version).get("enabled") is False
-            and only_block(old_version).get("mfa_delete") in (None, False)
+            set(only_block(old_version, "prior versioning")) <= {"enabled", "mfa_delete"}
+            and only_block(old_version, "prior versioning").get("enabled") is False
+            and only_block(old_version, "prior versioning").get("mfa_delete") in (None, False)
         )),
         "bucket versioning differs from the managed configuration",
     )
 
-    observed_rule = only_block(after["lifecycle_rule"])
-    managed_rule = only_block(lifecycle["rule"])
+    observed_rule = only_block(after.get("lifecycle_rule"), "observed lifecycle")
+    managed_rule = only_block(lifecycle.get("rule"), "managed lifecycle")
     inactive_fields = ("expiration", "noncurrent_version_expiration", "noncurrent_version_transition", "transition")
     refresh_require(
         observed_rule.get("id") == managed_rule.get("id") == "abort-incomplete-uploads"
         and observed_rule.get("enabled") is True and managed_rule.get("status") == "Enabled"
         and observed_rule.get("abort_incomplete_multipart_upload_days") == 7
-        and only_block(managed_rule["abort_incomplete_multipart_upload"])["days_after_initiation"] == 7
-        and all(rule.get(name) in (None, []) for rule in (observed_rule, managed_rule) for name in inactive_fields)
-        and all(rule.get("prefix") in (None, "") for rule in (observed_rule, managed_rule))
-        and observed_rule.get("tags") in (None, {})
-        and no_filter(managed_rule.get("filter"))
-        and set(observed_rule) <= set(inactive_fields) | {"id", "enabled", "abort_incomplete_multipart_upload_days", "prefix", "tags"}
-        and set(managed_rule) <= set(inactive_fields) | {"id", "status", "abort_incomplete_multipart_upload", "prefix", "filter"}
-        and before.get("lifecycle_rule") in (None, [], after["lifecycle_rule"]),
-        "the bucket lifecycle differs from the managed abort-only rule",
+        and only_block(managed_rule.get("abort_incomplete_multipart_upload"), "managed multipart cleanup").get("days_after_initiation") == 7,
+        "the bucket lifecycle differs from the enabled seven-day abort rule",
+    )
+    refresh_require(
+        all(rule.get(name) in (None, []) for rule in (observed_rule, managed_rule) for name in inactive_fields),
+        "the bucket lifecycle differs: an expiration or transition is present",
+    )
+    refresh_require(
+        all(rule.get("prefix") in (None, "") for rule in (observed_rule, managed_rule))
+        and observed_rule.get("tags") in (None, {}) and no_filter(managed_rule.get("filter")),
+        "the bucket lifecycle differs: the abort rule has a filter",
+    )
+    refresh_require(
+        set(observed_rule) <= set(inactive_fields) | {"id", "enabled", "abort_incomplete_multipart_upload_days", "prefix", "tags"}
+        and set(managed_rule) <= set(inactive_fields) | {"id", "status", "abort_incomplete_multipart_upload", "prefix", "filter"},
+        "the bucket lifecycle differs: an unreviewed rule field is present",
+    )
+    refresh_require(
+        before.get("lifecycle_rule") in (None, [], after["lifecycle_rule"]),
+        "the prior bucket lifecycle contains a different rule",
     )
 
 
+def verify_refresh_outputs(saved, ordinary):
+    refresh_prior = saved["prior_state"]["values"].get("outputs", {})
+    ordinary_prior = ordinary["prior_state"]["values"].get("outputs", {})
+    planned = saved["planned_values"].get("outputs", {})
+    refresh_require(refresh_prior == ordinary_prior, "the plans disagree on prior output values or metadata")
+    refresh_require(planned == ordinary["planned_values"].get("outputs", {}),
+                    "the plans disagree on planned output values or metadata")
+
+    # OpenTofu 1.11.5 omits null root outputs from state but includes them in
+    # planned_values with a no-op change. Nothing else may be absent from state.
+    for name in refresh_prior.keys() | planned.keys():
+        if name in refresh_prior and name in planned and refresh_prior[name] == planned[name]:
+            continue
+        entry = planned.get(name)
+        null_change = []
+        for plan in (saved, ordinary):
+            change = plan.get("output_changes", {}).get(name, {})
+            null_change.append(
+                change.get("actions") == ["no-op"] and {"before", "after"} <= change.keys()
+                and change["before"] is None and change["after"] is None and not change.get("after_unknown")
+            )
+        refresh_require(
+            name not in refresh_prior and isinstance(entry, dict) and "value" in entry
+            and entry["value"] is None and all(null_change),
+            "planned outputs do not match state beyond explicit null no-ops",
+        )
+
+
 def reviewed_refresh(saved, ordinary, configs, revision):
-    drift = refresh_drift(saved)
-    refresh_require(drift == refresh_drift(ordinary), "the refresh-only and ordinary plans disagree")
+    drift = refresh_drift(saved, "refresh-only")
+    comparison_drift = refresh_drift(ordinary, "ordinary")
+    refresh_require(
+        [item["address"] for item in drift] == [item["address"] for item in comparison_drift],
+        "the refresh-only and ordinary plans disagree on which resources drifted",
+    )
+    refresh_require(drift == comparison_drift, "the refresh-only and ordinary plans disagree on the drift records")
+    for mode, document in (("refresh-only", saved), ("ordinary", ordinary)):
+        refresh_require(
+            isinstance(document.get("prior_state"), dict)
+            and isinstance(document["prior_state"].get("values"), dict)
+            and isinstance(document.get("planned_values"), dict),
+            f"state or planned values are missing from the {mode} plan",
+        )
+    verify_refresh_outputs(saved, ordinary)
     # The refresh-only JSON leaves planned resources empty. Its prior state is
     # the provider-refreshed baseline for the saved plan.
     refreshed_state = saved["prior_state"]["values"]
     planned = {entry["address"]: entry["values"] for entry in refreshed_state["root_module"].get("resources", [])}
     configured = {entry["address"]: entry["values"] for entry in ordinary["planned_values"]["root_module"].get("resources", [])}
-    refresh_require(
-        refreshed_state.get("outputs", {}) == saved["planned_values"].get("outputs", {})
-        == ordinary["planned_values"].get("outputs", {}),
-        "the saved plans contain inconsistent outputs",
-    )
     verified = {}
 
     def evidence(address):
         fields = planned.get(address)
-        refresh_require(isinstance(fields, dict) and fields == configured.get(address),
-                        "protected state evidence is missing or inconsistent")
+        refresh_require(isinstance(fields, dict), "refreshed state evidence is missing", address)
+        refresh_require(fields == configured.get(address), "ordinary planned values differ from refreshed state", address)
         verified[address] = fields
         return fields
 
@@ -471,35 +534,43 @@ def reviewed_refresh(saved, ordinary, configs, revision):
             and not change.get("importing") and not change.get("after_unknown")
             and isinstance(change.get("before"), dict) and isinstance(change.get("after"), dict),
             "unexpected resource drift",
+            address,
         )
         before, after = change["before"], change["after"]
         fields = {key for key in before.keys() | after.keys() if key not in before or key not in after or before[key] != after[key]}
-        refresh_require(bool(fields) and fields <= REFRESH_FIELDS[kind], "unexpected drift attributes")
-        refresh_require(after == evidence(address), "the refreshed state does not match the drift record")
-        refresh_require(before.get("tags") in (None, {}) and after.get("tags") in (None, {}), "tags changed")
+        refresh_require(bool(fields) and fields <= REFRESH_FIELDS[kind], "unexpected drift attributes", address)
+        refresh_require(after == evidence(address), "the refreshed state does not match the drift record", address)
+        refresh_require(before.get("tags") in (None, {}) and after.get("tags") in (None, {}), "tags changed", address)
 
         if kind in {"aws_iam_policy", "aws_iam_role"}:
             policy = evidence(f"aws_iam_policy.{instance}")
             role = evidence(f"aws_iam_role.{instance}")
             attachment = evidence(f"aws_iam_role_policy_attachment.{instance}")
             arn = policy.get("arn")
+            refresh_require(isinstance(arn, str) and arn.startswith("arn:"), "the managed policy ARN is missing", address)
             refresh_require(
-                isinstance(arn, str) and arn.startswith("arn:") and bool(role.get("name"))
-                and type(policy.get("attachment_count")) is int and policy["attachment_count"] == 1
-                and role.get("managed_policy_arns") == [arn] and role.get("permissions_boundary") == arn
-                and attachment.get("policy_arn") == arn and attachment.get("role") == role["name"],
-                "the managed policy or role attachment does not match",
+                type(policy.get("attachment_count")) is int and policy["attachment_count"] == 1,
+                "the managed policy attachment count is not one", address,
+            )
+            refresh_require(
+                role.get("managed_policy_arns") == [arn] and role.get("permissions_boundary") == arn,
+                "the role managed policy or permissions boundary differs", address,
+            )
+            refresh_require(
+                bool(role.get("name")) and attachment.get("policy_arn") == arn and attachment.get("role") == role["name"],
+                "the managed policy or role attachment does not match", address,
             )
             if kind == "aws_iam_policy":
                 old_count = before.get("attachment_count")
                 refresh_require(old_count is None or (type(old_count) is int and old_count in (0, 1)),
-                                "the prior attachment count is unexpected")
+                                "the prior attachment count is unexpected", address)
             else:
-                refresh_require(before.get("managed_policy_arns") in (None, [], [arn]), "the prior managed policy differs")
+                refresh_require(before.get("managed_policy_arns") in (None, [], [arn]), "the prior managed policy differs", address)
         elif kind == "aws_rolesanywhere_profile":
             refresh_require(
                 before.get("managed_policy_arns") in (None, []) and after.get("managed_policy_arns") in (None, []),
                 "a Roles Anywhere profile has managed policies",
+                address,
             )
         elif kind == "aws_s3_bucket":
             bucket_refresh(before, after, evidence)

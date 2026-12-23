@@ -472,3 +472,63 @@ class ActiveStorageTest(unittest.TestCase):
                 self.assertIn(expected, result.stderr)
                 self.assertNotIn("digest:", result.stdout)
                 self.assertNotIn("apply True True", calls)
+
+    @staticmethod
+    def stable_refresh_outputs(saved):
+        prior_outputs = {
+            "masked_fixture": {"sensitive": True, "value": {"nested_null": None}, "type": ["object", {"nested_null": "dynamic"}]},
+        }
+        saved["prior_state"]["values"]["outputs"] = copy.deepcopy(prior_outputs)
+        saved["planned_values"]["outputs"] = copy.deepcopy(prior_outputs)
+        saved["planned_values"]["outputs"].update({
+            "absent_fixture": {"sensitive": False, "value": None, "type": "dynamic"},
+            "masked_absent_fixture": {"sensitive": True, "value": None, "type": "dynamic"},
+        })
+        saved["output_changes"] = {
+            name: {"actions": ["no-op"], "before": output["value"], "after": output["value"], "after_unknown": False}
+            for name, output in saved["planned_values"]["outputs"].items()
+        }
+
+    def test_refresh_accepts_explicit_null_noops_absent_from_prior_state(self):
+        saved = self.initial_refresh_plan()
+        self.stable_refresh_outputs(saved)
+        result, _ = self.protected_run(self.input, [], mode="refresh-plan", catalog=self.catalog_input, refresh=saved)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Refresh review digest", result.stdout)
+        self.assertNotIn("masked_", result.stdout)
+
+    def test_refresh_preserves_non_null_outputs_and_null_noop_evidence(self):
+        for mutation in ("non-null", "missing planned", "missing no-op", "missing explicit null",
+                         "unknown no-op", "changed sensitivity", "changed type", "changed prior"):
+            with self.subTest(mutation=mutation):
+                saved = self.initial_refresh_plan()
+                self.stable_refresh_outputs(saved)
+                comparison = copy.deepcopy(saved)
+                for plan in (saved, comparison):
+                    outputs = plan["planned_values"]["outputs"]
+                    changes = plan["output_changes"]
+                    if mutation == "non-null":
+                        outputs["absent_fixture"]["value"] = SENTINEL
+                    elif mutation == "missing planned":
+                        outputs.pop("masked_fixture")
+                    elif mutation == "missing no-op":
+                        changes.pop("absent_fixture")
+                    elif mutation == "missing explicit null":
+                        changes["absent_fixture"].pop("after")
+                    elif mutation == "unknown no-op":
+                        changes["absent_fixture"]["after_unknown"] = True
+                if mutation == "changed sensitivity":
+                    comparison["planned_values"]["outputs"]["masked_absent_fixture"]["sensitive"] = False
+                elif mutation == "changed type":
+                    comparison["planned_values"]["outputs"]["masked_fixture"]["type"] = "string"
+                elif mutation == "changed prior":
+                    comparison["prior_state"]["values"]["outputs"]["masked_fixture"]["value"] = SENTINEL
+                result, calls = self.protected_run(
+                    self.input, [], mode="refresh-apply", digest="a" * 64, catalog=self.catalog_input,
+                    refresh=saved, comparison=comparison,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("output", result.stderr)
+                self.assertNotIn("masked_", result.stdout + result.stderr)
+                self.assertNotIn("digest:", result.stdout)
+                self.assertNotIn("apply True True", calls)
