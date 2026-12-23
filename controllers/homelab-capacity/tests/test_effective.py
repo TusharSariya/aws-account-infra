@@ -456,3 +456,16 @@ def test_coordinator_restarts_with_measured_budgets_and_wakes_only_when_needed(
     controller.tick()
     assert effects == expected
     assert advertised == {host: quota if host in awake else {} for host in advertised}
+
+
+def test_unavailable_nexus_blocks_arc_without_blocking_other_reservations():
+    compute, runner = workload("compute"), workload("runner")
+    runner["metadata"]["namespace"] = "arc-runners"
+    quota = {"cpu": "4", "memory": "8Gi", "ephemeral-storage": "20Gi", "pods": "10"}
+    assert admission_budget(
+        [runner, compute], {"primary": quota}, {"primary"}, registry_ready=False
+    ) == {"compute"}
+    patch = admission_patch(runner, {"primary"}, registry_ready=False)
+    check = patch[-1]["value"][0]
+    assert check["state"] == "Pending"
+    assert check["message"] == "Waiting for: ARC registry"
