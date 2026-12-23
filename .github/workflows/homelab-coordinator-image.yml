@@ -73,10 +73,24 @@ jobs:
           DIGEST: ${{ steps.image.outputs.digest }}
           IMAGE_OWNER: ${{ steps.owner.outputs.name }}
         run: |
-          docker run --rm --entrypoint python "ghcr.io/${IMAGE_OWNER}/homelab-coordinator@$DIGEST" -c '
-          import shutil, homelab_capacity.coordinator, homelab_capacity.tinytuya_plugs, pyghmi, paramiko, tinytuya
+          docker run --rm --network none --entrypoint python "ghcr.io/${IMAGE_OWNER}/homelab-coordinator@$DIGEST" -c '
+          import importlib.util
+          import shutil
+          import ssl
+
+          import certifi
+          import homelab_capacity.coordinator
+          import homelab_capacity.tinytuya_plugs
+          import paramiko
+          import pyghmi
+          import tinytuya
+
           for tool in ("kubectl", "talosctl", "ssh", "homelab-coordinator", "powerctl"):
               assert shutil.which(tool), f"missing {tool}"
+          for build_module in ("pip", "ensurepip"):
+              assert importlib.util.find_spec(build_module) is None, f"unexpected {build_module}"
+          assert ssl.create_default_context().cert_store_stats()["x509_ca"] > 0
+          assert ssl.create_default_context(cafile=certifi.where()).cert_store_stats()["x509_ca"] > 0
           '
       - name: Report private immutable reference
         env:

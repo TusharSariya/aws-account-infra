@@ -16,7 +16,11 @@ RUN curl --fail --silent --show-error --location \
  && chmod 0755 /usr/local/bin/talosctl
 
 COPY apps/containers/homelab-coordinator/requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt \
+# Package installation is a build step, including the interpreter's bundled pip wheel.
+RUN python -m pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt \
+ && python -m pip check \
+ && python -m pip uninstall --yes pip \
+ && python -c 'import ensurepip, shutil; from pathlib import Path; shutil.rmtree(Path(ensurepip.__file__).parent)' \
  && rm -f /tmp/requirements.txt
 
 COPY controllers/homelab-capacity/src/homelab_capacity /opt/coordinator/homelab_capacity
