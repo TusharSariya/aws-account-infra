@@ -391,15 +391,67 @@ class Fixture:
             name, RUNTIME, query, ca="wrong.crt", expected="certificate verify failed"
         )
 
+        self.worker_projection(name)
         self.worker_objects(name)
         print(
             json.dumps(
                 {
                     "workerFixture": name,
                     "postgres": "passed",
+                    "galleryProjection": "passed",
                     "versionedObjects": "passed",
                 }
             )
+        )
+
+    def worker_projection(self, name):
+        record = f"{name}-gallery"
+        write = f"""
+            WITH next_generation AS (
+                UPDATE gemini.catalog_clock
+                SET generation = generation + 1 WHERE singleton RETURNING generation
+            ), image AS (
+                INSERT INTO gemini.catalog_revisions (kind, record_id, revision, generation, deleted, data)
+                SELECT 'image', '{record}', 1, generation, false, '{{}}'::jsonb
+                FROM next_generation RETURNING generation
+            )
+            INSERT INTO gemini.gallery_projection (
+                generation, generated_at, day, prompt, folded_prompt, prompt_words,
+                searchable_words, modified_at, starred
+            )
+            SELECT generation, '2026-12-01T00:00:00Z', '2026-12-01',
+                   'Synthetic fixture', 'synthetic fixture', ARRAY['synthetic'],
+                   ARRAY['synthetic'], '2026-12-01T00:00:00Z', false FROM image;
+        """
+        query = f"""
+            SELECT prompt FROM gemini.gallery_projection p
+            JOIN gemini.catalog_revisions r USING (generation)
+            WHERE r.kind = 'image' AND r.record_id = '{record}' AND NOT r.deleted;
+        """
+        self.sql(name, RUNTIME, "BEGIN;" + write + "ROLLBACK;")
+        if self.sql(name, RUNTIME, query):
+            raise FixtureError("Rolled-back gallery projection was visible")
+        self.sql(name, RUNTIME, write)
+        for role in (RUNTIME, RECOVERY):
+            if self.sql(name, role, query) != "Synthetic fixture":
+                raise FixtureError(
+                    "Gallery projection did not match its catalog revision"
+                )
+        for role in (CHAT, BACKLOG):
+            self.sql(name, role, query, expected="permission denied")
+        for role in ("anon", "authenticated", "service_role"):
+            self.admin(query, role=role, expected="permission denied")
+        self.sql(
+            name,
+            RECOVERY,
+            "INSERT INTO gemini.gallery_projection DEFAULT VALUES;",
+            expected="permission denied",
+        )
+        self.sql(
+            name,
+            RUNTIME,
+            "UPDATE gemini.gallery_projection SET starred=true;",
+            expected="permission denied",
         )
 
     def worker_objects(self, name):
