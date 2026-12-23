@@ -385,11 +385,13 @@ def reconcile(control, objects, observations):
 
     host = record["host"]
     obs = observations.get(host)
+    target_state = control.states[host]
     if (
         not obs
         or not obs.identity_ok
-        or control.states[host].paused
-        or control.states[host].phase == "blocked"
+        or target_state.paused
+        or target_state.shutdown_requested
+        or target_state.phase in {"blocked", "stopping"}
     ):
         raise RetryObservation("Selected Studio worker is unavailable")
     if current != host:
@@ -400,6 +402,9 @@ def reconcile(control, objects, observations):
                 _set_owner(control, workers, current, remove=True)
         else:
             _set_owner(control, workers, host)
+        return
+    if target_state.phase == "draining":
+        obs.demand = True
         return
     if not obs.ready:
         if (

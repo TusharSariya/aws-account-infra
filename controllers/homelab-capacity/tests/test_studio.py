@@ -107,6 +107,7 @@ def fixture(tmp_path, *, awake=(), paused=()):
     [
         (("primary",), (), "primary"),
         (("secondary",), (), "secondary"),
+        (tuple(INVENTORY), (), studio.WAKE_ORDER[0]),
         ((), (), studio.WAKE_ORDER[0]),
         (("primary",), ("primary",), "secondary"),
     ],
@@ -251,3 +252,37 @@ def test_only_implemented_foreground_operations_may_wake(
         Server.portable_studio_work(method, path, [("x-studio-action", action)])
         is expected
     )
+
+
+def test_sleep_cordon_requires_matching_coordinator_journal(tmp_path):
+    control, objects, obs = fixture(tmp_path)
+    host = studio.WAKE_ORDER[0]
+    workers, _ = studio.registered(objects)
+    node = workers[host]
+    node["spec"]["unschedulable"] = True
+    node["metadata"]["annotations"] = {
+        "homelab.tfdraw.dev/power-operation": "original",
+        "homelab.tfdraw.dev/power-intent": "sleep",
+    }
+    roles = studio.deployments(objects)
+    assert host not in studio.candidates(control, objects, roles, workers, obs)
+    control.journal.write(
+        host + "-platform.json", {"id": "original", "phase": "quiesced"}
+    )
+    assert studio.candidates(control, objects, roles, workers, obs)[0] == host
+    node["metadata"]["annotations"]["homelab.tfdraw.dev/power-operation"] = "different"
+    assert host not in studio.candidates(control, objects, roles, workers, obs)
+
+
+def test_owner_request_cancels_partial_drain_before_restarting_roles(tmp_path):
+    control, objects, obs = fixture(tmp_path, awake=("primary",))
+    studio.reconcile(control, objects, obs)
+    record = control.journal.read(studio.JOURNAL)
+    record.update(starting=False, activity=time.time() - 1)
+    control.journal.write(studio.JOURNAL, record)
+    control.states["primary"].phase = "draining"
+    obs["primary"].ready = False
+    studio.reconcile(control, objects, obs)
+    assert obs["primary"].demand
+    assert not studio.deployments(objects)[studio.WEB]["spec"]["replicas"]
+    assert control.journal.read(studio.JOURNAL)["generation"] == record["generation"]
