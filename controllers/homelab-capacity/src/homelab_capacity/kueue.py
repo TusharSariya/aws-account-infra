@@ -1,6 +1,6 @@
 """Kueue admission protocol for retained, bounded worker capacity."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from .config import INVENTORY
 from .roles import SERVICE_HOST, WAKE_ORDER
@@ -8,6 +8,29 @@ from .roles import SERVICE_HOST, WAKE_ORDER
 CHECK = "homelab-host-ready"
 CONTROLLER = "homelab.tfdraw.dev/retained-host-power"
 FLAVORS = {"homelab-worker": "primary", "homelab-secondary": "secondary"}
+
+
+def queue_order(workload):
+    """Match the retained queue's Kueue priority, requeue timestamp and UID order."""
+    meta, spec = workload["metadata"], workload.get("spec", {})
+    ref = spec.get("priorityClassRef") or {}
+    interactive = (
+        ref.get("name") == "homelab-interactive"
+        and ref.get("group") == "kueue.x-k8s.io"
+        and ref.get("kind") == "WorkloadPriorityClass"
+        and spec.get("priority") == 1000
+    )
+    timestamp = meta.get("creationTimestamp", "")
+    for condition in workload.get("status", {}).get("conditions", []):
+        if (
+            condition["type"] == "Evicted"
+            and condition["status"] == "True"
+            and condition.get("reason") in {"PodsReadyTimeout", "AdmissionCheck"}
+        ):
+            timestamp = condition.get("lastTransitionTime", timestamp)
+            break
+    # Kubernetes serializes these timestamps in UTC RFC 3339.
+    return (-1000 if interactive else 0, timestamp, meta["uid"])
 
 
 def finished(workload):
@@ -53,7 +76,7 @@ def dependencies(workload):
     return hosts
 
 
-def admission_patch(workload, ready_hosts):
+def admission_patch(workload, ready_hosts, *, registry_ready=True):
     """CAS the entire status with UID/resourceVersion tests; preserve other checks."""
     import copy
 
@@ -75,18 +98,31 @@ def admission_patch(workload, ready_hosts):
         for c in status.get("conditions", [])
     ):
         return None
-    state = "Ready" if not invalid and needed <= ready_hosts else "Pending"
+    waiting_for_registry = (
+        workload["metadata"]["namespace"] == "arc-runners" and not registry_ready
+    )
+    state = (
+        "Ready"
+        if not invalid and needed <= ready_hosts and not waiting_for_registry
+        else "Pending"
+    )
     message = invalid or (
         "Worker and dependencies ready"
         if state == "Ready"
-        else "Waiting for: " + ", ".join(sorted(needed - ready_hosts))
+        else "Waiting for: "
+        + ", ".join(
+            sorted(
+                (needed - ready_hosts)
+                | ({"ARC registry"} if waiting_for_registry else set())
+            )
+        )
     )
     if check.get("state") == state and check.get("message") == message:
         return None
     check.update(
         state=state,
         message=message,
-        lastTransitionTime=datetime.now(timezone.utc).isoformat(),
+        lastTransitionTime=datetime.now(UTC).isoformat(),
     )
     return [
         {"op": "test", "path": "/metadata/uid", "value": workload["metadata"]["uid"]},
@@ -130,6 +166,7 @@ def pending_hosts(workload):
         finished(workload)
         or workload["metadata"].get("deletionTimestamp")
         or workload.get("status", {}).get("admission")
+        or workload.get("spec", {}).get("active") is False
     ):
         return set()
     key = (workload["metadata"]["namespace"], workload.get("spec", {}).get("queueName"))
@@ -149,7 +186,7 @@ def pending_hosts(workload):
     return forced
 
 
-def admission_budget(workloads, budgets, ready):
+def admission_budget(workloads, budgets, ready, *, registry_ready=True):
     """Select fitting reservations against this tick's capacity before readiness.
 
     Kueue normally accounts for these resources. Rechecking closes the window
@@ -197,17 +234,12 @@ def admission_budget(workloads, budgets, ready):
         elif not w["metadata"].get("deletionTimestamp"):
             candidates.append(w)
     allowed = set()
-    for w in sorted(
-        candidates,
-        key=lambda w: (
-            w["metadata"].get("creationTimestamp", ""),
-            w["metadata"]["uid"],
-        ),
-    ):
+    for w in sorted(candidates, key=queue_order):
         demand = usage(w)
         if (
             demand
             and dependencies(w) <= ready
+            and (w["metadata"]["namespace"] != "arc-runners" or registry_ready)
             and all(
                 h in available and all(v <= available[h][r] for r, v in amounts.items())
                 for h, amounts in demand.items()
@@ -220,8 +252,15 @@ def admission_budget(workloads, budgets, ready):
     return allowed
 
 
-def unreserved_demand(objects, potential, *, unavailable=frozenset()):
-    """Prefer the service host, then eligible overflow, without requiring a reservation."""
+def unreserved_demand(
+    objects,
+    potential,
+    *,
+    unavailable=frozenset(),
+    awake=frozenset(),
+    recovering=frozenset(),
+):
+    """Prefer fitting awake hosts, then sleeping hosts in retained flavor order."""
     from .capacity import quantity, requests
     from .effective import RESOURCES, eligible
 
@@ -249,17 +288,15 @@ def unreserved_demand(objects, potential, *, unavailable=frozenset()):
                         )
                     )
     demand = set()
-    for w in sorted(
-        objects["workloads"], key=lambda w: w["metadata"].get("creationTimestamp", "")
-    ):
-        if not pending_hosts(w):
-            continue
+    pending = (w for w in objects["workloads"] if pending_hosts(w))
+    for w in sorted(pending, key=queue_order):
         podsets = w.get("spec", {}).get("podSets", [])
         candidates = [
             h
             for h in WAKE_ORDER
             if h not in unavailable
             and nodes[h]
+            and potential.get(h)
             and all(eligible(p["template"]["spec"], nodes[h]) for p in podsets)
         ]
         if not candidates:
@@ -278,22 +315,9 @@ def unreserved_demand(objects, potential, *, unavailable=frozenset()):
         fits = [
             h for h in candidates if all(amounts[r] <= free[h][r] for r in RESOURCES)
         ]
-        # No verified budget yet: wake the first eligible host to measure it.
-        unknown = [
-            h
-            for h in candidates
-            if not potential.get(h)
-            and all(
-                amounts[r]
-                <= quantity(
-                    nodes[h].get("status", {}).get("allocatable", {}).get(r, "0")
-                )
-                for r in RESOURCES
-            )
-        ]
-        if not fits and not unknown:
+        if not fits:
             continue
-        host = (fits or unknown)[0]
+        host = min(fits, key=lambda h: (h not in awake, h not in recovering))
         if w["metadata"]["namespace"] == "arc-runners" and SERVICE_HOST in unavailable:
             continue
         demand.add(host)
