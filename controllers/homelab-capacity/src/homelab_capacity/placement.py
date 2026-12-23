@@ -29,6 +29,8 @@ ACTIVITY_JOURNAL = "gateway-activity.json"
 QUEUE = "kueue.x-k8s.io/queue-name"
 INTERACTIVE = "homelab-interactive"
 STARTUP_SECONDS = 300
+# Matches the lifecycle recovery bound for a host that never finishes booting.
+BOOT_SECONDS = 1200
 HOSTNAME = "kubernetes.io/hostname"
 
 
@@ -223,7 +225,9 @@ def chat_pods(objects):
     ]
 
 
-def reconcile_group_start(control, objects, record, deployment, *, can_start):
+def reconcile_group_start(
+    control, objects, record, deployment, *, can_start, booted=True
+):
     # The gateway confirms that it installed the fence before any Pod can serve.
     # Keep it closed on denial, timeout or an ambiguous write until Pods exit.
     replicas = deployment["spec"].get("replicas", 1)
@@ -247,6 +251,17 @@ def reconcile_group_start(control, objects, record, deployment, *, can_start):
         if not can_start or pods:
             return
         record["startup_deadline"] = time.time() + STARTUP_SECONDS
+        if not booted:
+            record["startup_deadline"] += BOOT_SECONDS
+            record["startup_booting"] = True
+        control.journal.write(INTENT, record)
+    elif booted and record.get("startup_booting"):
+        # A cold worker takes longer to boot than Chat takes to start. Begin the
+        # ordinary limit once the worker is usable, never extending the total.
+        del record["startup_booting"]
+        record["startup_deadline"] = min(
+            record["startup_deadline"], time.time() + STARTUP_SECONDS
+        )
         control.journal.write(INTENT, record)
 
     pod_uids = sorted(
@@ -535,12 +550,18 @@ def reconcile(control, objects, seen, observations=None):
             else:
                 # Submit an owner-constrained Pod even on a sleeping worker.
                 # Only feasible Kueue demand can request a cold wake.
-                can_start = state.phase in {"off", "ready", "idle"} and (
-                    state.phase == "off"
-                    or (ready(node) and not node["spec"].get("unschedulable"))
+                booted = (
+                    state.phase in {"ready", "idle"}
+                    and ready(node)
+                    and not node["spec"].get("unschedulable")
                 )
                 reconcile_group_start(
-                    control, objects, record, web, can_start=can_start
+                    control,
+                    objects,
+                    record,
+                    web,
+                    can_start=state.phase == "off" or booted,
+                    booted=booted,
                 )
             return
         if requested and ready(node):
