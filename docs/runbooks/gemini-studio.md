@@ -78,6 +78,10 @@ kubectl -n homelab-services exec -i gemini-migration -- node - --verified-restor
 
 The eviction pass rechecks local checksums and keeps pending work. The web pod stores only verified JPEG XL data under /cache. Removing that emptyDir is safe. Ordinary downloads use `?download=1`. The standard image URL returns native JPEG XL to clients accepting image/jxl and PNG otherwise. Missing thumbnail sizes use another local size. Never use a gallery request to rebuild an entire thumbnail collection.
 
+## Pre-migration inventory
+
+Use the [Gemini Studio inventory procedure](gemini-inventory.md) to establish a read-only baseline before changing storage or placement.
+
 ## Backup and recovery
 
 The sync role writes conditional encrypted Standard objects under v1/catalog/. OpenTofu expires only that prefix after 30 days. One completed JSON manifest references all SHA-256 checked chunks of a gzip tar bundle. Ignore incomplete bundles. Daily backup runs when Studio is awake. A fresh snapshot gates each coordinator drain. Keep the retained PVC for pending source and encoded bytes.
