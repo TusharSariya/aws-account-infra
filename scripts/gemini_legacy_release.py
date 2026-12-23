@@ -28,6 +28,7 @@ HEARTBEAT = frozenset({
     "homelab.tfdraw.dev/studio-request",
 })
 LEASE_ATTEMPTS = 6
+TOKEN_PREFIX = "parked:gemini-release:"
 STANDARD_DRAIN_SECONDS = 180
 FIRST_CAPTURE_SECONDS = 900
 PHASES = frozenset({
@@ -479,10 +480,21 @@ def begin(kube, receipt, run_id, revision, *, allow_capture=False):
     return fence
 
 
+def require_unfenced(kube):
+    """A release without a fence must not report success over an abandoned one."""
+    lease = kube("get", "lease", GATEWAY)
+    service = kube("get", "service", GATEWAY)
+    expect(
+        service["spec"]["selector"] == OPEN
+        and not (lease["metadata"].get("annotations") or {}).get(DRAIN, "").startswith(TOKEN_PREFIX),
+        "Studio gateway is still fenced by an earlier release; recover it under its retained hold",
+    )
+
+
 def revision_token(run_id, revision):
     expect(re.fullmatch(r"[0-9]+", run_id) and re.fullmatch(r"[a-f0-9]{40}", revision),
            "Expected a workflow run and exact Studio release revision")
-    return f"parked:gemini-release:{run_id}:{revision}:{uuid.uuid4()}"
+    return f"{TOKEN_PREFIX}{run_id}:{revision}:{uuid.uuid4()}"
 
 
 def finish(kube, fence, *, after=None, allow_capture=False, ack_check=None, ready_check=None):

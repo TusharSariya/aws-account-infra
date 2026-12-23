@@ -2193,6 +2193,60 @@ def test_prepare_selects_fullbackup_template_release_with_unchanged_images(monke
         ar.prepare(tmp_path, [{"resource": ar.UNITS["gemini"], "actions": ["update"]}], credentials)
 
 
+@pytest.mark.parametrize("drain, selector", [
+    ("parked:gemini-release:1:" + SHA + ":fixture", "OPEN"),
+    ("parked:gemini-release:1:" + SHA + ":fixture", "CLOSED"),
+    ("", "CLOSED"),
+])
+def test_converged_rerun_refuses_an_abandoned_release_fence(studio_gateway, drain, selector):
+    query, lease, service, _pod, patches, settings = studio_gateway
+    studio = ar.legacy_studio
+    settings["publish"] = False
+    studio.require_unfenced(query)
+    lease["metadata"]["annotations"][studio.DRAIN] = drain
+    service["spec"]["selector"] = getattr(studio, selector)
+    with pytest.raises(ValueError, match="still fenced"):
+        studio.require_unfenced(query)
+    assert not patches
+
+
+def test_prepare_checks_the_fence_when_a_studio_release_needs_no_recreate(monkeypatch, tmp_path):
+    previous = "b" * 40
+    current = ar.application("gemini", previous)
+    current["metadata"]["uid"] = "reviewed-app"
+    (tmp_path / "power-hold.json").write_text("{}")
+    for key, value in {
+        "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": ar.REPO,
+        "GITHUB_SHA": SHA, "GITHUB_RUN_ID": "123",
+    }.items():
+        monkeypatch.setenv(key, value)
+    controller = [
+        {"metadata": {"labels": {"app.kubernetes.io/name": "argocd-" + name}},
+         "spec": {"nodeName": "talos-cp-01"},
+         "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+        for name in ("application-controller", "server", "redis", "repo-server")
+    ]
+    roles = {
+        name: {"template": "same", "targetTemplate": "same",
+               "backupMode": "incremental", "targetBackupMode": "incremental"}
+        for name in ar.legacy_studio.NAMES
+    }
+    monkeypatch.setattr(ar, "transferred", lambda: ["gemini"])
+    monkeypatch.setattr(ar, "run", lambda *_: SHA.encode())
+    monkeypatch.setattr(ar, "changed", lambda *_: True)
+    monkeypatch.setattr(ar, "check_release_hold", lambda *_: None)
+    monkeypatch.setattr(ar, "kube", lambda _action, target, *_a, **_kw:
+                        {"pods": {"items": controller}, "applications.argoproj.io": current}[target])
+    monkeypatch.setattr(ar, "snapshot", lambda *_: {"studio_roles": roles})
+
+    def fenced(_kube):
+        raise ValueError("Studio gateway is still fenced by an earlier release")
+
+    monkeypatch.setattr(ar.legacy_studio, "require_unfenced", fenced)
+    with pytest.raises(ValueError, match="still fenced"):
+        ar.prepare(tmp_path, [{"resource": ar.UNITS["gemini"], "actions": ["no-op"]}], {})
+
+
 @pytest.mark.parametrize("path, token, port", [("/live", None, ":3000"),
                                               ("/ready", None, ":3000"),
                                               ("/activity", "exact-token", ":3001")])

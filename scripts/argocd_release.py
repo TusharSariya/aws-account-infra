@@ -1100,6 +1100,8 @@ def prepare(private, summary, credentials):
                     "retired_backup": retired, "prior_backup": retained,
                     "prior_drift": prior_drift, "prior_pruning": prior_pruning,
                 }
+            else:
+                legacy_studio.require_unfenced(kube)
         if before.get("grouped"):
             desired = application(unit, sha, grouped=True)
         kube("apply", "--dry-run=server", "-f", "-", ns="argocd", obj=desired)
