@@ -109,6 +109,12 @@ in the journal. The planner accepts the standard budgets after interactive
 headroom and excludes quota already claimed by Kueue from aging. It does not
 write to the Kubernetes API or wake workers.
 
+The [local Cohort prototype](../prototypes/kueue-aging/README.md) exercises
+UID-bound protection against real Kueue quota accounting. It uses a separate
+queue per protected worker. Adoption still requires integration with the
+authorized producers and a decision between shared Cohort accounting and the
+single-ClusterQueue partition from #492.
+
 The retired Playground request in #255 was 31.35 CPU and 77 GiB. Its CPU request
 exceeds the 31.25 CPU reviewed rollback quota by 100m. In the 2026-12-22
 pre-headroom nominal quota snapshot, Worker 02 had 28.730 CPU and about 71.54 GiB.

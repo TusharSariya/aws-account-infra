@@ -64,6 +64,30 @@ service worker 02 before deducting interactive headroom. The 24-CPU fixture
 uses a feasible substitute under synthetic budgets. See the historical profile
 regression in the coordinator aging tests and #463.
 
+## Single queue and Cohort trade-offs
+
+The single-ClusterQueue headroom prototype (#492) keeps producer routes and
+coordinator ownership close to today's configuration. It partitions a
+worker into standard and interactive flavors. Different flavors have
+separate Kueue accounting even when they select the same physical worker.
+A dynamic aging flavor in that design would require a fenced transfer between
+flavors. Existing and in-flight reservations admitted under the old standard
+limit would need to be included before opening the aging flavor.
+
+The Cohort trial keeps both batch lanes on the same worker flavor. Kueue
+accounts standard and protected reservations against one pool through a
+borrowing limit change, including when the limit is restored with protected
+work still admitted. The trade-off is a larger migration. The rollout would
+add a Cohort, dedicated queues and producer authorization for queue
+transitions, with additional rules for startup, rollback and maintenance.
+Interactive quota here is a non-lendable nominal partition. It has no
+automatic fallback into unused batch capacity, which the single-queue
+headroom design supports.
+
+Both designs need a producer-bound protection grant before quota reservation.
+The Cohort proof does not select a production design or satisfy the
+`backfillSafeguardsReady` gate from #493.
+
 ## Remaining integration
 
 - Integrate the release with each authorized producer lifecycle. The native
