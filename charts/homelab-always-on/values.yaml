@@ -12,6 +12,7 @@ gatewayCode: ''
 gateways: []
 coordinator:
   studioPlacement: false
+  queueMetrics: false
   enabled: false
   bootstrapRuntime: false
   image: ''

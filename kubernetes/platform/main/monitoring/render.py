@@ -316,7 +316,7 @@ def render():
             {
                 "apiGroups": [""],
                 "resources": ["services"],
-                "resourceNames": ["gemini-backup-monitor"],
+                "resourceNames": ["gemini-backup-monitor", "retained-queue-metrics"],
                 "verbs": ["list", "watch"],
             },
         ],
@@ -373,32 +373,43 @@ def render():
             ],
         },
     )
-    services_namespace = "homelab-services"
-    add(
-        "NetworkPolicy",
-        "gemini-backup-metrics-egress",
-        {
-            "podSelector": {"matchLabels": {"app": "prometheus"}},
-            "policyTypes": ["Egress"],
-            "egress": [
-                {
-                    "to": [
-                        {
-                            "namespaceSelector": {
-                                "matchLabels": {
-                                    "kubernetes.io/metadata.name": services_namespace
-                                }
-                            },
-                            "podSelector": {
-                                "matchLabels": {"app": "gemini-backup-monitor"}
-                            },
-                        }
-                    ],
-                    "ports": [{"protocol": "TCP", "port": 8080}],
-                }
-            ],
-        },
-    )
+    for policy, namespace, app, port in (
+        (
+            "gemini-backup-metrics-egress",
+            "homelab-services",
+            "gemini-backup-monitor",
+            8080,
+        ),
+        (
+            "retained-queue-metrics-egress",
+            "homelab-platform",
+            "retained-host-coordinator",
+            9095,
+        ),
+    ):
+        add(
+            "NetworkPolicy",
+            policy,
+            {
+                "podSelector": {"matchLabels": {"app": "prometheus"}},
+                "policyTypes": ["Egress"],
+                "egress": [
+                    {
+                        "to": [
+                            {
+                                "namespaceSelector": {
+                                    "matchLabels": {
+                                        "kubernetes.io/metadata.name": namespace
+                                    }
+                                },
+                                "podSelector": {"matchLabels": {"app": app}},
+                            }
+                        ],
+                        "ports": [{"protocol": "TCP", "port": port}],
+                    }
+                ],
+            },
+        )
     return {"apiVersion": "v1", "kind": "List", "items": objects}
 
 

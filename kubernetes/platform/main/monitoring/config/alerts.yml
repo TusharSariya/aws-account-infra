@@ -40,3 +40,18 @@ groups:
         for: 5m
         labels: {severity: critical}
         annotations: {summary: 'Gemini backup monitoring is unreachable or no longer polling'}
+      - alert: RetainedQueueAgingTargetMissed
+        expr: |
+          homelab_kueue_oldest_wait_seconds{job="retained-queue",stage="eligible_unreserved"}
+            >= on(instance) group_left homelab_kueue_aging_alert_threshold_seconds{job="retained-queue"}
+          and on(instance) (time() - homelab_kueue_observed_timestamp_seconds{job="retained-queue"} < 90)
+        labels: {severity: warning}
+        annotations: {summary: 'Eligible {{ $labels.role }} work has exceeded its reviewed aging target'}
+      - alert: RetainedQueueTelemetryStale
+        expr: |
+          up{job="retained-queue"} == 0
+          or (time() - homelab_kueue_observed_timestamp_seconds{job="retained-queue"} >= 90)
+          or (up{job="retained-queue"} == 1 unless on(instance) homelab_kueue_observed_timestamp_seconds{job="retained-queue"})
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: 'Retained queue observations are unavailable or stale'}

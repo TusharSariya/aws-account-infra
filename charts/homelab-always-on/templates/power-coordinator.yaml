@@ -93,8 +93,14 @@ spec:
 {{- if .Values.coordinator.bootstrapRuntime }}
           command: [python, -B, /state/runtime/bin/entrypoint.py]
 {{- end }}
+{{- if .Values.coordinator.queueMetrics }}
+          ports: [{name: queue-metrics, containerPort: 9095}]
+{{- end }}
           env:
             - {name: HOME, value: /tmp}
+{{- if .Values.coordinator.queueMetrics }}
+            - {name: HOMELAB_QUEUE_METRICS, value: "true"}
+{{- end }}
 {{- if .Values.coordinator.serviceHost }}
 {{- if not (has .Values.coordinator.serviceHost (list "primary" "secondary")) }}{{ fail "Unknown coordinator service host" }}{{ end }}
             - {name: HOMELAB_SERVICE_HOST, value: {{ .Values.coordinator.serviceHost | quote }}}
@@ -175,7 +181,15 @@ spec:
   podSelector:
     matchLabels: {app: retained-host-coordinator}
   policyTypes: [Ingress, Egress]
+{{- if .Values.coordinator.queueMetrics }}
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+          podSelector: {matchLabels: {app: prometheus}}
+      ports: [{port: 9095, protocol: TCP}]
+{{- else }}
   ingress: []
+{{- end }}
   egress:
     - to:
         - ipBlock: {cidr: 10.96.0.1/32}
@@ -211,5 +225,14 @@ spec:
         - ipBlock: {cidr: {{ . }}/32}
 {{- end }}
       ports: [{port: 6668, protocol: TCP}]
+{{- end }}
+{{- if .Values.coordinator.queueMetrics }}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: retained-queue-metrics, namespace: homelab-platform}
+spec:
+  selector: {app: retained-host-coordinator}
+  ports: [{name: metrics, port: 9095, targetPort: queue-metrics}]
 {{- end }}
 {{- end }}

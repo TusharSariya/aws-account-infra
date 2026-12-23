@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import socket
 import time
 from dataclasses import asdict
@@ -1084,6 +1085,8 @@ class Coordinator:
                                     ).timestamp(),
                                 )
         allowed = None
+        first_eligible = None
+        aging_alert_seconds = 1800
         if pool.get("dynamic"):
             from .kueue import admission_budget
 
@@ -1109,6 +1112,7 @@ class Coordinator:
                 partition = pool.get("interactiveHeadroom", {})
                 try:
                     previous = self.journal.read(JOURNAL, {}).get("lastMissedTarget")
+                    thresholds = Thresholds(**aging.get("thresholdsSeconds", {}))
                     protection = observe_batch_protection(
                         self.journal,
                         objects,
@@ -1120,9 +1124,12 @@ class Coordinator:
                         now=time.time(),
                         profiles=pool.get("feasibilityProfiles"),
                         native_only=shared_aging,
-                        thresholds=Thresholds(**aging.get("thresholdsSeconds", {})),
+                        thresholds=thresholds,
                     )
-                    missed = self.journal.read(JOURNAL, {}).get("lastMissedTarget")
+                    aging_state = self.journal.read(JOURNAL, {})
+                    first_eligible = aging_state.get("firstEligible", {})
+                    aging_alert_seconds = thresholds.alert
+                    missed = aging_state.get("lastMissedTarget")
                     if missed and missed != previous:
                         print(
                             json.dumps(
@@ -1214,6 +1221,26 @@ class Coordinator:
             },
         )
 
+        metrics = getattr(self, "queue_metrics", None)
+        if metrics is not None:
+            try:
+                metrics.publish(
+                    objects,
+                    now=time.time(),
+                    first_eligible=first_eligible,
+                    aging_alert_seconds=aging_alert_seconds,
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                print(
+                    json.dumps(
+                        {
+                            "event": "queue-metrics-observation-skipped",
+                            "type": type(exc).__name__,
+                        }
+                    ),
+                    flush=True,
+                )
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1222,6 +1249,15 @@ def main():
     args = parser.parse_args()
     coordinator = Coordinator(load(args.config))
     with coordinator.journal.locked():
+        if os.environ.get("HOMELAB_QUEUE_METRICS") == "true":
+            from .queue_metrics import QueueMetrics
+
+            metrics = QueueMetrics()
+            try:
+                metrics.start(9095)
+                coordinator.queue_metrics = metrics
+            except OSError:
+                print(json.dumps({"event": "queue-metrics-bind-failed"}), flush=True)
         while True:
             started = time.monotonic()
             try:
