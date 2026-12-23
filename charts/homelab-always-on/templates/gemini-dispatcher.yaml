@@ -1,0 +1,151 @@
+{{- if .Values.geminiDispatcher.enabled }}
+{{- $dispatcher := .Values.geminiDispatcher }}
+{{- $image := required "Set the pinned coordinator image containing gemini_dispatch" $dispatcher.image }}
+{{- if not (regexMatch "@sha256:[0-9a-f]{64}$" $image) }}
+{{- fail "Gemini dispatcher image must use an immutable digest" }}
+{{- end }}
+{{- $_ := required "Pin the portable job template UID" $dispatcher.templateUID }}
+{{- if not (regexMatch "^[0-9a-f]{40}$" $dispatcher.studioRevision) }}
+{{- fail "Pin the reviewed source revision of the portable Job templates" }}
+{{- end }}
+{{- range $role := list "compression" "sync" }}
+{{- if not (regexMatch "^[0-9a-f]{64}$" (default "" (index $dispatcher.templateSha256 $role))) }}
+{{- fail (printf "Pin the reviewed JSON template checksum for %s" $role) }}
+{{- end }}
+{{- end }}
+{{- $_ := required "Supply reviewed potential worker profiles" $dispatcher.potentialProfiles }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: gemini-dispatcher, namespace: homelab-platform}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gemini-dispatcher-state
+  namespace: homelab-platform
+  annotations:
+    argocd.argoproj.io/sync-options: ServerSideApply=true,Prune=false
+    helm.sh/resource-policy: keep
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: gemini-dispatcher-settings, namespace: homelab-platform}
+data:
+  dispatcher.json: {{ pick $dispatcher "enabled" "templateUID" "studioRevision" "templateSha256" "maxOutstanding" "potentialProfiles" | toJson | quote }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: gemini-dispatcher-state, namespace: homelab-platform}
+rules:
+  - apiGroups: ['']
+    resources: [configmaps]
+    resourceNames: [gemini-dispatcher-state]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: gemini-dispatcher-state, namespace: homelab-platform}
+subjects: [{kind: ServiceAccount, name: gemini-dispatcher, namespace: homelab-platform}]
+roleRef: {kind: Role, apiGroup: rbac.authorization.k8s.io, name: gemini-dispatcher-state}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: gemini-dispatcher, namespace: homelab-services}
+rules:
+  - apiGroups: ['']
+    resources: [configmaps]
+    resourceNames: [gemini-background-jobs]
+    verbs: [get]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, list]
+  - apiGroups: [kueue.x-k8s.io]
+    resources: [localqueues]
+    resourceNames: [homelab-background]
+    verbs: [get]
+  - apiGroups: [kueue.x-k8s.io]
+    resources: [workloads]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: gemini-dispatcher, namespace: homelab-services}
+subjects: [{kind: ServiceAccount, name: gemini-dispatcher, namespace: homelab-platform}]
+roleRef: {kind: Role, apiGroup: rbac.authorization.k8s.io, name: gemini-dispatcher}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: gemini-dispatcher-queue}
+rules:
+  - apiGroups: [kueue.x-k8s.io]
+    resources: [clusterqueues]
+    resourceNames: [homelab-compute]
+    verbs: [get]
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [validatingadmissionpolicies, validatingadmissionpolicybindings]
+    resourceNames: [homelab-gemini-job-admission]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: gemini-dispatcher-queue}
+subjects: [{kind: ServiceAccount, name: gemini-dispatcher, namespace: homelab-platform}]
+roleRef: {kind: ClusterRole, apiGroup: rbac.authorization.k8s.io, name: gemini-dispatcher-queue}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: gemini-dispatcher, namespace: homelab-platform}
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 30
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 45
+      backoffLimit: 0
+      ttlSecondsAfterFinished: 300
+      template:
+        metadata:
+          labels: {app: gemini-dispatcher}
+        spec:
+          serviceAccountName: gemini-dispatcher
+          automountServiceAccountToken: true
+          restartPolicy: Never
+          terminationGracePeriodSeconds: 5
+          nodeSelector: {node-role.kubernetes.io/control-plane: ''}
+          tolerations:
+            - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+{{- with $dispatcher.imagePullSecrets }}
+          imagePullSecrets: {{ . | toJson }}
+{{- end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            fsGroup: 65534
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: dispatcher
+              image: {{ $image | quote }}
+              command: [python, -B, -m, homelab_capacity.gemini_dispatch]
+              resources:
+                requests: {cpu: 50m, memory: 48Mi}
+                limits: {cpu: 250m, memory: 128Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              volumeMounts:
+                - {name: settings, mountPath: /settings, readOnly: true}
+                - {name: observer, mountPath: /observe, readOnly: true}
+          volumes:
+            - name: settings
+              configMap: {name: gemini-dispatcher-settings}
+            - name: observer
+              secret:
+                secretName: {{ required "Supply the aggregate-only backlog observer secret" $dispatcher.backlogSecret }}
+                defaultMode: 0440
+{{- end }}
