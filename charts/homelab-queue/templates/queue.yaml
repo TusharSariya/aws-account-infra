@@ -1,3 +1,6 @@
+{{- if ne .Values.strategy "StrictFIFO" -}}
+{{- fail "Keep StrictFIFO until worker-scoped batch protection is enforced before Kueue quota reservation (#464)" -}}
+{{- end -}}
 {{- /* Helm owns policy; the coordinator owns only runtime quota numbers.
        lookup keeps the current quotas through upgrades. New installs start closed. */ -}}
 {{- $existing := lookup "kueue.x-k8s.io/v1beta2" "ClusterQueue" "" "homelab-compute" -}}

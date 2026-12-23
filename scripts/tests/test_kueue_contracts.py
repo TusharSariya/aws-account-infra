@@ -33,6 +33,15 @@ class Contracts(unittest.TestCase):
         self.assertEqual(queue['spec']['admissionChecksStrategy'], {'admissionChecks': [{'name': 'homelab-host-ready'}]})
         self.assertEqual([f['name'] for f in queue['spec']['resourceGroups'][0]['flavors']], ['homelab-secondary', 'homelab-worker'])
 
+    def test_best_effort_fifo_requires_pre_reservation_protection(self):
+        chart = ROOT / 'charts/homelab-queue'
+        result = subprocess.run(
+            ['helm', 'template', 'queue', str(chart), '--set', 'strategy=BestEffortFIFO'],
+            text=True, capture_output=True, check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('worker-scoped batch protection', result.stderr)
+
     def test_pool_values_select_strict_fifo_and_register_the_operational_gateways(self):
         pool = yaml.safe_load((ROOT/'config/environments/kubernetes/homelab-ci/pool-values.yaml').read_text())
         self.assertEqual(pool['strategy'], 'StrictFIFO')
