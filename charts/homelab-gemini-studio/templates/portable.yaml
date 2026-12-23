@@ -41,10 +41,16 @@ metadata:
   annotations:
     homelab.tfdraw.dev/studio-source-revision: {{ $release.sourceRevision | quote }}
 data:
-  compression.yaml: |
-{{ include "studio.portable.job" (dict "app" "gemini-compression" "role" "compression" "image" $images.compression "script" "cluster/worker.ts" "urlKey" "STUDIO_URL" "batchKey" "STUDIO_CODEC_BATCH_MAX" "deadline" 600 "resources" $release.resources.compression) | indent 4 }}
-  sync.yaml: |
-{{ include "studio.portable.job" (dict "app" "gemini-sync" "role" "sync" "image" $images.sync "script" "cluster/sync-worker.ts" "urlKey" "STUDIO_BACKGROUND_URL" "batchKey" "STUDIO_SYNC_BATCH_MAX" "deadline" 600 "resources" $release.resources.sync) | indent 4 }}
+{{- $jobs := dict
+    "compression" (dict "app" "gemini-compression" "role" "compression" "image" $images.compression "script" "cluster/worker.ts" "urlKey" "STUDIO_URL" "batchKey" "STUDIO_CODEC_BATCH_MAX" "deadline" 600 "resources" $release.resources.compression)
+    "sync" (dict "app" "gemini-sync" "role" "sync" "image" $images.sync "script" "cluster/sync-worker.ts" "urlKey" "STUDIO_BACKGROUND_URL" "batchKey" "STUDIO_SYNC_BATCH_MAX" "deadline" 600 "resources" $release.resources.sync) }}
+{{- range $role, $inputs := $jobs }}
+{{- $job := include "studio.portable.job" $inputs }}
+  {{ $role }}.yaml: |
+{{ $job | indent 4 }}
+  {{ $role }}.json: |
+    {{ $job | fromYaml | toJson }}
+{{- end }}
 {{- range $role, $app := dict "web" "gemini-studio" "generation" "gemini-generation" "remote" "gemini-sync-owner" }}
 {{- $web := eq $role "web" }}
 {{- $generation := eq $role "generation" }}

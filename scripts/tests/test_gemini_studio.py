@@ -165,13 +165,14 @@ def test_portable_render_stages_owner_bound_foreground_and_bounded_jobs():
                 assert labels["kueue.x-k8s.io/priority-class"] == "homelab-interactive"
 
     jobs = docs["ConfigMap", "gemini-background-jobs"]["data"]
-    assert set(jobs) == {"compression.yaml", "sync.yaml"}
+    assert set(jobs) == {"compression.yaml", "compression.json", "sync.yaml", "sync.json"}
     for filename, script in (
         ("compression.yaml", "cluster/worker.ts"),
         ("sync.yaml", "cluster/sync-worker.ts"),
     ):
         role = Path(filename).stem
         job = yaml.safe_load(jobs[filename])
+        assert job == json.loads(jobs[f"{role}.json"])
         labels = job["metadata"]["labels"]
         spec = job["spec"]
         assert job["kind"] == "Job"

@@ -1,0 +1,54 @@
+# Preview policy for the same Application after one separately reviewed cutover.
+# Name stays stable so two Argo Applications can never own the Studio release.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: homelab-gemini-studio
+  namespace: argocd
+spec:
+  project: homelab-apps
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: homelab-services
+  source:
+    repoURL: https://github.com/TusharSariya/aws-account-infra.git
+    targetRevision: REVIEWED_SHA
+    path: charts/homelab-gemini-studio
+    helm:
+      releaseName: homelab-gemini-studio
+      valueFiles: [../../config/environments/kubernetes/homelab/gemini-values.yaml]
+      skipCrds: true
+  syncPolicy:
+    syncOptions:
+      - RespectIgnoreDifferences=true
+      - FailOnSharedResource=true
+      - Prune=false
+      - Delete=false
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      name: gemini-studio
+      namespace: homelab-services
+      jsonPointers:
+        - /spec/replicas
+        - /spec/template/spec/nodeSelector/kubernetes.io~1hostname
+        - /spec/template/metadata/annotations/homelab.tfdraw.dev~1gemini-owner-generation
+        - /spec/template/metadata/annotations/homelab.tfdraw.dev~1gemini-previous-generation
+    - group: apps
+      kind: Deployment
+      name: gemini-generation
+      namespace: homelab-services
+      jsonPointers:
+        - /spec/replicas
+        - /spec/template/spec/nodeSelector/kubernetes.io~1hostname
+        - /spec/template/metadata/annotations/homelab.tfdraw.dev~1gemini-owner-generation
+        - /spec/template/metadata/annotations/homelab.tfdraw.dev~1gemini-previous-generation
+    - group: apps
+      kind: Deployment
+      name: gemini-sync-owner
+      namespace: homelab-services
+      jsonPointers:
+        - /spec/replicas
+        - /spec/template/spec/nodeSelector/kubernetes.io~1hostname
+        - /spec/template/metadata/annotations/homelab.tfdraw.dev~1gemini-owner-generation
+        - /spec/template/metadata/annotations/homelab.tfdraw.dev~1gemini-previous-generation

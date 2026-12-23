@@ -964,3 +964,235 @@ def test_snapshot_checks_real_parked_chart_inventory(monkeypatch, parked_chat, g
     ]
     assert evidence["parked"]["deployments"] == dict(zip(cut.NAMES, cut.NAMES))
     assert len(policy_checks) == int(grouped)
+
+
+def test_staged_studio_policy_and_destination_are_isolated():
+    from copy import deepcopy
+
+    staged = ar.application("gemini", SHA, portable_studio=True)
+    legacy = ar.application("gemini", SHA)
+    assert staged["metadata"]["name"] == legacy["metadata"]["name"]
+    ar.studio.verify_policy(legacy, staged)
+    for mutation in ("broad-ignore", "new-app", "prune"):
+        changed = deepcopy(staged)
+        if mutation == "broad-ignore":
+            changed["spec"]["ignoreDifferences"][0]["jsonPointers"].append(
+                "/spec/template/spec"
+            )
+        elif mutation == "new-app":
+            changed["metadata"]["name"] += "-copies"
+        else:
+            changed["spec"]["syncPolicy"]["syncOptions"].remove("Prune=false")
+        with pytest.raises(ValueError):
+            ar.studio.verify_policy(legacy, changed)
+    use = "destination-gemini-portable.yaml"
+    active = ar.ARGO / "destination.yaml"
+    kustomization = ar.ARGO / "kustomization.yaml"
+    assert use not in active.read_text() and use not in kustomization.read_text()
+    role, binding = ar.yaml.safe_load_all((ar.ARGO / use).read_text())
+    assert role["metadata"]["namespace"] == ar.NS
+    assert binding["roleRef"]["name"] == role["metadata"]["name"]
+    assert binding["subjects"] == [
+        {
+            "kind": "ServiceAccount",
+            "name": "argocd-application-controller",
+            "namespace": "argocd",
+        }
+    ]
+    assert all(r["verbs"] == ["patch"] for r in role["rules"])
+    assert {
+        resource: set(rule["resourceNames"])
+        for rule in role["rules"]
+        for resource in rule["resources"]
+    } == {
+        "deployments": {"gemini-generation", "gemini-sync-owner"},
+        "configmaps": {"gemini-background-jobs"},
+        "services": {"gemini-generation", "gemini-sync-owner"},
+        "serviceaccounts": {"gemini-sync-owner"},
+        "networkpolicies": {"gemini-generation", "gemini-sync-owner"},
+    }
+
+
+def test_studio_preview_matches_private_build_and_validates_render(
+    tmp_path, monkeypatch
+):
+    import json
+
+    from test_gemini_studio import portable_values
+
+    values = portable_values()
+    revision = values["portableRelease"]["sourceRevision"]
+    paths = [tmp_path / name for name in ("values.json", "artifacts.json")]
+    valuesfile, artifactsfile = paths
+    valuesfile.write_text(json.dumps(values))
+    artifacts = {
+        "version": 1,
+        "sourceRepository": "TusharSariya/googleCloudAgentPlatformStudio",
+        "sourceRef": "refs/heads/homelab/kubernetes",
+        "sourceRevision": revision,
+        "runId": 123,
+        "runAttempt": 1,
+        "workflow": ".github/workflows/homelab.yml",
+        "image": "ghcr.io/tusharsariya/gemini-studio",
+        "anonymousPullDenied": True,
+        "roles": {
+            name: {
+                "indexDigest": image.split("@")[1],
+                "manifestDigest": "sha256:" + "a" * 64,
+                "configDigest": "sha256:" + "b" * 64,
+                "provenanceDigest": "sha256:" + "c" * 64,
+            }
+            for name, image in values["portableRelease"]["images"].items()
+        },
+    }
+    native_run = ar.run
+
+    def mocked_run(*args):
+        if args[0] == "git":
+            return (
+                f"160000 commit {revision}\tapps/platform/gemini-studio\n".encode()
+                if args[3] == "ls-tree"
+                else SHA.encode()
+            )
+        return native_run(*args)
+
+    monkeypatch.setattr(ar, "run", mocked_run)
+    artifactsfile.write_text(json.dumps(artifacts))
+    ar.preview_studio(*paths)
+    for fault in (
+        "source",
+        "ref",
+        "workflow",
+        "denial",
+        "role",
+        "digest",
+        "provenance",
+    ):
+        from copy import deepcopy
+
+        bad = deepcopy(artifacts)
+        if fault == "source":
+            bad["sourceRevision"] = "e" * 40
+        elif fault == "ref":
+            bad["sourceRef"] = "refs/heads/unreviewed"
+        elif fault == "workflow":
+            bad["workflow"] = ".github/workflows/test.yml"
+        elif fault == "denial":
+            bad["anonymousPullDenied"] = False
+        elif fault == "role":
+            del bad["roles"]["generation"]
+        elif fault == "digest":
+            bad["roles"]["generation"]["indexDigest"] = "sha256:" + "f" * 64
+        else:
+            del bad["roles"]["generation"]["provenanceDigest"]
+        artifactsfile.write_text(json.dumps(bad))
+        with pytest.raises(ValueError):
+            ar.preview_studio(*paths)
+
+    docs = ar.render_source(ar.application("gemini", SHA)["spec"]["source"], valuesfile)
+    docs["Deployment", "gemini-generation"]["spec"]["template"]["spec"].pop(
+        "serviceAccountName"
+    )
+    with pytest.raises(ValueError, match="identity"):
+        ar.studio.verify_render(docs, values)
+
+
+def test_portable_studio_is_refused_by_existing_live_apply(tmp_path, monkeypatch):
+    values = tmp_path / "gemini.yaml"
+    values.write_text("portable: true\n")
+    monkeypatch.setattr(ar, "transferred", lambda: ["gemini"])
+    monkeypatch.setattr(ar, "gemini_values", lambda: values)
+
+    def no_live_calls(*args, **kwargs):
+        pytest.fail("The portable gate must fail before Kubernetes or GitHub access")
+
+    monkeypatch.setattr(ar, "kube", no_live_calls)
+    monkeypatch.setattr(ar, "github", no_live_calls)
+    with pytest.raises(ValueError, match="protected cutover"):
+        ar.prepare(tmp_path, [], {})
+
+
+def test_portable_studio_requires_current_exact_no_op_plan():
+    studio = ar.studio
+    plan_file = b"binary plan fixture"
+    plan = {
+        "complete": True,
+        "errored": False,
+        "resource_changes": [
+            {"change": {"actions": ["no-op"]}},
+        ],
+    }
+    review = {
+        "head": SHA,
+        "reviewedAt": 100,
+        "planSha256": ar.hashlib.sha256(plan_file).hexdigest(),
+    }
+    studio.verify_plan(SHA, review, plan_file, plan, now=200)
+    for head, saved, rendered, now in (
+        ("b" * 40, plan_file, plan, 200),
+        (SHA, b"different plan", plan, 200),
+        (SHA, plan_file, plan, 3701),
+        (SHA, plan_file, plan | {"complete": False}, 200),
+        (
+            SHA,
+            plan_file,
+            plan | {"resource_drift": [{"change": {"actions": ["update"]}}]},
+            200,
+        ),
+        (
+            SHA,
+            plan_file,
+            plan | {"output_changes": {"output": {"actions": ["update"]}}},
+            200,
+        ),
+    ):
+        with pytest.raises(ValueError):
+            studio.verify_plan(head, review, saved, rendered, now=now)
+
+
+def test_portable_studio_rejects_partial_freeze_and_checks_rollback_bindings():
+    from copy import deepcopy
+
+    studio = ar.studio
+    legacy = {name: {"spec": {"replicas": 0}} for name in studio.LEGACY}
+    claims, volumes = {}, {}
+    for i, name in enumerate(sorted(studio.CLAIMS)):
+        pv_name = f"pv-{i}"
+        claims[name] = {
+            "metadata": {
+                "name": name,
+                "uid": f"claim-{i}",
+                "annotations": {
+                    "helm.sh/resource-policy": "keep",
+                    "argocd.argoproj.io/sync-options": "Prune=false,Delete=false",
+                },
+            },
+            "spec": {"volumeName": pv_name, "storageClassName": "worker-local-retain"},
+            "status": {"phase": "Bound"},
+        }
+        volumes[pv_name] = {
+            "metadata": {"name": pv_name, "uid": f"volume-{i}"},
+            "spec": {
+                "storageClassName": "worker-local-retain",
+                "persistentVolumeReclaimPolicy": "Retain",
+                "claimRef": {"name": name, "uid": f"claim-{i}", "namespace": ar.NS},
+            },
+            "status": {"phase": "Bound"},
+        }
+    before = studio.verify_frozen(legacy, [], [], claims, volumes)
+    assert set(before) == studio.CLAIMS
+    assert (
+        studio.verify_frozen(legacy, [], [], deepcopy(claims), deepcopy(volumes))
+        == before
+    )
+    with pytest.raises(ValueError, match="writers"):
+        studio.verify_frozen(legacy, [{}], [], claims, volumes)
+    with pytest.raises(ValueError, match="endpoints"):
+        studio.verify_frozen(legacy, [], [{}], claims, volumes)
+    legacy["gemini-sync"]["spec"]["replicas"] = 1
+    with pytest.raises(ValueError, match="writers"):
+        studio.verify_frozen(legacy, [], [], claims, volumes)
+    legacy["gemini-sync"]["spec"]["replicas"] = 0
+    volumes["pv-0"]["spec"]["persistentVolumeReclaimPolicy"] = "Delete"
+    with pytest.raises(ValueError, match="unsafe"):
+        studio.verify_frozen(legacy, [], [], claims, volumes)
