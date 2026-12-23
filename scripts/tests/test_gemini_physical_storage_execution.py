@@ -132,10 +132,11 @@ def test_review_is_read_only_and_binds_inputs_without_secret_material():
         "approvedWorkers": sorted(FIXTURES["WORKERS"]),
         "jobCount": 2,
         "endpointAddressCount": 1,
+        "approvedAwsEndpoints": ENDPOINTS,
         "reviewedTlsEndpointsPinned": True,
         "registryPullVerified": True,
     }
-    assert all(value not in json.dumps(summary) for value in (RUN, NS, REV, "b" * 64, "8.8.8.8"))
+    assert all(value not in json.dumps(summary) for value in (RUN, NS, REV, "b" * 64))
     assert web_fixture()["data"]["tls.key"] not in json.dumps(plan)
     assert kube.writes == []
     with pytest.raises(ValueError, match="reuse"):
@@ -331,7 +332,9 @@ def test_registry_only_distributes_scoped_reusable_password(monkeypatch, fallbac
         assert login == (":".join(fallback if fallback_needed else primary))
         return b'{"token":"scoped","expires_in":300}'
 
-    secret = EXECUTION["registry_preflight"](NS, primary, fallback, exchange)
+    user, password, method = EXECUTION["registry_preflight"](primary, fallback, get=exchange)
+    assert method == "repository-scoped"
+    secret = EXECUTION["pull_secret"](NS, user, password)
     config = json.loads(base64.b64decode(secret["data"][".dockerconfigjson"]))
     assert base64.b64decode(config["auths"]["ghcr.io"]["auth"]).decode() == username + ":scoped"
     assert len(calls) == (5 if fallback_needed else 4)
@@ -342,7 +345,7 @@ def test_registry_only_distributes_scoped_reusable_password(monkeypatch, fallbac
     [
         (60, True, False, "bounded temporary"),
         (None, True, False, "bounded temporary"),
-        (300, False, False, "synthetic denial"),
+        (300, False, False, "bounded temporary"),
         (300, True, True, "pinned image manifest"),
     ],
 )
@@ -367,8 +370,8 @@ def test_registry_fails_closed_for_unusable_scope(
 
     with pytest.raises(ValueError, match=error):
         EXECUTION["registry_preflight"](
-            NS, ("job-user", "job-password"), ("approved-user", "approved-password"),
-            exchange,
+            ("job-user", "job-password"), ("approved-user", "approved-password"),
+            get=exchange,
         )
     assert len(calls) <= 3
 
@@ -380,17 +383,17 @@ def test_cli_registry_failure_prevents_all_cluster_writes(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", [
         "canary", "apply", "--run", RUN, "--revision", REV,
         "--kubeconfig", "/fixture/config", "--kubectl", "/fixture/kubectl",
-        "--expected-digest", reviewed,
+        "--expected-digest", reviewed, "--reviewed-endpoints", json.dumps(ENDPOINTS),
     ])
     monkeypatch.setenv("STUDIO_CANARY_CREDENTIAL_BUNDLE", "{}")
     monkeypatch.setenv("GHCR_READ_TOKEN", "synthetic-protected-value")
     monkeypatch.setitem(main.__globals__, "Kube", lambda *_: kube)
-    monkeypatch.setitem(main.__globals__, "resolve_endpoints", lambda: ENDPOINTS)
+    monkeypatch.setitem(main.__globals__, "tls_health", lambda endpoints: None)
     monkeypatch.setitem(
         main.__globals__, "canary_secret", lambda *_: (web_fixture(), "b" * 64)
     )
 
-    def denied(*_):
+    def denied(*_, **_kwargs):
         assert "GHCR_READ_TOKEN" not in os.environ
         assert not kube.writes
         raise EXECUTION["RegistryDenied"]("private synthetic failure")
@@ -402,3 +405,118 @@ def test_cli_registry_failure_prevents_all_cluster_writes(monkeypatch, capsys):
     assert "Protected registry preflight" in output
     assert "private synthetic failure" not in output
     assert "synthetic-protected-value" not in output
+
+
+@pytest.mark.parametrize("fallback_approved", (False, True))
+def test_direct_password_permitted_only_for_confirmed_read_only_actions_token(
+    monkeypatch, fallback_approved
+):
+    username, token = ("job-user", "ephemeral-actions-token")
+    fallback = ("approved-user", "persistent-approved-token")
+    calls = []
+
+    def exchange(_, user, password):
+        calls.append((user, password))
+        if fallback_approved and password == token or password == "scoped":
+            raise EXECUTION["RegistryDenied"]("denied")
+        return "scoped", 300
+
+    preflight = EXECUTION["registry_preflight"]
+    monkeypatch.setitem(preflight.__globals__, "registry_token", exchange)
+    monkeypatch.setitem(preflight.__globals__, "verify_manifest", lambda *_: None)
+    if fallback_approved:
+        with pytest.raises(EXECUTION["RegistryPreflightError"], match="bounded temporary"):
+            preflight((username, token), fallback, actions_package_read=True)
+        assert calls[:2] == [(username, token), fallback]
+    else:
+        with pytest.raises(EXECUTION["RegistryPreflightError"], match="bounded temporary"):
+            preflight((username, token), fallback)
+        assert preflight((username, token), fallback, actions_package_read=True) == (
+            username, token, "actions-job",
+        )
+        assert fallback not in calls
+
+
+def test_registry_only_does_not_touch_cluster_or_aws_credentials(monkeypatch, capsys):
+    main = EXECUTION["main"]
+    monkeypatch.setattr("sys.argv", ["canary", "registry", "--actions-package-read"])
+    monkeypatch.setenv("STUDIO_CANARY_CREDENTIAL_BUNDLE", "not-available")
+    monkeypatch.setenv("CANARY_PULL_TOKEN", "ephemeral-actions-token")
+    monkeypatch.setenv("CANARY_PULL_USER", "actions-user")
+
+    def no_cluster(*_):
+        pytest.fail("registry-only accessed cluster or AWS configuration")
+
+    for name in ("Kube", "canary_secret", "resolve_endpoints", "tls_health"):
+        monkeypatch.setitem(main.__globals__, name, no_cluster)
+
+    def registry(primary, fallback, *, actions_package_read):
+        assert primary == ("actions-user", "ephemeral-actions-token")
+        assert actions_package_read
+        return *primary, "actions-job"
+
+    monkeypatch.setitem(main.__globals__, "registry_preflight", registry)
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "image": FIXTURES["IMAGE"],
+        "registryPullVerified": True,
+        "method": "actions-job",
+    }
+
+
+@pytest.mark.parametrize("tamper", (False, True))
+def test_apply_uses_reviewed_dns_snapshot_and_checks_tls_before_writes(
+    monkeypatch, capsys, tamper
+):
+    kube = KubeFixture()
+    _, reviewed = review(kube)
+    endpoints = dict.fromkeys(ENDPOINTS, ["1.1.1.1"]) if tamper else ENDPOINTS
+    monkeypatch.setattr("sys.argv", [
+        "canary", "apply", "--run", RUN, "--revision", REV,
+        "--kubeconfig", "/fixture/config", "--kubectl", "/fixture/kubectl",
+        "--expected-digest", reviewed, "--reviewed-endpoints", json.dumps(endpoints),
+    ])
+    monkeypatch.setenv("STUDIO_CANARY_CREDENTIAL_BUNDLE", "{}")
+    main = EXECUTION["main"]
+    monkeypatch.setitem(main.__globals__, "Kube", lambda *_: kube)
+    monkeypatch.setitem(main.__globals__, "canary_secret", lambda *_: (web_fixture(), "b" * 64))
+
+    def refuse(*_):
+        pytest.fail("apply re-resolved DNS or ran preflight after a TLS failure")
+
+    checks = []
+
+    def tls(snapshot):
+        checks.append(snapshot)
+        raise OSError("synthetic unreachable approved address")
+
+    monkeypatch.setitem(main.__globals__, "resolve_endpoints", refuse)
+    monkeypatch.setitem(main.__globals__, "tls_health", tls)
+    monkeypatch.setitem(main.__globals__, "registry_preflight", refuse)
+    assert main() == 1
+    assert checks == ([] if tamper else [ENDPOINTS])
+    assert kube.writes == []
+    assert "synthetic unreachable" not in capsys.readouterr().out
+
+
+def test_tls_checks_each_reviewed_address_with_original_hostname():
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    calls = []
+
+    @contextmanager
+    def connect(target, *, timeout):
+        assert target[1] == 443 and timeout == 4
+        yield target[0]
+
+    @contextmanager
+    def tls(address, *, server_hostname):
+        calls.append((server_hostname, address))
+        yield
+
+    endpoints = dict.fromkeys(ENDPOINTS, ["1.1.1.1", "8.8.8.8"])
+    EXECUTION["tls_health"](
+        endpoints, connect=connect, make_context=lambda: SimpleNamespace(wrap_socket=tls),
+    )
+    assert sorted(calls) == sorted((host, ip) for host in endpoints for ip in endpoints[host])

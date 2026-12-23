@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
 import http.client
@@ -12,6 +13,7 @@ from pathlib import Path
 import re
 import runpy
 import socket
+import ssl
 import subprocess
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
@@ -93,9 +95,9 @@ def verify_manifest(get, token):
         raise RegistryPreflightError("Registry did not return a platform image manifest")
 
 
-def registry_preflight(namespace, primary, fallback, get=registry_get):
-    # Only an access denial on the job credential permits the protected fallback.
-    for identity in (primary, fallback):
+def registry_preflight(primary, fallback, *, actions_package_read=False, get=registry_get):
+    # Only a denial on the direct job credential permits the protected fallback.
+    for identity, is_actions in ((primary, True), (fallback, False)):
         if not all(identity):
             continue
         username, credential = identity
@@ -104,19 +106,31 @@ def registry_preflight(namespace, primary, fallback, get=registry_get):
             verify_manifest(get, scoped)
         except RegistryDenied:
             continue
-        if (
-            scoped in {primary[1], fallback[1]}
-            or type(lifetime) is not int
-            or not 240 <= lifetime <= 3600
-        ):
-            raise RegistryPreflightError("Registry did not issue a bounded temporary pull credential")
-        # Kubernetes parses dockerconfig auth as Basic. Prove the issued token
-        # works as the password on that same challenge path before using it.
-        pull_access, _ = registry_token(get, username, scoped)
-        verify_manifest(get, pull_access)
-        return pull_secret(namespace, username, scoped)
+        bounded = (
+            scoped not in {primary[1], fallback[1]}
+            and type(lifetime) is int
+            and 240 <= lifetime <= 3600
+        )
+        if bounded:
+            # Kubelet supplies the Docker config password to the registry. Test
+            # the same exchange with the repository-scoped token first.
+            try:
+                pull_access, _ = registry_token(get, username, scoped)
+            except RegistryPreflightError:
+                pass
+            else:
+                try:
+                    verify_manifest(get, pull_access)
+                    return username, scoped, "repository-scoped"
+                except RegistryDenied:
+                    pass
+        # The direct Actions job token has already passed the exact manifest
+        # challenge. Only the protected packages:read job can opt into this
+        # alternative. Its token expires with the job, including on cancellation.
+        if is_actions and actions_package_read and credential != fallback[1]:
+            return username, credential, "actions-job"
+        raise RegistryPreflightError("Registry did not issue a bounded temporary pull credential")
     raise RegistryDenied("Neither approved identity could access the pinned manifest")
-
 
 def resolve_endpoints(resolve=socket.getaddrinfo):
     endpoints = {
@@ -128,6 +142,20 @@ def resolve_endpoints(resolve=socket.getaddrinfo):
     }
     CANARY["endpoint_aliases"](endpoints)
     return endpoints
+
+
+def tls_health(endpoints, *, connect=socket.create_connection, make_context=ssl.create_default_context):
+    CANARY["endpoint_aliases"](endpoints)
+    context = make_context()
+
+    def check(target):
+        hostname, address = target
+        with connect((address, 443), timeout=4) as sock:
+            with context.wrap_socket(sock, server_hostname=hostname):
+                pass
+
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        list(workers.map(check, ((host, ip) for host, ips in endpoints.items() for ip in ips)))
 
 
 def canonical(obj):
@@ -214,6 +242,7 @@ def plan_summary(plan, digest):
         "approvedWorkers": sorted(CANARY["WORKERS"]),
         "jobCount": len(plan["jobs"]),
         "endpointAddressCount": len(CANARY["endpoint_aliases"](plan["endpoints"])),
+        "approvedAwsEndpoints": plan["endpoints"],
         "reviewedTlsEndpointsPinned": True,
         "registryPullVerified": True,
     }
@@ -319,11 +348,15 @@ class Kube:
         }
 
 
-def execute(kube, plan, digest, expected, web, pull):
+def require_reviewed_digest(digest, expected):
     if not re.fullmatch(r"[0-9a-f]{64}", expected) or not hmac.compare_digest(
         digest, expected
     ):
         raise ValueError("Exact reviewed canary plan digest required")
+
+
+def execute(kube, plan, digest, expected, web, pull):
+    require_reviewed_digest(digest, expected)
     namespace, run = plan["namespace"], plan["run"]
     # No adoption of existing state. Race with another actor fails on create.
     staged = []
@@ -364,17 +397,17 @@ def execute(kube, plan, digest, expected, web, pull):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("plan", "apply"))
-    parser.add_argument("--run", required=True)
-    parser.add_argument("--revision", required=True)
+    parser.add_argument("operation", choices=("registry", "plan", "apply"))
+    parser.add_argument("--run")
+    parser.add_argument("--revision")
     parser.add_argument("--expected-digest", default="")
-    parser.add_argument("--kubeconfig", required=True)
-    parser.add_argument("--kubectl", required=True)
+    parser.add_argument("--reviewed-endpoints", default="")
+    parser.add_argument("--kubeconfig")
+    parser.add_argument("--kubectl")
+    parser.add_argument("--actions-package-read", action="store_true")
     args = parser.parse_args()
     try:
         image = CANARY["PINNED_IMAGE"]
-        namespace = CANARY["inputs"](args.run, image)
-        bundle = json.loads(os.environ.pop("STUDIO_CANARY_CREDENTIAL_BUNDLE", ""))
         primary = (
             os.environ.pop("CANARY_PULL_USER", ""),
             os.environ.pop("CANARY_PULL_TOKEN", ""),
@@ -383,23 +416,35 @@ def main():
             os.environ.pop("GHCR_READ_USER", ""),
             os.environ.pop("GHCR_READ_TOKEN", ""),
         )
+        if args.operation == "registry":
+            _, _, method = registry_preflight(
+                primary, fallback, actions_package_read=args.actions_package_read
+            )
+            print(json.dumps({"image": image, "registryPullVerified": True, "method": method}))
+            return 0
+        if not all((args.run, args.revision, args.kubectl, args.kubeconfig)):
+            raise ValueError("Canary plan and apply require protected fixture inputs")
+        namespace = CANARY["inputs"](args.run, image)
+        bundle = json.loads(os.environ.pop("STUDIO_CANARY_CREDENTIAL_BUNDLE", ""))
         web, fingerprint = canary_secret(args.run, namespace, bundle, datetime.now(UTC))
         kube = Kube(args.kubectl, args.kubeconfig)
-        plan, digest = review(
-            kube,
-            args.run,
-            resolve_endpoints(),
-            web,
-            fingerprint,
-            args.revision,
+        endpoints = (
+            json.loads(args.reviewed_endpoints)
+            if args.operation == "apply"
+            else resolve_endpoints()
         )
-        pull = registry_preflight(namespace, primary, fallback)
+        plan, digest = review(kube, args.run, endpoints, web, fingerprint, args.revision)
+        if args.operation == "apply":
+            require_reviewed_digest(digest, args.expected_digest)
+            tls_health(plan["endpoints"])
+        username, password, _ = registry_preflight(
+            primary, fallback, actions_package_read=args.actions_package_read
+        )
         if args.operation == "plan":
-            print(json.dumps(plan_summary(plan, digest), indent=2))
+            print(json.dumps(plan_summary(plan, digest)))
         else:
-            print(
-                json.dumps(execute(kube, plan, digest, args.expected_digest, web, pull))
-            )
+            pull = pull_secret(namespace, username, password)
+            print(json.dumps(execute(kube, plan, digest, args.expected_digest, web, pull)))
     except RegistryPreflightError:
         print("Protected registry preflight could not verify a temporary pull credential.")
         return 1

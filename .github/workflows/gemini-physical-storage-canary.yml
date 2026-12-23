@@ -4,29 +4,55 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Review a plan first and apply only the exact digest
+        description: Probe the registry or review and apply an exact plan
         type: choice
-        options: [plan, apply]
+        options: [registry, plan, apply]
         default: plan
       run_id:
-        description: Fresh lowercase hexadecimal run identifier (32 characters)
-        required: true
+        description: Fresh 32-character lowercase hex ID for plan or apply
+        required: false
         type: string
       reviewed_digest:
         description: Exact SHA-256 digest from the protected plan, required for apply
         required: false
         type: string
 
-permissions:
-  contents: read
-  packages: read
-  id-token: write
-concurrency:
-  group: tofu-apply
-  cancel-in-progress: false
+      reviewed_endpoints:
+        description: Exact approvedAwsEndpoints JSON mapping from plan, required for apply
+        required: false
+        type: string
+
+permissions: {}
 jobs:
+  registry:
+    if: inputs.operation == 'registry' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.event.repository.fork == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: prod
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check access to the exact Studio manifest
+        env:
+          CANARY_PULL_TOKEN: ${{ github.token }}
+          CANARY_PULL_USER: ${{ github.actor }}
+          GHCR_READ_USER: ${{ secrets.GHCR_READ_USER }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+        run: python3 scripts/gemini-physical-storage-execution.py registry --actions-package-read
+
   canary:
-    if: github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.event.repository.fork == false
+    if: inputs.operation != 'registry' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.event.repository.fork == false
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    concurrency:
+      group: tofu-apply
+      cancel-in-progress: false
     runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
     timeout-minutes: 12
     environment: prod
@@ -63,11 +89,12 @@ jobs:
           GHCR_READ_USER: ${{ secrets.GHCR_READ_USER }}
           GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
           EXPECTED_DIGEST: ${{ inputs.reviewed_digest }}
+          REVIEWED_ENDPOINTS: ${{ inputs.reviewed_endpoints }}
         run: |
           set -euo pipefail
           umask 077
-          if [[ "$OPERATION" == apply && ! "$EXPECTED_DIGEST" =~ ^[a-f0-9]{64}$ ]]; then
-            echo "A reviewed canary plan digest is required."
+          if [[ "$OPERATION" == apply && ( ! "$EXPECTED_DIGEST" =~ ^[a-f0-9]{64}$ || -z "$REVIEWED_ENDPOINTS" ) ]]; then
+            echo "A reviewed canary plan digest and endpoint map are required."
             exit 1
           fi
           bundle=$STUDIO_CANARY_CREDENTIAL_BUNDLE
@@ -83,6 +110,7 @@ jobs:
           STUDIO_CANARY_CREDENTIAL_BUNDLE="$bundle" CANARY_PULL_TOKEN="$pull" \
             GHCR_READ_USER="$fallback_user" GHCR_READ_TOKEN="$fallback_token" \
             python3 scripts/gemini-physical-storage-execution.py "$OPERATION" \
-            --run "$RUN_ID" --expected-digest "$EXPECTED_DIGEST" \
+            --actions-package-read --run "$RUN_ID" --expected-digest "$EXPECTED_DIGEST" \
+            --reviewed-endpoints "$REVIEWED_ENDPOINTS" \
             --revision "$GITHUB_SHA" --kubeconfig "$private/kubeconfig" \
             --kubectl "$HOME/.cache/aws-account-infra/talos/kubectl-v1.36.3"
