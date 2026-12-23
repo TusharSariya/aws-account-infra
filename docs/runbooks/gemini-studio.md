@@ -275,6 +275,75 @@ verify the real writer barrier, planned drain and freshness transitions, and
 restore the exact completion version with a separate recovery operator.
 Record evidence in #443 before accepting the 24-hour objective.
 
+### First dedicated incremental recovery point
+
+Keep both full backup switches off until the activation prerequisites are
+verified. Record the exact running legacy web and sync pins, the active
+`gemini-catalog` binding and the historical claim separately. Confirm
+the existing dedicated Standard bucket is versioned and its retained
+versions, lifecycle and shared requests are inside the reviewed S3 budget.
+Preserve the historical archive configuration. Verify the independent
+writer, monitor and restore IAM boundaries through their protected paths.
+Stage only writer and monitor Secrets in Kubernetes. Keep the restore
+identity and the age private key on separate recovery infrastructure.
+
+1. Review a representative fenced inventory and initialize one finite
+   incremental allocation. Budget the first complete capture, changed
+   frames, schedule, pre-sleep capture, retries, markers, exact-version
+   verification, and one Standard restore. Match the ledger generation
+   ceiling to the intended `fullBackup.maxBytes` value. Use the private
+   `cluster/recovery-budget.ts plan` and `initialize` commands. Keep the
+   private plan and any pre-existing ledger and retained versions intact.
+2. In a separate reviewed maintenance operation, hold the service worker
+   and fence writers. Use the protected Gemini recovery ledger initialization
+   plan and reviewed-digest apply, once available. It uses the approved
+   image in a disposable Pod confined to `gemini-catalog`'s
+   `recovery-budget` subpath to initialize the ledger
+   at `recovery-budget/ledger.sqlite` under UID and GID 1000. The disabled
+   web pod does not mount that subpath. The enabled process requires the
+   existing ledger at startup. Verify the exact active claim, mode and
+   ownership. Keep the historical claim out of the Pod and avoid mounting
+   the catalog or chat tree. Remove the disposable Pod before activation.
+   If the ledger already exists or initialization was interrupted, reconcile
+   it privately before proceeding.
+3. Review the gateway fence before changing the application values.
+   Enabling FullBackup changes the web and sync Pod templates and triggers
+   Recreate with the same images. The image-change fence alone does not
+   cover this activation. Require an approved parked gateway and a fresh
+   zero-work drain under the worker hold before using the protected
+   FullBackup bootstrap to enable both flags. Budget the capture the new
+   web process will perform while parked. Set the approved public age
+   recipient, byte limit and the three immutable recovery revision fields.
+   Record the actual applied Argo revision separately. Keep legacy and
+   compact mode. Verify writer and monitor delivery, the lifecycle and
+   retained bindings, the web process's awake marker and `/ready`, and
+   independent monitor metrics. The chart's web `/live` probe can pass
+   while the app still refuses writes. A healthy Argo Application alone
+   does not establish a completed backup. Monitor polling can take 30
+   minutes to observe the first completion.
+4. Follow `cluster/full-recovery.md` in the reviewed private proof
+   checkout. The monitor operator selects the first incremental completion
+   key from the approved window and records its exact version and manifest
+   checksum in a private handoff. An independent restore operator uses the
+   version-only identity and age key on a separate host with no production
+   claims or application writer. Restore once into a new directory on
+   encrypted storage, then compare application state against the reviewed
+   capture inventory with outbound access disabled. Keep object keys,
+   version IDs, raw hashes and application records in private custody.
+   Record only sanitized counts, integrity results and elapsed time.
+5. Before allowing scheduled sleep, verify that a normal drain produces a
+   fresh quiesced marker with the exact completed manifest version, that
+   the monitor independently verifies the retained versions, and that a
+   subsequent wake resumes through a confirmed awake marker. Keep the
+   worker held if protection or the write barrier is uncertain. Complete
+   #443 acceptance only after the isolated restore, independent alerts,
+   and capture and drain timing are all verified.
+
+Keep prior recovery point references, both claims and the ledger if the
+trial fails or its allocation expires. Use the protected monitor stop and
+disabled-configuration rollback procedure above. Historical archive
+retrieval requires separate approval.
+
 ### Catalog-only recovery
 
 The sync role writes conditional encrypted Standard objects under v1/catalog/. OpenTofu expires only that prefix after 30 days. One completed JSON manifest references all SHA-256 checked chunks of a gzip tar bundle. Ignore incomplete bundles. Daily backup runs when Studio is awake. A fresh snapshot gates each coordinator drain. Keep the retained PVC for pending source and encoded bytes.
