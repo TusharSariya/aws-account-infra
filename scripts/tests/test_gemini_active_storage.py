@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import re
@@ -102,6 +103,7 @@ class ActiveStorageTest(unittest.TestCase):
         self, raw, actions, catalog="", override=False, *, digest=None,
         address=FIXTURE_ADDRESS, before=None, after=SENTINEL, revision=FIXTURE_REVISION,
         failure_phase="", failure_message="", saved_profile="", resource_drift=(),
+        mode=None, refresh=None, comparison=None,
     ):
         with tempfile.TemporaryDirectory(dir=self.root) as directory:
             root = Path(directory)
@@ -117,13 +119,16 @@ class ActiveStorageTest(unittest.TestCase):
                 "config = os.environ.get('TF_VAR_gemini_active_storage', '')\n"
                 "catalog = os.environ.get('TF_VAR_gemini_catalog_backup', '')\n"
                 "with pathlib.Path(os.environ['CALLS']).open('a') as calls:\n"
-                "    print(command, bool(config), bool(catalog), file=calls)\n"
+                "    label = 'plan-refresh' if command == 'plan' and '-refresh-only' in sys.argv else command\n"
+                "    print(label, bool(config), bool(catalog), file=calls)\n"
                 "if command == os.environ['FAILURE_PHASE']:\n"
                 f"    print({SENTINEL!r}, file=sys.stderr)\n"
                 "    print(os.environ['FAILURE_MESSAGE'], file=sys.stderr)\n"
                 "    sys.exit(1)\n"
                 "if command == 'plan':\n"
                 "    assert sys.argv.index('-var-file') < sys.argv.index('aws_profile=')\n"
+                "if command == 'apply':\n"
+                "    assert pathlib.Path(sys.argv[-1]).name == 'plan'\n"
                 "if command == 'show':\n"
                 "    variables = {\n"
                 "        'aws_profile': {'value': os.environ['SAVED_PROFILE']},\n"
@@ -134,7 +139,12 @@ class ActiveStorageTest(unittest.TestCase):
                 "        variables['gemini_catalog_backup']['value'] = {}\n"
                 "    change = json.loads(os.environ['CHANGE'])\n"
                 "    drift = json.loads(os.environ['RESOURCE_DRIFT'])\n"
-                "    print(json.dumps({'variables': variables, 'resource_changes': [change], 'resource_drift': drift}))\n"
+                "    fixture = 'ORDINARY_FIXTURE' if pathlib.Path(sys.argv[-1]).name == 'ordinary' else 'REFRESH_FIXTURE'\n"
+                "    saved = json.loads(os.environ[fixture]) or {'resource_changes': [change], 'resource_drift': drift}\n"
+                "    if 'prior_state' in saved and fixture == 'ORDINARY_FIXTURE':\n"
+                "        saved['planned_values']['root_module'] = saved['prior_state']['values']['root_module']\n"
+                "    saved['variables'] = variables\n"
+                "    print(json.dumps(saved))\n"
             )
             fake.chmod(0o700)
             env = {
@@ -147,6 +157,8 @@ class ActiveStorageTest(unittest.TestCase):
                     "change": {"actions": actions, "before": before, "after": after, "after_unknown": {}},
                 }),
                 "RESOURCE_DRIFT": json.dumps(resource_drift),
+                "REFRESH_FIXTURE": json.dumps(refresh),
+                "ORDINARY_FIXTURE": json.dumps(comparison if comparison is not None else refresh),
                 "FAILURE_PHASE": failure_phase,
                 "FAILURE_MESSAGE": failure_message,
                 "SAVED_PROFILE": saved_profile,
@@ -156,7 +168,9 @@ class ActiveStorageTest(unittest.TestCase):
                 "GEMINI_CATALOG_BACKUP": catalog,
             }
             args = ["protected-rollout", "--directory", root, "--var-file", "test.tfvars", "--revision", revision]
-            args.extend(["--mode", "plan"] if digest is None else ["--mode", "apply", "--reviewed-digest", digest])
+            args.extend(["--mode", mode or ("plan" if digest is None else "apply")])
+            if digest is not None:
+                args.extend(["--reviewed-digest", digest])
             result = self.invoke(*args, env=env)
             self.assertNotIn(SENTINEL, result.stdout + result.stderr)
             self.assertNotIn("BEGIN CERTIFICATE", result.stdout + result.stderr)
@@ -311,3 +325,150 @@ class ActiveStorageTest(unittest.TestCase):
         self.assertIn("Unrelated resource drift · `unsupported`", result.stdout)
         self.assertNotIn("private_", result.stdout + result.stderr)
         self.assertNotIn("Review digest", result.stdout)
+
+    @staticmethod
+    def initial_refresh_plan():
+        resources = {}
+        drift = []
+
+        def add(address, after, before=None):
+            resources[address] = after
+            if before is not None:
+                drift.append({
+                    "address": address,
+                    "change": {"actions": ["update"], "before": after | before, "after": after},
+                })
+
+        groups = {"gemini_active": ("web", "recovery"), "gemini_catalog_backup": ("writer", "monitor", "restore")}
+        for group, roles in groups.items():
+            for role in roles:
+                index = f'{group}["{role}"]'
+                arn = f"arn:aws:iam::123456789012:policy/fixture-{role}"
+                add(f"aws_iam_policy.{index}", {"arn": arn, "attachment_count": 1, "tags": {}},
+                    {"attachment_count": 0, "tags": None})
+                add(f"aws_iam_role.{index}", {
+                    "name": f"fixture-{role}", "managed_policy_arns": [arn], "permissions_boundary": arn, "tags": {},
+                }, {"managed_policy_arns": [], "tags": None})
+                add(f"aws_iam_role_policy_attachment.{index}", {"policy_arn": arn, "role": f"fixture-{role}"})
+                add(f"aws_rolesanywhere_profile.{index}", {"managed_policy_arns": [], "tags": {}},
+                    {"managed_policy_arns": None, "tags": None})
+                add(f"aws_rolesanywhere_trust_anchor.{index}", {"tags": {}}, {"tags": None})
+
+        bucket = "fixture-bucket"
+        index = "gemini_active[0]"
+        policy = json.dumps({"Version": "2012-10-17", "Statement": [{"Sid": "fixture-policy", "Effect": "Deny"}]})
+        add(f"aws_s3_bucket.{index}", {
+            "id": bucket,
+            "policy": policy,
+            "versioning": [{"enabled": True, "mfa_delete": False}],
+            "tags": {},
+            "lifecycle_rule": [{
+                "id": "abort-incomplete-uploads", "enabled": True, "abort_incomplete_multipart_upload_days": 7,
+                "expiration": [], "noncurrent_version_expiration": [], "tags": {}, "prefix": "",
+            }],
+        }, {"policy": None, "versioning": [{"enabled": False, "mfa_delete": False}], "tags": None, "lifecycle_rule": []})
+        add(f"aws_s3_bucket_policy.{index}", {"bucket": bucket, "policy": policy})
+        add(f"aws_s3_bucket_versioning.{index}", {"bucket": bucket, "versioning_configuration": [{"status": "Enabled"}]})
+        add(f"aws_s3_bucket_ownership_controls.{index}", {"bucket": bucket, "rule": [{"object_ownership": "BucketOwnerEnforced"}]})
+        add(f"aws_s3_bucket_server_side_encryption_configuration.{index}", {
+            "bucket": bucket, "rule": [{"apply_server_side_encryption_by_default": [{"sse_algorithm": "AES256"}]}],
+        })
+        add(f"aws_s3_bucket_public_access_block.{index}", {
+            "bucket": bucket, "block_public_acls": True, "block_public_policy": True,
+            "ignore_public_acls": True, "restrict_public_buckets": True,
+        })
+        add(f"aws_s3_bucket_lifecycle_configuration.{index}", {
+            "bucket": bucket,
+            "rule": [{
+                "id": "abort-incomplete-uploads", "status": "Enabled",
+                "filter": [{"prefix": "", "tag": [], "and": [], "object_size_greater_than": None}],
+                "abort_incomplete_multipart_upload": [{"days_after_initiation": 7}],
+            }],
+        })
+        return {
+            "resource_drift": drift,
+            "planned_values": {"root_module": {}},
+            "prior_state": {"values": {"root_module": {
+                "resources": [{"address": address, "values": value} for address, value in resources.items()],
+            }}},
+        }
+
+    def test_refresh_requires_reviewed_digest_and_never_applies_ordinary_plan(self):
+        saved = self.initial_refresh_plan()
+        args = {"catalog": self.catalog_input, "refresh": saved}
+        plan, calls = self.protected_run(self.input, [], mode="refresh-plan", **args)
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        plan_calls = ["init False False", "plan-refresh True True", "show True True", "plan True True", "show True True"]
+        self.assertEqual(calls, plan_calls)
+        self.assertEqual(plan.stdout.count("`update state`"), 21)
+        self.assertNotIn("arn:", plan.stdout)
+        self.assertNotIn("fixture-bucket", plan.stdout)
+        digest = re.search(r"Refresh review digest: `([a-f0-9]{64})`", plan.stdout).group(1)
+        apply, calls = self.protected_run(self.input, [], mode="refresh-apply", digest=digest, **args)
+        self.assertEqual(apply.returncode, 0, apply.stderr)
+        self.assertEqual(calls, [*plan_calls, "apply True True"])
+
+        normal, calls = self.protected_run(self.input, [], mode="apply", digest=digest, **args)
+        self.assertNotEqual(normal.returncode, 0)
+        self.assertEqual(calls, ["init False False", "plan True True", "show True True"])
+        saved["resource_drift"][0]["change"]["before"]["attachment_count"] = None
+        changed, calls = self.protected_run(self.input, [], mode="refresh-apply", digest=digest, **args)
+        self.assertNotEqual(changed.returncode, 0)
+        self.assertIn("digest changed", changed.stderr)
+        self.assertNotIn("digest:", changed.stdout)
+        self.assertEqual(calls, plan_calls)
+
+    def test_refresh_rejects_other_drift_mismatched_controls_and_changes(self):
+        for problem, expected in [
+            ("unrelated", "unexpected resource drift"),
+            ("delete", "unexpected resource drift"),
+            ("tags", "tags changed"),
+            ("attachments", "managed policy or role attachment"),
+            ("profile", "has managed policies"),
+            ("bucket policy", "bucket policy differs"),
+            ("bucket versioning", "bucket versioning differs"),
+            ("bucket access", "bucket controls do not match"),
+            ("bucket lifecycle", "bucket lifecycle differs"),
+            ("output", "output change is pending"),
+            ("resource", "resource change, import or move is pending"),
+            ("disagree", "refresh-only and ordinary plans disagree"),
+        ]:
+            with self.subTest(problem=problem):
+                saved = self.initial_refresh_plan()
+                comparison = None
+                resources = {item["address"]: item["values"] for item in saved["prior_state"]["values"]["root_module"]["resources"]}
+                if problem == "unrelated":
+                    saved["resource_drift"][0]["address"] = "aws_iam_policy.unrelated"
+                elif problem == "delete":
+                    saved["resource_drift"][0]["change"]["actions"] = ["delete"]
+                elif problem == "tags":
+                    saved["resource_drift"][0]["change"]["after"]["tags"] = {"private_key": SENTINEL}
+                elif problem == "attachments":
+                    resources['aws_iam_role_policy_attachment.gemini_active["web"]']["policy_arn"] = SENTINEL
+                elif problem == "profile":
+                    resources['aws_rolesanywhere_profile.gemini_active["web"]']["managed_policy_arns"] = [SENTINEL]
+                elif problem == "bucket policy":
+                    resources["aws_s3_bucket_policy.gemini_active[0]"]["policy"] = "{}"
+                elif problem == "bucket versioning":
+                    resources["aws_s3_bucket_versioning.gemini_active[0]"]["versioning_configuration"][0]["status"] = "Suspended"
+                elif problem == "bucket access":
+                    resources["aws_s3_bucket_public_access_block.gemini_active[0]"]["restrict_public_buckets"] = False
+                elif problem == "bucket lifecycle":
+                    resources["aws_s3_bucket_lifecycle_configuration.gemini_active[0]"]["rule"][0]["filter"][0]["prefix"] = SENTINEL
+                elif problem == "output":
+                    comparison = copy.deepcopy(saved)
+                    comparison["output_changes"] = {"private_output": {"actions": ["update"]}}
+                elif problem == "resource":
+                    comparison = copy.deepcopy(saved)
+                    comparison["resource_changes"] = [{"change": {"actions": ["create"]}}]
+                elif problem == "disagree":
+                    comparison = copy.deepcopy(saved)
+                    comparison["resource_drift"].pop()
+                result, calls = self.protected_run(
+                    self.input, [], mode="refresh-apply", digest="a" * 64, catalog=self.catalog_input,
+                    refresh=saved, comparison=comparison,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertNotIn("digest:", result.stdout)
+                self.assertNotIn("apply True True", calls)
