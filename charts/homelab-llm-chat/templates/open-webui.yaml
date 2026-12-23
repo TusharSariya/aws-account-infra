@@ -78,6 +78,24 @@ spec:
             limits: {cpu: 500m, memory: 128Mi, ephemeral-storage: 64Mi}
           volumeMounts:
             - {name: tools, mountPath: /tools}
+        - name: seed-embedding-cache
+          image: {{ $webuiImage | quote }}
+          command: [python3, -c]
+          args:
+            - |
+{{ .Files.Get "seed_embedding_cache.py" | indent 14 }}
+            - /opt/offline-embeddings
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi, ephemeral-storage: 96Mi}
+            limits: {cpu: 500m, memory: 64Mi, ephemeral-storage: 128Mi}
+          volumeMounts:
+            - {name: embedding-cache, mountPath: /opt/offline-embeddings}
       {{- end }}
       containers:
         - name: open-webui
@@ -147,8 +165,16 @@ spec:
               value: "1"
             - name: TRANSFORMERS_OFFLINE
               value: "1"
+            {{- if .Values.portable }}
+            - {name: RAG_EMBEDDING_ENGINE, value: ""}
+            - {name: RAG_EMBEDDING_MODEL, value: sentence-transformers/all-MiniLM-L6-v2}
+            - {name: SENTENCE_TRANSFORMERS_HOME, value: /opt/offline-embeddings}
+            - {name: RAG_EMBEDDING_MODEL_AUTO_UPDATE, value: "false"}
+            - {name: RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE, value: "false"}
+            {{- else }}
             - name: RAG_EMBEDDING_ENGINE
               value: "openai"
+            {{- end }}
           resources:
 {{ toYaml .Values.openWebui.resources | indent 12 }}
           securityContext:
@@ -172,6 +198,7 @@ spec:
             {{- if .Values.portable }}
             - {name: tools, mountPath: /tools, readOnly: true}
             - {name: storage, mountPath: /identity, readOnly: true}
+            - {name: embedding-cache, mountPath: /opt/offline-embeddings, readOnly: true}
             {{- end }}
             - name: activity
               mountPath: /opt/chat-activity
@@ -189,6 +216,8 @@ spec:
           emptyDir: {sizeLimit: 1Gi}
         - name: tools
           emptyDir: {sizeLimit: 32Mi}
+        - name: embedding-cache
+          emptyDir: {sizeLimit: 128Mi}
         - name: storage
           secret:
             secretName: llm-chat-storage
