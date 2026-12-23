@@ -8,9 +8,13 @@ project references, TLS enforcement and destroy protection.
 | --- | --- | --- | ---: | --- |
 | Production | `chat` | `chat_runtime` | 12 | `SUPABASE_LLM_CHAT_RUNTIME_PASSWORD` (existing) |
 | Production | `gemini` | `gemini_prod_runtime` | 6 | `SUPABASE_GEMINI_PROD_RUNTIME_PASSWORD` |
+| Production | `gemini` | `gemini_prod_migration` | 1 | `SUPABASE_GEMINI_PROD_MIGRATION_PASSWORD` |
+| Production | `gemini` | `gemini_prod_recovery` | 1 | `SUPABASE_GEMINI_PROD_RECOVERY_PASSWORD` |
 | Production | `portal_*` | `portal_prod_runtime` | 0 | Backstage role staged with `NOLOGIN` under #483 |
 | Sandbox | `chat` | `chat_sandbox_runtime` | 4 | `SUPABASE_CHAT_SANDBOX_RUNTIME_PASSWORD` |
 | Sandbox | `gemini` | `gemini_sandbox_runtime` | 4 | `SUPABASE_GEMINI_SANDBOX_RUNTIME_PASSWORD` |
+| Sandbox | `gemini` | `gemini_sandbox_migration` | 1 | `SUPABASE_GEMINI_SANDBOX_MIGRATION_PASSWORD` |
+| Sandbox | `gemini` | `gemini_sandbox_recovery` | 1 | `SUPABASE_GEMINI_SANDBOX_RECOVERY_PASSWORD` |
 | Sandbox | `portal_*` | `portal_runtime` | 20 | `SUPABASE_BACKSTAGE_RUNTIME_PASSWORD` (existing if already provisioned) |
 
 For each new login, generate a separate password of at least 32 random URL-safe
@@ -23,11 +27,36 @@ pooler port 5432 from `bootstrap.py` with `sslmode=verify-full` and the pinned
 [Supabase database CA](https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt).
 Replace the CA before April 2031 after checking the chain on both instances.
 
-The app role can migrate objects in its own schema. Chat uses `chat, extensions`
-for pgvector. Backstage expects `schemaPrefix: portal_` and `ensureExists: false`.
+Chat uses `chat, extensions` for pgvector. Backstage expects
+`schemaPrefix: portal_` and `ensureExists: false`.
 Backstage rollout remains deferred. Keep private schemas out of the Data API
 and Realtime. The repository's SQL files under the original app directories
 document the legacy bootstrap. The protected workflow uses `bootstrap.py`.
+
+## Gemini identities
+
+Run database migrations with the environment's Gemini migration login. It
+creates and owns Studio tables, sequences, and routines in `gemini`. The
+Gemini runtime starts with schema usage alone. Each app migration grants the
+specific table and sequence privileges its runtime needs. Subsequent bootstrap
+runs preserve those ACLs.
+
+Recovery receives SELECT defaults on Gemini tables and sequences created by the
+migration login. Define an explicit read policy for the matching recovery login
+on each RLS table needed for backups. Run `pg_dump --enable-row-security
+--schema=gemini --data-only --inserts` as recovery and restore against a reviewed
+schema in isolation using the migration login. Reconcile expected row counts
+and completeness, since missing RLS policies can hide rows. Store the recovery
+credential with the protected backup job, and keep it out of every Gemini pod.
+Use a separate protected credential for the migration job. Both have a
+one-connection limit.
+
+Apply this revision before deploying Gemini. If an earlier bootstrap created
+the Gemini runtime login, the workflow preserves its credential and withdraws
+schema CREATE when the role owns no database objects. If the old runtime
+already owns objects, hold the rollout and review a backed-up ownership
+transfer into the migration role before running configure. Chat and Backstage
+continue using their existing app roles and grants.
 
 ## Review, configure and confirm
 

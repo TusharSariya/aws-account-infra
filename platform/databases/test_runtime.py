@@ -3,6 +3,7 @@
 import secrets
 import subprocess
 import time
+from dataclasses import replace
 
 import psycopg
 from psycopg import sql
@@ -10,7 +11,7 @@ from psycopg import sql
 from contextlib import contextmanager
 
 from bootstrap import (
-    API_ROLES, PROJECTS, ROOT, inventory, reconcile, verify_boundaries, verify_login,
+    API_ROLES, PROJECTS, ROOT, as_runtime, configure_runtime, inventory, reconcile, verify_boundaries, verify_login,
 )
 
 IMAGE = "pgvector/pgvector@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061"
@@ -65,7 +66,8 @@ def session(login, runtime, database="postgres"):
 
 
 def exercise(project, conn, login):
-    for runtime in project.runtimes:
+    owners = [runtime for runtime in project.runtimes if runtime.access == "owner"]
+    for runtime in owners:
         schema = sql.Identifier(runtime.schemas[0])
         with session(login, runtime) as db:
             verify_login(db, runtime)
@@ -77,10 +79,10 @@ def exercise(project, conn, login):
             denied(db, "CREATE TABLE public.unexpected (id int)")
             denied(db, "CREATE SCHEMA unexpected")
             for other in project.runtimes:
-                if other != runtime:
+                if other.schemas != runtime.schemas:
                     other_schema = sql.Identifier(other.schemas[0])
                     denied(db, sql.SQL("CREATE TABLE {}.unexpected (id int)").format(other_schema))
-        for outsider in (*API_ROLES, *(other.role for other in project.runtimes if other != runtime)):
+        for outsider in (*API_ROLES, *(other.role for other in project.runtimes if other.schemas != runtime.schemas)):
             permissions = conn.execute(
                 """SELECT has_table_privilege(%s, %s, 'SELECT'),
                           has_sequence_privilege(%s, %s, 'USAGE'),
@@ -95,13 +97,51 @@ def exercise(project, conn, login):
     for runtime in project.runtimes:
         with session(login, runtime) as db:
             for other in project.runtimes:
-                if other != runtime:
+                if other.schemas != runtime.schemas:
                     denied(db, sql.SQL("SELECT value FROM {}.sample").format(sql.Identifier(other.schemas[0])))
+
+
+    (migration,) = [runtime for runtime in owners if runtime.schemas == ("gemini",)]
+    (writer,) = [runtime for runtime in project.runtimes if runtime.access == "write"]
+    (recovery,) = [runtime for runtime in project.runtimes if runtime.access == "read"]
+    with login(migration.role) as db:
+        db.execute("ALTER TABLE sample ENABLE ROW LEVEL SECURITY")
+        db.execute("ALTER TABLE sample FORCE ROW LEVEL SECURITY")
+        db.execute(sql.SQL("CREATE POLICY sample_migration ON sample TO {} USING (true)").format(
+            sql.Identifier(migration.role)
+        ))
+        db.execute(sql.SQL("CREATE POLICY sample_recovery ON sample FOR SELECT TO {} USING (true)").format(
+            sql.Identifier(recovery.role)
+        ))
+        db.execute(sql.SQL("GRANT SELECT, INSERT ON sample TO {}").format(sql.Identifier(writer.role)))
+        db.execute(sql.SQL("GRANT USAGE ON SEQUENCE sample_id_seq TO {}").format(sql.Identifier(writer.role)))
+        db.execute(sql.SQL("CREATE POLICY sample_writer_insert ON sample FOR INSERT TO {} WITH CHECK (true)").format(
+            sql.Identifier(writer.role)
+        ))
+        db.execute(sql.SQL("CREATE POLICY sample_writer_read ON sample FOR SELECT TO {} USING (true)").format(
+            sql.Identifier(writer.role)
+        ))
+    for runtime in (writer, recovery):
+        with login(runtime.role) as db:
+            verify_login(db, runtime)
+            assert db.execute("SELECT value FROM sample").fetchone() == (42,)
+            denied(db, "CREATE TABLE unexpected (id int)")
+            denied(db, "ALTER TABLE sample ADD COLUMN unexpected int")
+            denied(db, "UPDATE sample SET value=41")
+            denied(db, "DELETE FROM sample")
+            denied(db, "TRUNCATE sample")
+            denied(db, "SELECT sample_value()")
+            if runtime == recovery:
+                denied(db, "INSERT INTO sample(value) VALUES (43)")
+                denied(db, "SELECT nextval('sample_id_seq')")
+            else:
+                with db.transaction(force_rollback=True):
+                    db.execute("INSERT INTO sample(value) VALUES (43)")
 
 
 def restore(db, project, login):
     docker("exec", db, "createdb", "-U", "postgres", "restore_test")
-    schemas = [name for runtime in project.runtimes for name in runtime.schemas]
+    schemas = sorted({name for runtime in project.runtimes for name in runtime.schemas})
     dump = ["docker", "exec", db, "pg_dump", "-U", "postgres", "--format=custom", "postgres"]
     for name in schemas:
         dump.extend(["--schema", name])
@@ -120,6 +160,45 @@ def restore(db, project, login):
         with session(login, runtime, "restore_test") as conn:
             query = sql.SQL("SELECT value FROM {}.sample").format(sql.Identifier(runtime.schemas[0]))
             assert conn.execute(query).fetchone() == (42,)
+
+    (recovery,) = [runtime for runtime in project.runtimes if runtime.access == "read"]
+    # Superuser uses SET ROLE to exercise the recovery role's real dump permissions.
+    # The disposable restore target already contains schema and role definitions.
+    dump = [
+        "docker", "exec", db, "pg_dump", "-U", "postgres", "--role=" + recovery.role,
+        "--data-only", "--enable-row-security", "--inserts", "--schema=gemini", "postgres",
+    ]
+    recovery_data = subprocess.check_output(dump, text=True)
+    with login("postgres", "restore_test") as conn:
+        conn.execute("TRUNCATE TABLE gemini.sample RESTART IDENTITY")
+    (migration,) = [
+        runtime for runtime in project.runtimes if runtime.schemas == ("gemini",) and runtime.access == "owner"
+    ]
+    subprocess.run(
+        ["docker", "exec", "-i", "-e", "PGOPTIONS=-c role=" + migration.role, db,
+         "psql", "-U", "postgres", "-d", "restore_test", "--single-transaction", "-v", "ON_ERROR_STOP=1"],
+        input=recovery_data, text=True, stdout=subprocess.DEVNULL, check=True,
+    )
+    with login(recovery.role, "restore_test") as conn:
+        assert conn.execute("SELECT id, value FROM gemini.sample").fetchone() == (1, 42)
+
+
+def test_transition(admin, project, foreign_roles, passwords):
+    (writer,) = [runtime for runtime in project.runtimes if runtime.access == "write"]
+    with admin.transaction():
+        configure_runtime(admin, replace(writer, access="owner"), passwords[writer.password_key])
+        with as_runtime(admin, writer):
+            admin.execute("CREATE TABLE gemini.unexpected_owner (id int)")
+    try:
+        inventory(admin, project, foreign_roles)
+    except RuntimeError as error:
+        if "Objects owned by restricted role" not in str(error):
+            raise
+    else:
+        raise AssertionError("Transition would strand runtime-owned objects")
+    with admin.transaction():
+        with as_runtime(admin, writer):
+            admin.execute("DROP TABLE gemini.unexpected_owner")
 
 
 def run(environment, project):
@@ -164,18 +243,25 @@ def run(environment, project):
             legacy = project.runtimes[0]
             with login("project_admin") as admin:
                 legacy_role(admin, legacy, users[legacy.role], app)
+                if environment == "production":
+                    test_transition(admin, project, foreign_roles, passwords)
                 before = read_catalog(conn, project)
                 inventory(admin, project, foreign_roles)
                 assert read_catalog(conn, project) == before
                 reconcile(admin, project, foreign_roles, passwords)
                 after = read_catalog(conn, project)
-                assert before[0] in after
+                assert set(before).issubset(after)
                 reconcile(admin, project, foreign_roles, {
                     **passwords, legacy.password_key: secrets.token_hex(32),
                 })
                 assert read_catalog(conn, project) == after
                 inventory(admin, project, foreign_roles)
             exercise(project, conn, login)
+            with login("project_admin") as admin:
+                reconcile(admin, project, foreign_roles, passwords)
+            (writer,) = [runtime for runtime in project.runtimes if runtime.access == "write"]
+            with login(writer.role) as writer_conn:
+                denied(writer_conn, "UPDATE sample SET value=41")
             restore(db, project, login)
             print(environment, "passed isolated login, default grant and restore checks")
     finally:
