@@ -55,17 +55,6 @@ That is 4,236 MiB, or **94% of the memory pods can use**. etcd runs directly und
 not in the table. Ordinary workloads are blocked from this node, so anything placed here has to
 be allowed on purpose.
 
-## Limits
-
-- **Memory is nearly full.** In September 2026 it ran out and took the API down. Do not add a
-  service here without removing or shrinking something.
-- **The virtual disks add up to 122 GiB on a 112 GB SSD.** They only take the space they use, about
-  16 GB today, but they could outgrow the SSD. It is 65% full.
-- **The SSD is shared.** etcd is slowed down by anything else writing heavily.
-- **Wi-Fi is the only network link.**
-- **Nobody is told when it goes down.** Alerts only show on a private page, and monitoring runs
-  on this same laptop.
-
 ## Read more
 
 - [Control plane runbook](runbooks/main-control-plane.md): resizing, recovery and rollback
