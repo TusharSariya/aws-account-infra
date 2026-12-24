@@ -82,11 +82,10 @@ flowchart LR
 
 ## Known weak points
 
-- **One control plane.** If it fails, nothing at home can be reached, woken or managed until
-  it's recovered.
-- **Worker 02 holds the only local database and persistent disk.** Work that needs them can't
-  move to worker 01.
-- **The internet connection is required** to reach the outside services.
+- **One control plane node, and it is compute constrained.** It has little spare capacity, and
+  nothing takes over if it fails.
+- **Two workers do not make a quorum.** If one is lost, the other is not a majority, so a
+  database or storage replicated across them can't fail over safely.
 
 ## Read more
 
