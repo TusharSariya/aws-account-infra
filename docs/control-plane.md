@@ -36,10 +36,6 @@ Nobody needs to log in.
 
 The VM has two addresses: `10.0.0.221` for the machine and `10.0.0.231` for the Kubernetes API.
 
-The laptop is on Wi-Fi, so the VM is not plugged straight into the home network. Ubuntu
-answers for both addresses and routes the traffic to the VM. See
-[Home network](homelab-network-inventory.md) for the other addresses and Tailscale.
-
 ## What runs on it
 
 | Group | What it does | Memory reserved |
