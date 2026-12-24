@@ -1,11 +1,63 @@
-# Homelab hardware context
+# Repository rules for agents
+
+## Issues, epics and milestones
+
+Everything is tracked on the [Homelab and Apps](https://github.com/users/TusharSariya/projects/2)
+project. Each part answers one question:
+
+| Part | Question | Rule |
+| --- | --- | --- |
+| Epic | Which piece of work is this part of? | Tickets are linked as sub-issues |
+| Milestone | Which result does it help reach? | Can span epics. A ticket uses its epic's milestone |
+| Labels | What kind of work, and where? | One `type:`, plus at least one `app:` or `area:` |
+| Status and priority | Where is it, and what comes first? | Set on the project, never as labels |
+
+- **Types:** `epic`, `bug`, `feature`, `chore`, `decision`, `lab`.
+- **Apps:** `gemini-studio`, `ai-chat`, `backstage`, `calendars`, `court-booker`, `tech-digest`.
+- **Areas:** `cluster`, `power`, `queue`, `storage-backup`, `monitoring`, `security`, `ci`,
+  `hardware`, `aws`.
+- **`needs-owner`:** only the owner can move it forward, such as a purchase, an approval or
+  a hands-on step.
+- **Status:** `Backlog`, `Ready`, `In progress`, `Blocked`, `Done`. When blocked, say by what.
+- **Priority:** `Now`, `Next`, `Later`. Only the owner moves work into `Now`.
+
+### Opening a ticket
+
+1. Search open and closed issues first. Extend a matching ticket instead of adding another.
+2. Follow the templates in `.github/ISSUE_TEMPLATE/`. "Done when" lists results someone else
+   can check.
+3. Link the epic if one fits. A small fix can stand alone. Start an epic only for three or
+   more related tickets with one finish line.
+4. Leave the milestone empty for ideas and unscheduled work. Ask the owner before adding a
+   milestone or a label.
+5. Lab tickets need only `type:lab` and the parent #211.
+6. This repository is public. Keep secrets, personal data and private Studio source out of
+   issues. Gemini Studio tickets still belong here.
+
+```bash
+gh issue create --title "..." --body-file body.md \
+  --label type:feature --label area:ci --milestone "5. Faster CI"
+gh api graphql -f query='mutation($e:ID!,$t:ID!){addSubIssue(input:{issueId:$e,subIssueId:$t}){subIssue{number}}}' \
+  -f e="$(gh issue view EPIC --json id --jq .id)" -f t="$(gh issue view TICKET --json id --jq .id)"
+scripts/issue-board.sh TICKET Ready Next
+```
+
+### Working on and closing a ticket
+
+- Set `In progress` when you start, and `Blocked` as soon as you are stuck.
+- Close as completed only when every "Done when" result is met, and link the evidence.
+  If a check was skipped, say so and keep the ticket open or move it to a named ticket.
+- Close as not planned when it is superseded or no longer needed, and link what replaced it.
+- Close an epic only when its own results are met, not just because its tickets are closed.
+
+## Homelab hardware context
 
 Use these incident records when diagnosing a failed boot, RAID alert, ECC warning
 or unexplained worker reset. Check current hardware before acting. On 2026-12-22
 the operator reseated the drive in worker 01 bay 1 and reinstalled the memory
 module in worker 02 DIMM 9. Both components had previously shown faults.
 
-## Worker pool policy (operator decision, 2026-12-22)
+### Worker pool policy (operator decision, 2026-12-22)
 
 Worker 02 is the preferred service and queue host. Worker 01 is eligible for
 disposable overflow. The coordinator keys remain `secondary` for 02 and
@@ -18,7 +70,7 @@ another member dropping, new I/O errors, filesystem or node pressure, and
 controller resets. Keep normal safety gates and explicit maintenance pauses.
 Pool eligibility does not certify RAID recovery or authorize disk work.
 
-## Worker 01 (overflow, Proxmox VM 102)
+### Worker 01 (overflow, Proxmox VM 102)
 
 - IBM x3550 M4, ServeRAID M5110, eight-disk RAID 5. Enclosure 252 slot 1 is
   the bottom-left tray under bay 0 when facing this eight-bay server. Confirm
@@ -39,7 +91,7 @@ Pool eligibility does not certify RAID recovery or authorize disk work.
   controller evidence. Never force a stale member online, initialize the array
   or clear foreign configuration to silence an alert.
 
-## Worker 02 (service host, Proxmox VM 103)
+### Worker 02 (service host, Proxmox VM 103)
 
 - IBM x3650 M4. DIMM 9 on CPU 1, channel 3 previously crossed corrected ECC
   thresholds before CPU bus faults and power cycles. See

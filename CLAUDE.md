@@ -1,5 +1,7 @@
 # Repository guidance
 
+@AGENTS.md
+
 This repository manages AWS staging infrastructure, Talos/Proxmox infrastructure,
 Helm-managed cluster workloads, and a LocalStack sandbox. GCP and Azure are future
 provider namespaces, not implemented environments.
