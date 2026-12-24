@@ -12,7 +12,7 @@ jobs:
     if: contains(fromJSON(inputs.checks), 'apps-postgres') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-docker-small"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/talos-runner-setup
         with:
           docker: 'true'
@@ -21,11 +21,11 @@ jobs:
           kind: python
           toolchain: uv-python-3.14
           dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
           cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
-      - uses: azure/setup-helm@v4.3.1
+      - uses: azure/setup-helm@v5.1.0
         with:
           version: v3.19.0
       - uses: ./.github/actions/talos-build-cache
@@ -33,7 +33,7 @@ jobs:
         with:
           platform: linux/amd64
           password: ${{ secrets.NEXUS_BUILD_CACHE_PASSWORD }}
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         with:
           cache-binary: false
           buildkitd-config: ${{ steps.cache.outputs.config }}
@@ -61,7 +61,7 @@ jobs:
     if: (contains(fromJSON(inputs.checks), 'apps-charts') || contains(fromJSON(inputs.checks), 'apps-postgres') || contains(fromJSON(inputs.checks), 'apps-lifecycle')) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/talos-runner-setup
       - uses: ./.github/actions/nexus-dependency-cache
         with:
@@ -74,11 +74,11 @@ jobs:
           kind: providers
           toolchain: tofu-1.11.5
           dependencies: ${{ hashFiles('**/.terraform.lock.hcl') }}
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
           cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
-      - uses: azure/setup-helm@v4.3.1
+      - uses: azure/setup-helm@v5.1.0
         if: contains(fromJSON(inputs.checks), 'apps-charts') || contains(fromJSON(inputs.checks), 'apps-lifecycle') || contains(fromJSON(inputs.checks), 'apps-postgres-chart')
         with:
           version: v3.19.0

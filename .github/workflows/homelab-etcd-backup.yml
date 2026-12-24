@@ -18,12 +18,12 @@ jobs:
     timeout-minutes: 20
     environment: prod
     steps:
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: actions/checkout@v7
+      - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: arn:aws:iam::992382747916:role/homelab-etcd-backup
           aws-region: us-east-1
-      - uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
           use-cache: false
           oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
