@@ -103,6 +103,13 @@ Apply compares the Chat catalog (structure, ownership, privileges, default
 privileges, roles and memberships, never rows) before and after. A concurrent
 Chat schema change also trips that check, so hold Chat releases during apply.
 
+### MEGA handoff
+
+`operation=handoff-on` and `handoff-off` set `gemini.mega_ownership.handoff_initialized`
+for a cutover or its rollback. Each takes a fixed confirmation that the other
+sync worker is stopped, refuses while an ownership marker is held, and `on`
+also requires the published catalog. Repeating one changes nothing.
+
 ### Recovering from a partial apply
 
 There is no automatic rollback and nothing should be dropped to retry.

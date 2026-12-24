@@ -740,7 +740,9 @@ expires one hour after review, so have the staged objects ready first.
 
 The publication record is JSON with exactly: `version` (1), `sourceDigest`,
 `stageDigest`, `writerFenceDigest`, `recoveryProofDigest`, `rollbackProofDigest`,
-`catalogChanges`, `chats`, `images`, `jobs`. The database receipt does not store
+`catalogChanges`, `chats`, `images`, `jobs`. Set `handoff_initialized` with the
+`gemini-schema` workflow, `operation=handoff-on` after the catalog is published
+and the legacy sync Pod is gone, or `handoff-off` when a rollback asks for it. The database receipt does not store
 the writer fence, so that binding rests on the operator's record plus the
 observation that the database was empty at the freeze.
 
