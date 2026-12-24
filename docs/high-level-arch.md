@@ -46,31 +46,6 @@ own server. All three run Talos and form one Kubernetes cluster.
 | **GCP** | AI models |
 | **MEGA** | Extra file storage |
 
-## Where data lives
-
-- **Needs to work from either worker:** keep it in Supabase, AWS or MEGA.
-- **Needs a local database or disk:** keep it on worker 02. It's only available while worker 02 is on.
-- **Temporary:** either worker. Expect to lose it.
-
-## Waking a worker
-
-```mermaid
-sequenceDiagram
-  participant Client
-  participant CP as Control plane
-  participant W as Worker
-
-  Client->>CP: Request
-  CP-->>Client: Starting up, try again
-  CP->>W: Power on and start the workload
-  W-->>CP: Ready
-  Client->>CP: Retry
-  CP->>W: Pass the request through
-  W-->>Client: Response
-```
-
-An idle worker is shut down. Running work prevents sleep.
-
 ## How changes get deployed
 
 ```mermaid
