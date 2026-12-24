@@ -1067,10 +1067,12 @@ def prepare(private, summary, credentials):
             ns="homelab-platform",
         )
         if state and json.loads(state["data"]["state"])["stage"] == "complete":
-            require(
-                not portable_studio_paths(paths),
-                "Portable Studio has no release path yet; this change would not be deployed",
-            )
+            if portable_studio_paths(paths):
+                print(
+                    "This Studio release is NOT deployed by this run. After the merge, "
+                    "dispatch the cutover workflow from main with operation=update",
+                    file=sys.stderr,
+                )
         print(
             "Gemini Studio is reserved for the protected cutover; it was not synchronized",
             file=sys.stderr,

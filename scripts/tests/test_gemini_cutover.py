@@ -205,7 +205,7 @@ class Cluster:
     def idle_dispatcher(self, caps=0):
         config = self.obj("configmap", "gemini-background-jobs")
         settings = {
-            "enabled": True, "templateUID": config["metadata"]["uid"], "studioRevision": SOURCE,
+            "enabled": True, "templateUID": config["metadata"]["uid"], "studioRevision": self.gitlink,
             "templateSha256": checks.template_hashes(config),
             "maxOutstanding": {"compression": caps, "sync": caps},
         }
@@ -483,6 +483,7 @@ class Cluster:
         ]}
 
     dispatcher_works = True
+    head, gitlink = SHA, SOURCE
 
     def replicasets(self):
         """One current and one superseded ReplicaSet for every live Deployment."""
@@ -499,9 +500,11 @@ class Cluster:
     def run(self, *args, data=None, env=None):
         if args[0] == "git":
             if "rev-parse" in args:
-                return SHA.encode()
+                return self.head.encode()
             if "ls-tree" in args:
-                return f"160000 commit {SOURCE}\tapps/platform/gemini-studio".encode()
+                return f"160000 commit {self.gitlink}\tapps/platform/gemini-studio".encode()
+            if "diff" in args:
+                return b"" if args[args.index("--name-only") + 1] == self.head else b"changed"
             return b""
         assert args[0] == "kubectl", args
         words = [a for a in args[1:] if not a.startswith("--request-timeout")]
@@ -1051,13 +1054,13 @@ def test_prepare_leaves_reserved_studio_alone(tmp_path, monkeypatch):
     assert not ar.portable_studio_paths(["charts/homelab-llm-chat/values.yaml"])
 
 
-@pytest.mark.parametrize("stage,paths,refused", [
+@pytest.mark.parametrize("stage,paths,announced", [
     (None, "charts/homelab-gemini-studio/values.yaml", False),
     ("frozen", "config/environments/kubernetes/homelab/gemini-values.yaml", False),
     ("complete", "charts/homelab-llm-chat/values.yaml", False),
     ("complete", "apps/platform/gemini-studio", True),
 ])
-def test_prepare_never_synchronizes_reserved_studio(tmp_path, monkeypatch, stage, paths, refused):
+def test_prepare_never_synchronizes_reserved_studio(tmp_path, monkeypatch, capsys, stage, paths, announced):
     monkeypatch.setattr(ar, "transferred", lambda: ["gemini"])
     monkeypatch.setattr(ar, "cutover_owns_studio", lambda: True)
     monkeypatch.setattr(ar, "check_release_hold", lambda *a: None)
@@ -1079,11 +1082,8 @@ def test_prepare_never_synchronizes_reserved_studio(tmp_path, monkeypatch, stage
         return {"data": {"state": json.dumps({"stage": stage})}} if stage else None
 
     monkeypatch.setattr(ar, "kube", kube)
-    if refused:
-        with pytest.raises(ValueError, match="would not be deployed"):
-            ar.prepare(tmp_path, [], {})
-    else:
-        assert ar.prepare(tmp_path, [], {}) == []
+    assert ar.prepare(tmp_path, [], {}) == []
+    assert ("operation=update" in capsys.readouterr().err) is announced
 
 
 def test_derived_background_results_do_not_block_rollback_before_reopening(harness):
@@ -1109,6 +1109,105 @@ def test_quiesced_cutover_can_return_to_portable(harness):
     harness.drive(harness.activate)
     harness.assert_portable()
     assert not harness.cluster.obj("cronjob", "gemini-dispatcher", ns=CONTROL)["spec"]["suspend"]
+
+
+# Releases after the cutover.
+
+def merge_release(harness, digit="7"):
+    """A reviewed merge: new source, four new images and a new main revision."""
+    c = harness.cluster
+    source, c.head = digit * 40, digit * 39 + "e"
+    pins = {role: IMAGE + digit + str(n) * 63 for n, role in enumerate(PINS)}
+    values = yaml.safe_load(c.values.read_text())
+    values["portableRelease"].update(images=pins, sourceRevision=source)
+    c.values.write_text(yaml.safe_dump(values))
+    c.gitlink = harness.artifacts["sourceRevision"] = source
+    harness.environment["GITHUB_SHA"] = c.head
+    for role, pin in pins.items():
+        harness.artifacts["roles"][role] = dict.fromkeys(
+            harness.artifacts["roles"][role], pin.split("@")[1])
+    return pins
+
+
+def dispatch_update(harness):
+    try:
+        harness.cutover().update(artifacts=harness.artifacts, token="token")
+    except gc.Handoff as waiting:
+        if "already started" not in str(waiting):
+            raise
+        harness.activate()
+
+
+def assert_runs(harness, pins):
+    harness.assert_portable()
+    for name, role in gc.portable.DEPLOYMENTS.items():
+        (container,) = harness.cluster.obj(
+            "deployment", name)["spec"]["template"]["spec"]["containers"]
+        assert container["image"] == pins[role]
+    assert not harness.cluster.obj("cronjob", "gemini-dispatcher", ns=CONTROL)["spec"]["suspend"]
+
+
+def test_update_moves_portable_studio_to_the_merged_release(harness):
+    harness.complete()
+    assert "none" in harness.cutover().status()["next"]
+    pins = merge_release(harness)
+    assert "operation=update" in harness.cutover().status()["next"]
+    harness.drive(lambda: dispatch_update(harness))
+    assert_runs(harness, pins)
+    assert harness.state()["images"] == pins
+    writes = harness.cluster.writes
+    harness.cutover().update(artifacts=harness.artifacts, token="token")
+    assert harness.cluster.writes == writes
+
+
+def test_update_survives_an_interruption_at_every_write(harness):
+    harness.complete()
+    c = harness.cluster
+    for step in range(1, 60):
+        pins = merge_release(harness, "789"[step % 3])
+        before = c.writes
+        c.fail_at = before + step
+        harness.drive(lambda: dispatch_update(harness))
+        assert_runs(harness, pins)
+        if c.fail_at is not None:
+            c.fail_at = None
+            break
+    else:
+        raise AssertionError("never ran without an interruption")
+    assert step > 10
+
+
+def test_update_replaces_a_release_that_does_not_start(harness):
+    harness.complete()
+    merge_release(harness)
+    broken = harness.cutover()
+    broken.demand_web = lambda: False
+    with pytest.raises(ValueError, match="did not become ready"):
+        broken.update(artifacts=harness.artifacts, token="token")
+    assert harness.cluster.obj("service", "gemini-gateway")["spec"]["selector"] == gc.CLOSED
+    pins = merge_release(harness, "8")
+    harness.drive(lambda: dispatch_update(harness))
+    assert_runs(harness, pins)
+
+
+def test_update_refuses_before_closing_studio(harness):
+    with pytest.raises(ValueError, match="No cutover exists"):
+        harness.cutover().update(artifacts=harness.artifacts, token="token")
+    harness.drive(harness.freeze, stop_at_publication=True)
+    merge_release(harness)
+    with pytest.raises(ValueError, match="Only a finished cutover"):
+        harness.cutover().update(artifacts=harness.artifacts, token="token")
+
+
+def test_update_checks_the_build_receipt_while_studio_serves(harness):
+    harness.complete()
+    merge_release(harness)
+    writes = harness.cluster.writes
+    for artifacts in (None, {**harness.artifacts, "sourceRevision": SOURCE}):
+        with pytest.raises(ValueError):
+            harness.cutover().update(artifacts=artifacts, token="token")
+    assert harness.cluster.writes == writes
+    assert harness.cluster.obj("service", "gemini-gateway")["spec"]["selector"] == gc.OPEN
 
 
 # Legacy full backup.

@@ -8,7 +8,8 @@ metadata:
   annotations:
     helm.sh/resource-policy: keep
 spec:
-  capacity: {storage: 512Mi}
+  # Nominal: the disk area is 512 MiB, but the namespace refuses smaller claims.
+  capacity: {storage: 1Gi}
   volumeMode: Filesystem
   accessModes: [ReadWriteOnce]
   persistentVolumeReclaimPolicy: Retain
