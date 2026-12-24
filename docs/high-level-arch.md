@@ -64,7 +64,7 @@ flowchart LR
 
 ## Read more
 
-- [Network inventory](homelab-network-inventory.md)
+- [Home network](homelab-network-inventory.md)
 - [Control plane](runbooks/main-control-plane.md)
 - [Sleep, wake and power](runbooks/automatic-server-power.md)
 - [Queueing and priorities](homelab-kueue.md)
