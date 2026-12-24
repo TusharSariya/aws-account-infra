@@ -13,11 +13,19 @@ fullBackup:
   incremental: true
   recipient: "age12r4q4rggvjk2rdqjlx6dkcgrqnyc3h6h02eel3wnddesx3hgavjqezdwmk"
   maxBytes: "1700000000"
-  sourceRevision: 632b4952cd07e91a02b83c2dab418fcf92bce1f2
+  sourceRevision: c55d2177f54a1deb32c5aec187ef989551125cfa
   infrastructureRevision: 97de095f4ae9e9f95072a4e881171cedd1b13284
-  configRevision: 205b1b80a81850eff72c4354cddb35e663375ef572520e155a6a6537a9ee8610
-sourceRevision: 632b4952cd07e91a02b83c2dab418fcf92bce1f2
+  configRevision: 9f11a265fce58ed845781c645c7c2bd86091b68ee6b271039f1f4a5cc5dec345
+sourceRevision: c55d2177f54a1deb32c5aec187ef989551125cfa
 images:
-  web: ghcr.io/tusharsariya/gemini-studio@sha256:b5cd720f15ceb62a07e687332316e26c9e392187025c67daa3fe79342a4222dd
-  compression: ghcr.io/tusharsariya/gemini-studio@sha256:4364895737d2e32ea3479e90ea90d7d9bbf3f40fc1fc36ae99ac5156c19576a2
-  sync: ghcr.io/tusharsariya/gemini-studio@sha256:9910a68b67481c05d848528312bc50fb9f43a144711823578f587702c9099cda
+  web: ghcr.io/tusharsariya/gemini-studio@sha256:060307e7c79ea1ba896317516628df2fe21fa60a0aa4f5e8363566f2ebe8f70c
+  compression: ghcr.io/tusharsariya/gemini-studio@sha256:669ec22c6d328bcc7c67886db65767d50e38ed090fc95b2a9e6515598e9f77cb
+  sync: ghcr.io/tusharsariya/gemini-studio@sha256:b36bd83b9927ee42f44aea0d62ef39358fd7e77e7257391be76a5e5cdc9aa717
+# Candidate for the portable switch. It renders only when portable is true.
+portableRelease:
+  sourceRevision: c55d2177f54a1deb32c5aec187ef989551125cfa
+  images:
+    web: ghcr.io/tusharsariya/gemini-studio@sha256:ea7e5bcdf988b41ba90720094b1ccd9f7938733e6bc142a54619a07113876f21
+    generation: ghcr.io/tusharsariya/gemini-studio@sha256:fc36e9dd7434b31679e151e19296dc79cfd8d0344da951535990b3ced9e3deed
+    compression: ghcr.io/tusharsariya/gemini-studio@sha256:5b396f9dc0268c2e6a8de3184dc2698aa7dccfac3a1a2a2f52fc16bd385471cf
+    sync: ghcr.io/tusharsariya/gemini-studio@sha256:d63a66f5160f2f3848a4447452979404c230b6c7b9a99d0da0c6dafd783aa68d
