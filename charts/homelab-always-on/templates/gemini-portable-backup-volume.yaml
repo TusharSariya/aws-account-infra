@@ -1,0 +1,25 @@
+{{- if .Values.geminiPortableBackupVolume.enabled }}
+{{- /* Budget ledger of the Studio portable backup. Argo CD's Studio project
+cannot own a PersistentVolume, so it lives with the other laptop volumes. */}}
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: laptop-gemini-portable-backup
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  capacity: {storage: 512Mi}
+  volumeMode: Filesystem
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: laptop-local-retain
+  local: {path: /var/mnt/gemini-portable-backup}
+  claimRef: {namespace: homelab-services, name: gemini-portable-backup-ledger}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [talos-cp-01]
+{{- end }}

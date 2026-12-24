@@ -621,3 +621,45 @@ def assert_backup_monitor(docs):
         "ports": [{"port": 8080, "protocol": "TCP"}],
     }]
     assert [port["port"] for rule in policy["egress"] for port in rule["ports"]] == [53, 53, 443]
+
+
+def test_portable_backup_is_disabled_by_default_and_changes_no_studio_object():
+    base = render(**portable_values())
+    assert not any("portable-backup" in name for _, name in base)
+    enabled = render(**portable_values(), portableBackup={
+        "enabled": True,
+        "image": "ghcr.io/tusharsariya/gemini-studio@sha256:" + "a" * 64,
+        "recipient": "age1" + "q" * 58,
+    })
+    added = {key for key in enabled if key not in base}
+    assert added == {
+        (kind, "gemini-portable-backup")
+        for kind in ("Deployment", "Service", "NetworkPolicy")
+    } | {("PersistentVolumeClaim", "gemini-portable-backup-ledger")}
+    assert {key: enabled[key] for key in base} == base
+
+    pod = enabled["Deployment", "gemini-portable-backup"]["spec"]["template"]["spec"]
+    # It runs on the always-on node, so it never needs a worker to wake.
+    assert pod["nodeSelector"] == {"node-role.kubernetes.io/control-plane": ""}
+    assert not pod["automountServiceAccountToken"]
+    assert pod["securityContext"]["fsGroupChangePolicy"] == "OnRootMismatch"
+    assert "kueue" not in str(enabled["Deployment", "gemini-portable-backup"])
+    assert "gemini-portable-backup" not in str([enabled[key] for key in base])
+    claim = enabled["PersistentVolumeClaim", "gemini-portable-backup-ledger"]
+    assert claim["metadata"]["annotations"]["argocd.argoproj.io/sync-options"] == "Prune=false,Delete=false"
+
+
+@pytest.mark.parametrize("change", (
+    {"image": "ghcr.io/tusharsariya/gemini-studio:latest"},
+    {"recipient": ""},
+))
+def test_portable_backup_rejects_unpinned_or_unkeyed_releases(change):
+    backup = {
+        "enabled": True,
+        "image": "ghcr.io/tusharsariya/gemini-studio@sha256:" + "a" * 64,
+        "recipient": "age1" + "q" * 58,
+    }
+    with pytest.raises(subprocess.CalledProcessError):
+        render(**portable_values(), portableBackup={**backup, **change})
+    with pytest.raises(subprocess.CalledProcessError):
+        render(enabled=True, portableBackup=backup)

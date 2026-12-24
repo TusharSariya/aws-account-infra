@@ -53,3 +53,6 @@ geminiDispatcher:
     compression: 2
     sync: 1
   potentialProfiles: {}
+# Enable after the gemini-portable-backup Talos user volume is mounted.
+geminiPortableBackupVolume:
+  enabled: false

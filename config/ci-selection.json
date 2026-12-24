@@ -85,6 +85,11 @@
     ".github/workflows/gemini-credentials.yml",
     "scripts/gemini-credential-delivery.py",
     "scripts/tests/test_gemini_credential_delivery.py",
+    ".github/workflows/gemini-release-secrets.yml",
+    "scripts/gemini-database-delivery.py",
+    "scripts/tests/test_gemini_database_delivery.py",
+    "platform/databases/bootstrap.py",
+    "charts/homelab-gemini-studio/templates/portable-backup.yaml",
     ".github/workflows/homelab-etcd-backup.yml"
   ],
   "config-shell": [

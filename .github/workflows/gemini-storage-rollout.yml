@@ -45,6 +45,7 @@ jobs:
           REVIEWED_DIGEST: ${{ inputs.reviewed_digest }}
           GEMINI_ACTIVE_STORAGE: ${{ secrets.GEMINI_ACTIVE_STORAGE }}
           GEMINI_CATALOG_BACKUP: ${{ secrets.GEMINI_CATALOG_BACKUP }}
+          GEMINI_PORTABLE_BACKUP: ${{ secrets.GEMINI_PORTABLE_BACKUP }}
         run: |
           set -o pipefail
           python3 scripts/gemini-active-storage.py protected-rollout \
