@@ -470,11 +470,25 @@ class Cluster:
                 "kind": "Pod", "namespace": NS, "name": pod["metadata"]["name"],
                 "uid": pod["metadata"]["uid"]}}]}]}
         label = args[args.index("-l") + 1].split("=") if "-l" in args else None
+        if kind == "replicasets":
+            return {"items": self.replicasets()}
         return {"items": [
             copy.deepcopy(o) for (n, k, _), o in self.objects.items()
             if k == kind and ("-A" in args or n == ns)
             and (not label or o["metadata"].get("labels", {}).get(label[0]) == label[1])
         ]}
+
+    def replicasets(self):
+        """One current and one superseded ReplicaSet for every live Deployment."""
+        return [
+            {"metadata": {
+                "name": f"{name}-{revision}", "uid": f"{name}-{revision}-uid",
+                "annotations": {"deployment.kubernetes.io/revision": revision},
+                "ownerReferences": [{"controller": True, "uid": o["metadata"].setdefault("uid", name + "-uid")}],
+            }}
+            for (n, k, name), o in self.objects.items() if (n, k) == (NS, "deployment")
+            for revision in ("9", "10")
+        ]
 
     def run(self, *args, data=None, env=None):
         if args[0] == "git":
@@ -496,6 +510,14 @@ class Cluster:
             user = next(a for a in words if a.startswith("--as=")).split(":")[-1]
             if ("dry-run", user, None) in self.denied:
                 raise ValueError("admission denied")
+            if data and (obj := json.loads(data))["kind"] == "Pod":
+                (owner,) = obj["metadata"]["ownerReferences"]
+                # Kueue refuses a Pod whose owner it cannot look up.
+                if (owner["name"], owner["uid"]) not in {
+                    (r["metadata"]["name"], r["metadata"]["uid"]) for r in self.replicasets()
+                }:
+                    raise ValueError("ReplicaSet not found")
+                self.pod_owners = [*getattr(self, "pod_owners", []), owner["name"]]
             return b""
         if words[0] == "apply":
             return self.write("apply role", lambda: b"")
@@ -723,6 +745,8 @@ def test_preflight_passes_and_flags_unrun_database_probe(harness):
         harness.cutover(), values_path=harness.cluster.values,
         artifacts=harness.artifacts, token="token")
     assert checks.failures(results) == []
+    # Only Studio web is live before the switch, and its newest ReplicaSet owns the Pod.
+    assert harness.cluster.pod_owners == ["gemini-studio-10"]
     skipped = checks.failures(checks.preflight(
         harness.cutover(), values_path=harness.cluster.values,
         artifacts=harness.artifacts, database_probe=False))

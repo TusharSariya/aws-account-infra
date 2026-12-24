@@ -27,6 +27,7 @@ ARGOCD = "system:serviceaccount:argocd:argocd-application-controller"
 GATEWAY_SA = "system:serviceaccount:homelab-services:gemini-gateway"
 DISPATCHER_SA = "system:serviceaccount:homelab-platform:gemini-dispatcher"
 REPLICASET = "system:serviceaccount:kube-system:replicaset-controller"
+DEPLOYMENT = "system:serviceaccount:kube-system:deployment-controller"
 ROLES = ("compression", "sync")
 NAMES = ("gemini-studio", "gemini-generation", "gemini-sync-owner")
 
@@ -510,8 +511,57 @@ def dry_run(cutover, user, obj):
     )
 
 
-def pod_from(deployment):
-    """The Pod shape the ReplicaSet controller submits to admission."""
+def controller_reference(kind, obj):
+    return {
+        "apiVersion": "apps/v1", "kind": kind, "name": obj["metadata"]["name"],
+        "uid": obj["metadata"]["uid"], "controller": True,
+    }
+
+
+def live_replicaset(cutover, name):
+    """The newest ReplicaSet of a live Deployment, or None before its first sync."""
+    deployment = cutover.get("deployment", name)
+    if not deployment:
+        return None
+    owned = [
+        item for item in cutover.kube("get", "replicasets")["items"]
+        if any(
+            owner.get("controller") and owner["uid"] == deployment["metadata"]["uid"]
+            for owner in item["metadata"].get("ownerReferences", [])
+        )
+    ]
+    return max(
+        owned, default=None,
+        key=lambda item: int(item["metadata"]["annotations"]["deployment.kubernetes.io/revision"]),
+    )
+
+
+def replicaset_from(deployment):
+    """The ReplicaSet shape the Deployment controller submits to admission."""
+    template = copy.deepcopy(deployment["spec"]["template"])
+    app = deployment["metadata"]["name"]
+    template["metadata"]["labels"]["pod-template-hash"] = "preflight"
+    return {
+        "apiVersion": "apps/v1", "kind": "ReplicaSet",
+        "metadata": {
+            "name": app + "-preflight", "namespace": NS,
+            "labels": template["metadata"]["labels"],
+            "ownerReferences": [controller_reference(
+                "Deployment", {"metadata": {"name": app, "uid": str(uuid.uuid4())}},
+            )],
+        },
+        "spec": {
+            "replicas": 1, "template": template,
+            "selector": {"matchLabels": {"app": app, "pod-template-hash": "preflight"}},
+        },
+    }
+
+
+def pod_from(deployment, replicaset):
+    """The Pod shape the ReplicaSet controller submits to admission.
+
+    Kueue looks the owner up, so the ReplicaSet must exist.
+    """
     template = deployment["spec"]["template"]
     app = deployment["metadata"]["name"]
     spec = copy.deepcopy(template["spec"])
@@ -522,10 +572,7 @@ def pod_from(deployment):
         "metadata": {
             "name": app + "-preflight", "namespace": NS,
             "labels": template["metadata"]["labels"],
-            "ownerReferences": [{
-                "apiVersion": "apps/v1", "kind": "ReplicaSet", "name": app + "-preflight",
-                "uid": str(uuid.uuid4()), "controller": True,
-            }],
+            "ownerReferences": [controller_reference("ReplicaSet", replicaset)],
         },
         "spec": spec,
     }
@@ -572,7 +619,9 @@ def dry_run_startup(cutover):
             "--dry-run=server", "--as=" + COORDINATOR, "--type=json", "-p",
             json.dumps(start_patch(deployment)), "-o", "name",
         )
-        dry_run(cutover, REPLICASET, pod_from(deployment))
+        replicaset = live_replicaset(cutover, name)
+        require(replicaset, name + " has no ReplicaSet yet")
+        dry_run(cutover, REPLICASET, pod_from(deployment, replicaset))
 
 
 def dry_run_jobs(cutover, config):
@@ -762,7 +811,13 @@ def preflight(cutover, *, values_path, artifacts, token="", database_probe=True)
     for name in NAMES:
         def admission(name=name):
             require("docs" in context, "The portable render failed")
-            dry_run(cutover, REPLICASET, pod_from(context["docs"]["Deployment", name]))
+            deployment = context["docs"]["Deployment", name]
+            dry_run(cutover, DEPLOYMENT, replicaset_from(deployment))
+            # A role that was never synced has no owner for its Pod to name. The
+            # activation repeats the Pod check once the stopped objects exist.
+            replicaset = live_replicaset(cutover, name)
+            if replicaset:
+                dry_run(cutover, REPLICASET, pod_from(deployment, replicaset))
         check("admission dry run " + name, admission)
 
     def background():
