@@ -336,7 +336,11 @@ def render(full_backup=None):
             {
                 "apiGroups": [""],
                 "resources": ["services"],
-                "resourceNames": ["gemini-backup-monitor", "gemini-portable-backup", "retained-queue-metrics"]
+                "resourceNames": [
+                    "gemini-backup-monitor",
+                    "gemini-portable-backup",
+                    "retained-queue-metrics",
+                ]
                 + (["gemini-studio"] if full_backup else []),
                 "verbs": ["list", "watch"],
             },
