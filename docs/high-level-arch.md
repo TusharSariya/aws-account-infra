@@ -67,6 +67,6 @@ flowchart LR
 - [Home network](homelab-network-inventory.md)
 - [Control plane](control-plane.md)
 - [Sleep, wake and power](runbooks/automatic-server-power.md)
-- [Queueing and priorities](homelab-kueue.md)
+- [How jobs run](jobs.md)
 - [Who owns which part of the code](runbooks/main-cluster-iac.md)
 - [Recovery plan](plans/homelab-recovery.md)
