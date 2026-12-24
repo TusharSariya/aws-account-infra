@@ -51,10 +51,10 @@ geminiDispatcher:
     - name: ghcr-read
   # UID of ConfigMap homelab-services/gemini-background-jobs, created by operation=stage.
   templateUID: "ddcbcbc5-f2b8-42ab-8418-3ddbc6e717d1"
-  studioRevision: ffd58fb911b0499c8b36d3f41165d78894318a5d
+  studioRevision: e5ada1566467ac21dcfc1948f4f255f06b3fe141
   templateSha256:
-    compression: e30f397449ad274ec608cb50d19a14aa3127ca553e1d708e6f265267e796030a
-    sync: 333b5dbe62f21a3e89dccdca87f6c3bdc45d6f439680c79d52bf3cdbdef8b19f
+    compression: bd8bb9df8a199ee2b2cc5603d1d77e0e4f186b12231c7d9614766191af1a2010
+    sync: e907ea068239c99282aca363f1283037d0f8d9c357cbec0c14f7b72ed948bbdd
   maxOutstanding:
     compression: 2
     sync: 1
