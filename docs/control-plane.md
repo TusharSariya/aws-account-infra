@@ -55,15 +55,6 @@ That is 4,236 MiB, or **94% of the memory pods can use**. etcd runs directly und
 not in the table. Ordinary workloads are blocked from this node, so anything placed here has to
 be allowed on purpose.
 
-## Why it is built this way
-
-| Choice | Reason | Cost |
-| --- | --- | --- |
-| A laptop | Uses little power, so both servers can sleep | Old, slow and only 8 GB of memory |
-| Ubuntu underneath | Handles Wi-Fi and runs the VM | One more system to update |
-| Talos in a VM | The control plane moved here from a server with its identity and data intact | Memory is split between two systems |
-| One control plane node | There is only one always-on machine | No failover |
-
 ## Limits
 
 - **Memory is nearly full.** In September 2026 it ran out and took the API down. Do not add a
