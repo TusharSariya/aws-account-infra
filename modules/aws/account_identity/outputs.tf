@@ -41,18 +41,3 @@ output "github_sdk_stable_role_arn" {
   value       = aws_iam_role.github_sdk_stable.arn
   description = "role-to-assume for SDK stable publishes (GitHub Environment sdk)."
 }
-
-output "ecr_pull_trust_anchor_arn" {
-  value       = one(aws_rolesanywhere_trust_anchor.ecr_pull[*].arn)
-  description = "Roles Anywhere trust anchor ARN (CA registered for the homelab ECR-pull identity). null until a CA cert is supplied."
-}
-
-output "ecr_pull_profile_arn" {
-  value       = one(aws_rolesanywhere_profile.ecr_pull[*].arn)
-  description = "Roles Anywhere profile ARN the node's aws_signing_helper requests against. null until a CA cert is supplied."
-}
-
-output "ecr_pull_role_arn" {
-  value       = one(aws_iam_role.ecr_pull[*].arn)
-  description = "IAM role the homelab nodes assume via Roles Anywhere to pull ECR images. null until a CA cert is supplied."
-}
