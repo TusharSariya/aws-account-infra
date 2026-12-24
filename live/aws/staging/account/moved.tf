@@ -127,26 +127,6 @@ moved {
   to   = module.identity.aws_iam_role_policy.github_sdk_stable
 }
 
-moved {
-  from = aws_rolesanywhere_trust_anchor.ecr_pull
-  to   = module.identity.aws_rolesanywhere_trust_anchor.ecr_pull
-}
-
-moved {
-  from = aws_iam_role.ecr_pull
-  to   = module.identity.aws_iam_role.ecr_pull
-}
-
-moved {
-  from = aws_iam_role_policy.ecr_pull
-  to   = module.identity.aws_iam_role_policy.ecr_pull
-}
-
-moved {
-  from = aws_rolesanywhere_profile.ecr_pull
-  to   = module.identity.aws_rolesanywhere_profile.ecr_pull
-}
-
 # --- governance ---
 moved {
   from = aws_s3_account_public_access_block.this

@@ -7,13 +7,12 @@ module "artifacts" {
 module "identity" {
   source = "../../../../modules/aws/account_identity"
 
-  aws_account_id             = var.aws_account_id
-  region                     = var.region
-  github_owner               = var.github_owner
-  github_repo                = var.github_repo
-  state_bucket_name          = var.state_bucket_name
-  lock_table_name            = var.lock_table_name
-  homelab_ca_certificate_pem = var.homelab_ca_certificate_pem
+  aws_account_id    = var.aws_account_id
+  region            = var.region
+  github_owner      = var.github_owner
+  github_repo       = var.github_repo
+  state_bucket_name = var.state_bucket_name
+  lock_table_name   = var.lock_table_name
 
   codeartifact_domain_arn       = module.artifacts.domain_arn
   codeartifact_domain_name      = module.artifacts.domain_name
