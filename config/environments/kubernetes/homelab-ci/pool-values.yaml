@@ -24,9 +24,9 @@ queues:
   - {namespace: homelab-jobs, name: argo}
   - {namespace: homelab-services, name: homelab-interactive}
   - {namespace: homelab-services, name: homelab-background}
-# Keep Gemini native Job submissions closed until the producer rollout is reviewed.
+# Admits only Jobs from the Gemini dispatcher that match its admission policy.
 geminiJobs:
-  enabled: false
+  enabled: true
 # Durable upper bounds, reviewed separately from live safe quotas. Node
 # allocatable already excludes kubelet reservations and eviction headroom.
 # The coordinator further bounds admission by measured storage, desired
