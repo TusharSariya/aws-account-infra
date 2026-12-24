@@ -10,7 +10,6 @@ import os
 import sys
 
 import psycopg
-
 from bootstrap import ORG, PROJECTS, api, check_project, connect
 from gemini_schema import MIGRATION_LOCK, Refused, read_ledger, roles_of
 
