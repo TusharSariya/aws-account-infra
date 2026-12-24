@@ -443,7 +443,8 @@ def test_monitoring_opens_the_studio_scrape_only_with_full_backup():
     role = "ClusterRole", "main-node-metrics"
     assert on[role]["rules"][-1] == {
         "apiGroups": [""], "resources": ["services"], "verbs": ["list", "watch"],
-        "resourceNames": ["gemini-backup-monitor", "retained-queue-metrics", "gemini-studio"],
+        "resourceNames": ["gemini-backup-monitor", "gemini-portable-backup", "retained-queue-metrics",
+                          "gemini-studio"],
     }
     # The committed manifests follow the committed Gemini values.
     assert module["full_backup_enabled"]() is yaml.safe_load(VALUES.read_text())["fullBackup"]["enabled"]

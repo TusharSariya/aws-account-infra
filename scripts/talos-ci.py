@@ -110,16 +110,14 @@ def guard_storage_config(configs):
             ('power-coordinator', 'dns', '512MiB', '1GiB'),
             ('prometheus', 'metrics', '12GiB', '12GiB'),
             ('grafana', 'metrics', '3GiB', '3GiB'),
-            ('alertmanager', 'metrics', '2GiB', '2GiB')]:
+            ('alertmanager', 'metrics', '2GiB', '2GiB'),
+            ('gemini-portable-backup', 'dns', '512MiB', '512MiB')]:
         selector = laptop['provisioning']['diskSelector']['match'].replace('homelab-dns', 'homelab-' + disk)
         retained.append({**laptop, 'name': name,
                          'provisioning': {'diskSelector': {'match': selector},
                                           'minSize': minimum, 'maxSize': maximum}})
-    # Ledger of the Studio portable backup. Optional until its activation is complete.
-    backup = {**laptop, 'name': 'gemini-portable-backup',
-              'provisioning': {**laptop['provisioning'], 'minSize': '512MiB', 'maxSize': '512MiB'}}
     expected_by_node = {'talos-worker-01': [[expected]], 'talos-worker-02': [[expected]],
-                        'talos-cp-01': [retained, [*retained, backup]]}
+                        'talos-cp-01': [retained]}
     for name, config in configs.items():
         docs = list(yaml.safe_load_all(config))
         if name in {'talos-worker-01', 'talos-worker-02'} and docs[0].get('machine', {}).get('sysctls', {}).get('user.max_user_namespaces') != '11255':

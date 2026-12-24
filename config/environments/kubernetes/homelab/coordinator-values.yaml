@@ -62,3 +62,6 @@ geminiDispatcher:
   potentialProfiles:
     talos-worker-01: {cpu: "37950m", memory: "114688000Ki", ephemeral-storage: "306828856017", pods: "110"}
     talos-worker-02: {cpu: "37950m", memory: "98201600Ki", ephemeral-storage: "1157142799697", pods: "110"}
+# Budget ledger of the Studio portable backup, on the laptop's DNS disk.
+geminiPortableBackupVolume:
+  enabled: true

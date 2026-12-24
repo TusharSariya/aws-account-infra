@@ -131,13 +131,12 @@ Activation, each step reviewed on its own:
    storage rollout. Keep it set afterwards.
 2. Deliver `portable-writer`, `portable-verifier`, `backup-database`,
    `backup-custody` and `image-pull`.
-3. Add `platform/main-control-plane/portable-backup-volume.yaml` to the control
-   plane's machine configuration, extend the storage guard in
-   `scripts/talos-ci.py` to expect it, confirm the DNS disk has 512 MiB free,
-   then set `geminiPortableBackupVolume.enabled` in the always-on release.
+3. The `gemini-portable-backup` volume is in the control plane's Talos patch and
+   the storage guard requires it. Its PersistentVolume belongs to the always-on
+   release through `geminiPortableBackupVolume.enabled`.
 4. Confirm the control plane has 768 MiB of memory headroom.
-5. Allow the four new objects in the Argo CD release checks and add the scrape
-   job and alerts, then set `portableBackup.enabled`, the image digest and the
+5. The scrape job and alerts are part of main-cluster monitoring. Allow the four
+   new objects in the Argo CD release checks, then set `portableBackup.enabled`, the image digest and the
    public recovery recipient.
 6. Initialize the ledger once inside the Pod, run one capture, and restore it
    with the offline identity before relying on it.

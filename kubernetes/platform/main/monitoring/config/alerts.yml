@@ -40,6 +40,24 @@ groups:
         for: 5m
         labels: {severity: critical}
         annotations: {summary: 'Gemini backup monitoring is unreachable or no longer polling'}
+      - alert: GeminiPortableBackupUnhealthy
+        expr: gemini_portable_backup_healthy{job="gemini-portable-backup"} == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: 'Gemini Studio database backup is stale, failed, or could not be verified'}
+      # The process checks hourly. No target at all means its Service is gone.
+      - alert: GeminiPortableBackupUnavailable
+        expr: |
+          (up{job="gemini-portable-backup"} == 0)
+          or
+          (time() - gemini_portable_backup_checked_timestamp_seconds{job="gemini-portable-backup"} > 10800)
+          or
+          (up{job="gemini-portable-backup"} == 1 unless on(instance) gemini_portable_backup_checked_timestamp_seconds{job="gemini-portable-backup"})
+          or
+          absent(up{job="gemini-portable-backup"})
+        for: 15m
+        labels: {severity: critical}
+        annotations: {summary: 'Gemini Studio database backup is unreachable or no longer checking'}
       - alert: RetainedQueueAgingTargetMissed
         expr: |
           homelab_kueue_oldest_wait_seconds{job="retained-queue",stage="eligible_unreserved"}

@@ -42,6 +42,18 @@ scrape_configs:
       - source_labels: [__meta_kubernetes_service_port_name]
         regex: metrics
         action: keep
+  - job_name: gemini-portable-backup
+    kubernetes_sd_configs:
+      - role: service
+        namespaces:
+          names: [homelab-services]
+        selectors:
+          - role: service
+            field: metadata.name=gemini-portable-backup
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_port_name]
+        regex: metrics
+        action: keep
   - job_name: retained-queue
     kubernetes_sd_configs:
       - role: service

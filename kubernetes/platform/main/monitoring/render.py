@@ -336,7 +336,7 @@ def render(full_backup=None):
             {
                 "apiGroups": [""],
                 "resources": ["services"],
-                "resourceNames": ["gemini-backup-monitor", "retained-queue-metrics"]
+                "resourceNames": ["gemini-backup-monitor", "gemini-portable-backup", "retained-queue-metrics"]
                 + (["gemini-studio"] if full_backup else []),
                 "verbs": ["list", "watch"],
             },
@@ -408,6 +408,12 @@ def render(full_backup=None):
             "gemini-backup-metrics-egress",
             "homelab-services",
             "gemini-backup-monitor",
+            8080,
+        ),
+        (
+            "gemini-portable-backup-metrics-egress",
+            "homelab-services",
+            "gemini-portable-backup",
             8080,
         ),
         (
