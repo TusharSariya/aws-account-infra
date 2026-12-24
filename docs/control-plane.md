@@ -3,37 +3,6 @@
 How the always-on part of the homelab is built. Checked against the running system on
 2026-12-24. For the whole system, see [High-level architecture](high-level-arch.md).
 
-## What it is for
-
-The control plane is the only part that never sleeps. It has to:
-
-- Run the Kubernetes API and remember everything that should be running.
-- Accept app requests while the workers sleep, then wake the right one.
-- Give private access over Tailscale.
-- Keep monitoring and deployments working when both workers are off.
-
-Heavy work belongs on the workers.
-
-## The layers
-
-```mermaid
-flowchart TB
-  subgraph laptop["Laptop, running Ubuntu"]
-    wifi["Wi-Fi and routing"]
-    subgraph vm["VM talos-cp-01, running Talos"]
-      core["Kubernetes API and etcd"]
-      pods["Platform pods"]
-    end
-  end
-  wifi --- vm
-```
-
-| Layer | Job | Managed by |
-| --- | --- | --- |
-| **Laptop** | Power, Wi-Fi, disk, starting the VM | Hand-run scripts in `platform/main-control-plane/` |
-| **Talos VM** | Runs Kubernetes and nothing else | GitHub Actions, from `config/environments/proxmox/homelab/talos/` |
-| **Pods** | The platform services | Argo CD, OpenTofu and Helm |
-
 ## The laptop
 
 | Part | Value |
