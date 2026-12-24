@@ -55,22 +55,6 @@ That is 4,236 MiB, or **94% of the memory pods can use**. etcd runs directly und
 not in the table. Ordinary workloads are blocked from this node, so anything placed here has to
 be allowed on purpose.
 
-## If it fails
-
-| Failure | Effect |
-| --- | --- |
-| A pod crashes | Kubernetes restarts it |
-| The VM process crashes | It stays down until someone restarts it. The service does not restart itself |
-| The laptop reboots | Everything comes back by itself, with a short outage |
-| The laptop or its SSD dies | The control plane must be rebuilt from backup |
-
-While it is down, apps cannot be opened over Tailscale, workers are not woken or put to sleep,
-nothing can be deployed, and cluster DNS stops. Work already running on a worker is not stopped
-straight away, but anything that needs DNS will fail.
-
-**Backup:** etcd is copied to S3 every day. The services and monitoring disks are not in that
-copy. A full recovery has [never been rehearsed](plans/homelab-recovery.md).
-
 ## Why it is built this way
 
 | Choice | Reason | Cost |
