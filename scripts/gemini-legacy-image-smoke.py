@@ -33,16 +33,16 @@ PROBE_PHASES = (
 PROBE = ROOT / "gemini-legacy-image-smoke.cjs"
 CONTROL_PLANE = "talos-cp-01"
 CONTROL_ROLE = "node-role.kubernetes.io/control-plane"
-SOURCE = "632b4952cd07e91a02b83c2dab418fcf92bce1f2"
-PUBLICATION = "51442878164"
+SOURCE = "c55d2177f54a1deb32c5aec187ef989551125cfa"
+PUBLICATION = "51485085041"
 PACKAGE = "ghcr.io/tusharsariya/gemini-studio@sha256:"
 IMAGES = {
     "sync": PACKAGE
-    + "9910a68b67481c05d848528312bc50fb9f43a144711823578f587702c9099cda",
+    + "b36bd83b9927ee42f44aea0d62ef39358fd7e77e7257391be76a5e5cdc9aa717",
     "compression": PACKAGE
-    + "4364895737d2e32ea3479e90ea90d7d9bbf3f40fc1fc36ae99ac5156c19576a2",
+    + "669ec22c6d328bcc7c67886db65767d50e38ed090fc95b2a9e6515598e9f77cb",
     "monitor": PACKAGE
-    + "b5cd720f15ceb62a07e687332316e26c9e392187025c67daa3fe79342a4222dd",
+    + "060307e7c79ea1ba896317516628df2fe21fa60a0aa4f5e8363566f2ebe8f70c",
 }
 NODE_ROLES = {
     **{worker: ("sync", "compression") for worker in CANARY["WORKERS"]},
