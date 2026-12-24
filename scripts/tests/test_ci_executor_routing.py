@@ -27,6 +27,8 @@ CIRCULAR = {
     ('gemini-physical-database-canary', 'proof'),
     ('gemini-legacy-image-smoke', 'smoke'),
     ('gemini-recovery-ledger-init', 'ledger'),
+    # Fences Studio and must keep working while worker admission is affected.
+    ('gemini-portable-cutover', 'cutover'),
     ('kueue-physical-headroom', 'smoke'),
     ('gemini-physical-storage-canary', 'registry'),
     # Mutate the cluster, nodes or admission path that ARC runners depend on.

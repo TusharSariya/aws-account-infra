@@ -1,0 +1,74 @@
+name: Protected Gemini Studio portable cutover
+
+# Every mutating operation is refused unless the reviewed switch in
+# config/environments/kubernetes/homelab/gemini-cutover.yaml is enabled.
+# Runbook: docs/runbooks/gemini-studio.md
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: preflight and status change no workload
+        type: choice
+        options: [preflight, status, stage, freeze, activate, quiesce, rollback]
+        default: preflight
+
+permissions: {}
+jobs:
+  cutover:
+    if: github.repository == 'TusharSariya/aws-account-infra' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.event.repository.fork == false
+    runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
+    timeout-minutes: 90
+    environment: prod
+    concurrency:
+      group: tofu-apply
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          tailscale: 'true'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.19.0
+      - uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8
+        if: runner.environment == 'github-hosted'
+        with:
+          use-cache: false
+          oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
+          audience: ${{ vars.TS_OIDC_AUDIENCE }}
+          tags: tag:github-ci
+          version: 1.102.4
+          hostname: gh-gemini-cutover-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: runner.environment == 'github-hosted'
+        run: sudo tailscale set --accept-routes=true --accept-dns=false
+      - run: uv run scripts/talos-ci.py setup --acceptance --checks-only
+      - name: Run one cutover operation
+        env:
+          TALOS_SECRETS_B64: ${{ secrets.TALOS_SECRETS_B64 }}
+          ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
+          GEMINI_STUDIO_RELEASE_RECEIPT: ${{ secrets.GEMINI_STUDIO_RELEASE_RECEIPT }}
+          GEMINI_CUTOVER_PUBLICATION: ${{ secrets.GEMINI_CUTOVER_PUBLICATION }}
+          GEMINI_CUTOVER_ROLLBACK_EXPORT: ${{ secrets.GEMINI_CUTOVER_ROLLBACK_EXPORT }}
+          OPERATION: ${{ inputs.operation }}
+        run: |
+          set -euo pipefail
+          umask 077
+          private=$(mktemp -d "$RUNNER_TEMP/gemini-cutover.XXXXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          uv run scripts/talos-ci.py prepare --private "$private"
+          unset TALOS_SECRETS_B64
+          uv run scripts/talos-ci.py connect --private "$private"
+          install -m 700 "$HOME/.cache/aws-account-infra/talos/kubectl-v1.36.3" "$private/kubectl"
+          arguments=("$OPERATION")
+          if [[ "$OPERATION" == preflight ]]; then arguments+=(--database-probe); fi
+          PATH="$private:$PATH" KUBECONFIG="$private/kubeconfig" \
+            uv run --with PyYAML==6.0.3 python scripts/gemini_cutover.py "${arguments[@]}"

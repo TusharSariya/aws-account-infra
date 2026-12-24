@@ -12,6 +12,7 @@ import select
 import socket
 import ssl
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -410,11 +411,13 @@ def bootstrap_full_backup(unit, before):
     return created
 
 
-def stopped_backup_inventory(unit):
+def stopped_backup_inventory(unit, *, query=None, stopped=True):
+    """Identities of the four tracked backup objects, with the monitor stopped by default."""
+    query = query or kube
     release = application(unit, "0" * 40)["metadata"]["name"]
     identities = {}
     for kind, name in BACKUP_RESOURCES:
-        live = kube("get", kind, name, "--ignore-not-found")
+        live = query("get", kind, name, "--ignore-not-found")
         require(live, f"Retained FullBackup rollback resource missing: {name}")
         meta = live["metadata"]
         group = live["apiVersion"].split("/")[0] if "/" in live["apiVersion"] else ""
@@ -431,10 +434,10 @@ def stopped_backup_inventory(unit):
             sort_keys=True, separators=(",", ":"),
         ).encode()).hexdigest()
         identities[kind, name] = (meta["uid"], fingerprint)
-        if kind == "Deployment":
+        if kind == "Deployment" and stopped:
             require(
                 live["spec"]["replicas"] == 0
-                and not legacy_studio.nonterminal_pods(kube("get", "pods", "-l", "app=" + name)["items"]),
+                and not legacy_studio.nonterminal_pods(query("get", "pods", "-l", "app=" + name)["items"]),
                 "Stop the backup monitor before disabling FullBackup",
             )
     return identities
@@ -994,15 +997,32 @@ def check_release_hold(hold, run_id):
     )
 
 
+def cutover_owns_studio():
+    """True while values are portable and the reviewed cutover switch is on."""
+    if not yaml.safe_load(gemini_values().read_text()).get("portable"):
+        return False
+    switch = gemini_values().parent / "gemini-cutover.yaml"
+    require(
+        switch.is_file() and yaml.safe_load(switch.read_text()).get("enabled") is True,
+        "Portable Studio production sync requires a separately protected cutover",
+    )
+    return True
+
+
+def portable_studio_paths(paths):
+    return changed("gemini", paths) or any(
+        path == "apps/platform/gemini-studio"
+        or path == "kubernetes/platform/main/argocd/applications/gemini-portable.yaml"
+        for path in paths
+    )
+
+
 def prepare(private, summary, credentials):
     units = transferred()
     if not units:
         return []
-    if "gemini" in units:
-        require(
-            not yaml.safe_load(gemini_values().read_text()).get("portable"),
-            "Portable Studio production sync requires a separately protected cutover",
-        )
+    # This path never synchronizes portable values. The protected cutover does.
+    reserved = "gemini" in units and cutover_owns_studio()
     require(
         os.environ.get("GITHUB_ACTIONS") == "true"
         and os.environ["GITHUB_REPOSITORY"] == REPO,
@@ -1041,6 +1061,21 @@ def prepare(private, summary, credentials):
         ),
         "Argo CD placement incomplete",
     )
+    if reserved:
+        state = kube(
+            "get", "configmap", "gemini-portable-cutover", "--ignore-not-found",
+            ns="homelab-platform",
+        )
+        if state and json.loads(state["data"]["state"])["stage"] == "complete":
+            require(
+                not portable_studio_paths(paths),
+                "Portable Studio has no release path yet; this change would not be deployed",
+            )
+        print(
+            "Gemini Studio is reserved for the protected cutover; it was not synchronized",
+            file=sys.stderr,
+        )
+        units = [unit for unit in units if unit != "gemini"]
     pending = []
     for unit in units:
         desired = application(unit, sha)

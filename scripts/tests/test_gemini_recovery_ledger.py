@@ -191,6 +191,9 @@ def test_disabled_ledger_observation_uses_shared_template_guard(tmp_path, monkey
     ar, studio = LEDGER["ar"], LEDGER["studio"]
     values = yaml.safe_load(ar.gemini_values().read_text())
     values["fullBackup"] = {"enabled": False, "incremental": False}
+    # The ledger tool serves legacy Studio, whichever mode the file records.
+    values.update(portable=False, migration=False, compact=True, expose=True,
+                  syncEnabled=True, megaCmd=True, compressionReplicas=2)
     # Initialization ran once, for this release. The tool refuses later ones.
     values["sourceRevision"] = LEDGER["SOURCE"]
     values["images"]["web"] = LEDGER["IMAGE"]

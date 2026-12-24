@@ -14,6 +14,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import argocd_release as ar
 import chat_cutover as cut
+from test_gemini_studio import legacy_gemini  # noqa: F401
 
 spec = importlib.util.spec_from_file_location("apps", SCRIPTS / "homelab-apps.py")
 apps = importlib.util.module_from_spec(spec)
@@ -51,6 +52,7 @@ def test_reviewed_chat_release_is_grouped_at_interactive_priority():
     ]
 
 
+@pytest.mark.usefixtures("legacy_gemini")
 def test_project_scope_and_adoption():
     projects = list(yaml.safe_load_all((ar.ARGO / "projects.yaml").read_text()))
     project = projects[-1]["spec"]
@@ -197,6 +199,7 @@ def test_explicit_sync_checks_revision_and_identities(monkeypatch):
         ar.finish([("gemini", desired, True, dict(identity, pods=["new"]))], "test")
 
 
+@pytest.mark.usefixtures("legacy_gemini")
 def test_live_release_uses_service_host_even_when_portable_chat_moves(monkeypatch):
     monkeypatch.setattr(ar.cutover, "owner", lambda _: "talos-worker-01")
     assert ar.release_worker(portable=True) == "talos-worker-01"
@@ -380,6 +383,7 @@ def test_surge_gate_counts_proxy_and_rejects_reduced_two_cpu_node(monkeypatch):
     capacity["headroom"](["kubectl"])
 
 
+@pytest.mark.usefixtures("legacy_gemini")
 def test_first_adoption_checks_hold_placement_backup_and_token_before_retention(
     tmp_path, monkeypatch
 ):
@@ -1068,6 +1072,7 @@ def test_staged_studio_policy_and_destination_are_isolated():
     }
 
 
+@pytest.mark.usefixtures("legacy_gemini")
 def test_studio_preview_matches_private_build_and_validates_render(
     tmp_path, monkeypatch
 ):
@@ -1278,6 +1283,7 @@ def render_disabled_studio(tmp_path, monkeypatch):
         return ar.render("gemini")
 
 
+@pytest.mark.usefixtures("legacy_gemini")
 def test_full_backup_render_extends_only_legacy_inventory(tmp_path, monkeypatch):
     from copy import deepcopy
 
@@ -1443,6 +1449,7 @@ def test_full_backup_finish_refuses_bootstrap_without_a_fence(
     assert calls == []
 
 
+@pytest.mark.usefixtures("legacy_gemini")
 def test_portable_bootstrap_inventory_and_parked_rollback_claim(tmp_path):
     from copy import deepcopy
 
@@ -1521,6 +1528,7 @@ def test_portable_freeze_requires_explicit_gateway_fence():
         ar.studio.verify_gateway_fence(gateway, [])
 
 
+@pytest.mark.usefixtures("legacy_gemini")
 def test_full_backup_portable_transition_holds_monitor_and_four_named_resources(tmp_path, monkeypatch):
     from test_gemini_studio import portable_values
 
@@ -1960,6 +1968,7 @@ def test_studio_gateway_refuses_wrong_endpoint_name_or_stale_lease(studio_gatewa
     assert not patches
 
 
+@pytest.mark.usefixtures("legacy_gemini")
 def test_same_image_full_backup_template_change_and_configuration_hash(tmp_path, monkeypatch):
     import copy
 
@@ -2157,6 +2166,7 @@ def test_full_backup_bootstrap_starts_only_after_recreate_fence_and_exact_releas
     ]
 
 
+@pytest.mark.usefixtures("legacy_gemini")
 def test_prepare_selects_fullbackup_template_release_with_unchanged_images(monkeypatch, tmp_path):
     previous = "b" * 40
     current = ar.application("gemini", previous)
@@ -2234,6 +2244,7 @@ def test_converged_rerun_refuses_an_abandoned_release_fence(studio_gateway, drai
     assert not patches
 
 
+@pytest.mark.usefixtures("legacy_gemini")
 def test_prepare_checks_the_fence_when_a_studio_release_needs_no_recreate(monkeypatch, tmp_path):
     previous = "b" * 40
     current = ar.application("gemini", previous)

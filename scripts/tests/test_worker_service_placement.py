@@ -96,6 +96,11 @@ class Placement(unittest.TestCase):
                 str(CONFIG / "homelab/gemini-values.yaml"),
                 "--set",
                 "node=" + node,
+                # Legacy placement, whichever mode the committed values record.
+                "--set",
+                "portable=false,migration=false,compact=true,expose=true,syncEnabled=true,"
+                "megaCmd=true,compressionReplicas=2,interactiveHeadroom=false,"
+                "fullBackup.enabled=false,fullBackup.incremental=false",
             )
             apps = {
                 d["metadata"]["name"]: d["spec"]["template"]["spec"]["nodeSelector"]
