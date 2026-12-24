@@ -459,7 +459,11 @@ class Cluster:
             if not found:
                 assert "--ignore-not-found" in args, args
                 return None
-            return copy.deepcopy(found)
+            found = copy.deepcopy(found)
+            if kind == "cronjob" and self.dispatcher_works and not found["spec"].get("suspend"):
+                found["status"] = {"lastSuccessfulTime": datetime.fromtimestamp(
+                    self.clock(), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+            return found
         if kind == "endpointslice":
             service = args[3].split("=")[1]
             if service != "gemini-gateway" or self.obj("service", service)["spec"]["selector"] != gc.OPEN:
@@ -477,6 +481,8 @@ class Cluster:
             if k == kind and ("-A" in args or n == ns)
             and (not label or o["metadata"].get("labels", {}).get(label[0]) == label[1])
         ]}
+
+    dispatcher_works = True
 
     def replicasets(self):
         """One current and one superseded ReplicaSet for every live Deployment."""
@@ -738,6 +744,14 @@ def test_preflight_reports_every_failure_without_writing(harness):
                      "admission dry run sync Job", "studio-release.json", "Schema migrations"):
         assert expected in text
     assert len(failures) >= 6
+
+
+def test_preflight_refuses_a_dispatcher_that_cannot_read_the_backlog(harness):
+    harness.cluster.dispatcher_works = False
+    (failure,) = checks.failures(checks.preflight(
+        harness.cutover(), values_path=harness.cluster.values,
+        artifacts=harness.artifacts, token="token"))
+    assert "idle dispatcher" in failure and "has not read the backlog" in failure
 
 
 def test_preflight_passes_and_flags_unrun_database_probe(harness):

@@ -10,6 +10,7 @@ import json
 import re
 import tempfile
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -849,6 +850,12 @@ def preflight(cutover, *, values_path, artifacts, token="", database_probe=True)
             "Dispatcher settings do not pin the staged templates",
         )
         require(cutover.dispatcher_idle(), "Keep every dispatcher cap at zero before the window")
+        # It runs every minute and succeeds only after reading the backlog database.
+        succeeded = cron.get("status", {}).get("lastSuccessfulTime")
+        require(
+            succeeded and cutover.clock() - datetime.fromisoformat(succeeded).timestamp() < 600,
+            "The dispatcher has not read the backlog in the last ten minutes",
+        )
 
     check("idle dispatcher", dispatcher)
 
