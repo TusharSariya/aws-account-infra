@@ -530,6 +530,15 @@ class ActiveStorageTest(unittest.TestCase):
         self.assertNotIn("digest:", changed.stdout)
         self.assertEqual(calls, plan_calls)
 
+    def test_refresh_accepts_a_bucket_copy_older_than_the_managed_policy(self):
+        # The managed policy itself is still compared with the live one.
+        saved = self.initial_refresh_plan()
+        bucket, = (item["change"] for item in saved["resource_drift"]
+                   if item["address"] == "aws_s3_bucket.gemini_active[0]")
+        bucket["before"]["policy"] = json.dumps({"Version": "2012-10-17", "Statement": []})
+        plan, _ = self.protected_run(self.input, [], mode="refresh-plan", catalog=self.catalog_input, refresh=saved)
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+
     def test_refresh_rejects_other_drift_mismatched_controls_and_changes(self):
         for problem, expected in [
             ("unrelated", "unexpected resource drift"),

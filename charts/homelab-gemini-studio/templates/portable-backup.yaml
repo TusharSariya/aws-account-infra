@@ -23,7 +23,8 @@ spec:
   volumeName: laptop-gemini-portable-backup
   accessModes: [ReadWriteOnce]
   resources:
-    requests: {storage: 512Mi}
+    # The namespace refuses claims under 1Gi. The ledger caps itself at 400 MB.
+    requests: {storage: 1Gi}
 ---
 apiVersion: apps/v1
 kind: Deployment

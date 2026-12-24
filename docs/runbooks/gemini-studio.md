@@ -744,6 +744,24 @@ The publication record is JSON with exactly: `version` (1), `sourceDigest`,
 the writer fence, so that binding rests on the operator's record plus the
 observation that the database was empty at the freeze.
 
+### Updating Studio after the cutover
+
+Argo CD never synchronizes portable Studio from an ordinary release. The merge
+run only announces the change, and `operation=status` reports it as not deployed.
+
+1. Apply any schema release first. It must also work with the running version.
+2. Merge the new gitlink and `portableRelease` pins, and set the
+   `GEMINI_STUDIO_RELEASE_RECEIPT` secret to the matching build receipt. If the
+   Job templates changed, include the new `studioRevision` and `templateSha256`
+   in `coordinator-values.yaml` and dispatch the management apply. The
+   dispatcher starts nothing until its settings match the deployed templates.
+3. Dispatch `operation=update`. It verifies the render, pins and receipt while
+   Studio still serves, then closes ingress, drains, stops every role,
+   synchronizes the stopped release, repeats the web checks and reopens.
+4. After an interruption dispatch `operation=update` again. It says when
+   `operation=activate` is the next step. If the new version does not start,
+   ingress stays closed: merge a revert or a fix and dispatch `operation=update`.
+
 ### Abort points
 
 | Stage | State | To abort |
