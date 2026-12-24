@@ -1,6 +1,8 @@
 # Gemini Studio durable storage decision
 
-Status on 2026-12-23 UTC. The environment split is live, and the active object stack is opt-in and disabled. This decision record proposes bounds for the disposable #445 trial. Moving user data requires the evidence and release gates below. [Storage decision #444](https://github.com/TusharSariya/aws-account-infra/issues/444) · [Stateless Studio #441](https://github.com/TusharSariya/aws-account-infra/issues/441) · [Object stack #505](https://github.com/TusharSariya/aws-account-infra/pull/505).
+**Status: adopted.** Gemini Studio switched to this design on 2026-12-24. Its chats, library and favorites are in PostgreSQL, and its active files are in S3. The original data on worker 02 is kept untouched for rollback. A restore test using the real data is still outstanding ([#443](https://github.com/TusharSariya/aws-account-infra/issues/443)).
+
+The rest of this page is the decision as written on 2026-12-23, before the switch. Its measurements, cost limits and acceptance targets are from that date. For how Studio runs now, see [the Studio runbook](../runbooks/gemini-studio.md). [Storage decision #444](https://github.com/TusharSariya/aws-account-infra/issues/444) · [Stateless Studio #441](https://github.com/TusharSariya/aws-account-infra/issues/441) · [Object stack #505](https://github.com/TusharSariya/aws-account-infra/pull/505).
 
 ## Durable layout
 

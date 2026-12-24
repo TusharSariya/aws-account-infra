@@ -1,103 +1,38 @@
 # Main-cluster IaC ownership
 
-Configuration reconciliation is on `fix/main-cluster-iac-reconciliation`, based on
-current main, rather than the stale `docs/talos-homelab-plans` checkout used during
-migration. Both physical application hosts normally remain intentionally off.
-An approved temporary wake on 2026-09-22 verified refreshed Proxmox plans and
-permissions. Talos and application Helm upgrades use the reviewed CI apply
-workflow; PR 117 records the rollout checks and execution status.
+Which part of this repository owns what. Checked against the code on 2026-12-24.
 
-| Layer | Canonical owner |
-| --- | --- |
-| Laptop VM, firmware contract, routed Wi-Fi, systemd | `platform/main-control-plane/` |
-| Primary worker hardware | `live/proxmox/homelab`, existing S3 state |
-| Secondary worker hardware | `live/proxmox/homelab-secondary`, preserved private local state |
-| Talos machine configuration | `config/environments/proxmox/homelab/talos`, generated with existing private secrets |
-| Always-on management, DNS, Kueue and ARC | `live/kubernetes/homelab-management`, transferred existing release state |
-| Worker application Helm releases | `live/kubernetes/homelab`; Nexus stays in `live/kubernetes/homelab-ci` |
-| Talos-managed networking Helm releases | `live/talos/homelab` |
-| Monitoring and Argo CD | `kubernetes/platform/main`, reviewed Kustomize installation |
-| Temporary sleep state | Laptop's private maintenance journal; not a new steady-state Helm release |
+| Layer | Owner | Applied by |
+| --- | --- | --- |
+| Laptop VM, firmware, routed Wi-Fi, systemd | `platform/main-control-plane/` | By hand |
+| Worker 01 VM (`primary`) | `live/proxmox/homelab` | CI |
+| Worker 02 VM (`secondary`) | `live/proxmox/homelab-secondary`, private local state | By hand |
+| Talos machine configuration, Cilium, local storage | `live/talos/homelab`, with patches in `config/environments/proxmox/homelab/talos` | CI |
+| Always-on services, Kueue, ARC, Argo Workflows, Tailscale operator | `live/kubernetes/homelab-management` | Its own protected workflow, after merge |
+| PostgreSQL and capacity collectors | `live/kubernetes/homelab` | CI |
+| Nexus | `live/kubernetes/homelab-ci` | Its own protected workflow |
+| AI Chat and Gemini Studio | Argo CD, from `charts/` at a reviewed revision | The release workflow |
+| Monitoring and Argo CD | `kubernetes/platform/main` | Its installer, by hand |
+| Which workers are on | The power coordinator's journal | Automatic. See [server power](automatic-server-power.md) |
 
-Every existing Helm resource now invokes the shared placement post-renderer with
-an explicit namespace. Kueue chains its existing admission filter before that
-renderer. The renderer hash participates in release inputs, and changes select
-all three deployment roots in CI. This preserves primary platform/storage
-placement on normal upgrades, without changing dormant AI specs or storage
-identities. Talos apply also reasserts the essential CoreDNS placement; CoreDNS
-is not a Helm release. Application apply installs the ProxyClass before releases.
-The common Talos patch enables kubelet serving-certificate bootstrap on all nodes;
-CSR approval remains an explicit node-identity check.
+[`deploy-units.json`](../../deploy-units.json) is the full list of OpenTofu roots and
+shows which ones CI applies.
 
-Application, CI-service and Talos apply stages refuse a NotReady or cordoned
-primary worker, or a hibernated CNPG database. Complete the laptop wake runbook
-and restore its journal before deploying. The two Proxmox roots ignore runtime
-`started` drift so infrastructure reconciliation does not undo manual sleep/wake.
-The subsequent [automatic-power rollout](automatic-server-power.md) owns runtime power transitions. It preserves both worker definitions and storage identities. Management plans use attainable capacity while workers sleep; admission requires fresh post-wake measurements. CI infrastructure operations register durable maintenance holds.
+## Rules
 
-## State reconciliation already performed
+- **Never recreate state.** Every root already has state. Don't start with an empty state,
+  import existing resources again, or accept a plan that replaces a VM or its disks.
+- **Worker 02's state is a private local file,** `live/proxmox/homelab-secondary/terraform.tfstate`
+  in the primary checkout. Git ignores it, so `git clean -x` would delete it.
+- **OpenTofu ignores whether a worker VM is running.** Both Proxmox roots ignore `started`,
+  so an apply doesn't undo sleep or wake.
+- **Placement is applied at render time.** Helm releases go through the shared placement
+  renderer, `kubernetes/platform/main/placement/helm-post-renderer.py`, so upgrades
+  don't move services to another machine.
+- **A successful render or merge changes nothing live.** Check the apply and the workloads.
+- **VM 100 on worker 01's server is the old control plane.** Keep it stopped, with autostart
+  off. Never boot or re-import it: its disk holds an outdated copy of the cluster.
 
-The authoritative S3 primary state was backed up privately, and only the retired
-VM 100 entry was removed under locking. Worker 01's complete state entry matched
-before and after. Refreshed plans against both running hosts have zero VM changes.
-Source VM 100 remains
-physically preserved, stopped/protected/onboot=0. Do not re-import it or boot its
-stale disk. The old checkout's claim that no remote primary state existed was
-incorrect and has been corrected in the migration evidence.
-
-Private evidence and backups are under
-`~/.local/share/main-control-plane/iac-reconciliation` on the administrator Mac.
-They must never be committed. Existing encrypted state backend keys are unchanged.
-
-## Live verification on 2026-09-22
-
-Both workers became Ready during the approved temporary wake. Each refreshed
-provider plan contained exactly its existing worker with a `no-op` action.
-No provider apply was needed. Primary S3 state and secondary private local state
-were reused; no empty state, import or VM recreation was introduced.
-
-Exactly four `/vms/100` ACL entries were removed from the primary plan/apply users
-and tokens. All other ACL entries were preserved. Both identities passed the live
-HTTPS permission preflight. The check allows the apply identity's inherited
-host-level `Sys.Modify` but rejects every VM-specific privilege on the retired VM.
-The secondary lock file now includes the signed Linux AMD64 provider checksum.
-
-Primary data-volume identity and all 21 PV / 22 PVC identities, bindings and
-affinity remained unchanged. API, etcd, internal DNS and external DNS checks
-passed on the laptop. Workloads remained paused and both workers cordoned during
-verification; the original `manual-off-20260922-primary` maintenance journal
-remains the source for a future workload restore. No scheduled work was resumed.
-Both Talos workers were then shut down gracefully. Both IMM controllers confirmed
-physical power off, and the laptop API, etcd and internal/external DNS passed again.
-
-## Helm rollout procedure
-
-The independent CI/admission root was subsequently applied through its guarded
-saved-plan administrator path during PR 117 verification. Its follow-up plan was
-empty and PV/PVC identities and bindings were unchanged. This also corrected the
-stale 172-GiB-worker assumption: the primary's reviewed compute pool is now
-31.25 CPUs / 84 GiB, with a 6.5-CPU / 24-GiB platform reserve, checked against
-observed allocatable capacity. Dormant AI requests and data remain unchanged.
-The Talos and application release rollout below still uses the `apply` label.
-
-These steps require an explicitly approved temporary host wake:
-
-1. Wake through IMM using the manual runbook. Confirm source VM 100 remains off.
-2. Restore the latest maintenance journal, verifying the worker's original data
-   mount and PV/PVC bindings before restoring application writes. Preserve the
-   secondary worker's original cordon.
-3. Re-run `proxmox-ci-check.py` for plan/apply identities; retired VM ACL removal
-   is already complete.
-4. Repeat refreshed provider plans with existing states if infrastructure changes
-   before rollout. Reject recreation, deletion,
-   replacement, or unexplained hardware/storage changes. Do not create empty state.
-5. Use the existing saved-plan CI workflow to record the placement renderer in Helm
-   release histories. Do not bypass credentials, plan review, or image checks.
-6. Verify ready workloads, essential placement, unchanged storage and empty follow-up
-   plans; gracefully return both physical hosts to off if that remains the operator intent.
-
-A configuration change is deployed only after the guarded apply and acceptance
-checks pass; successful rendering alone does not update Helm release metadata.
-The CI/admission root additionally requires an empty follow-up plan. See the
-[Argo CD migration gates](argocd-migration.md) for staged ownership changes.
-Monitoring pauses while primary sleeps.
+The September 2026 reconciliation record is in
+[Git history](https://github.com/TusharSariya/aws-account-infra/blob/d890853/docs/runbooks/main-cluster-iac.md)
+and PR 117.

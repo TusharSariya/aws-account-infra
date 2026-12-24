@@ -29,7 +29,7 @@ to the pilot. No images or credentials go into Git.
 The dedicated laptop management key is `~/.ssh/main-proxmox`, authorized on PVE
 only from `10.0.0.181` with SSH forwarding disabled. Protect it as a host-root
 credential; revoke the matching `main-control-plane-management` key if abandoning
-this migration. Do not use Pi-hole, Tailscale application proxies, Nexus or Argo
+this migration. Do not use Tailscale application proxies, Nexus or Argo
 for recovery access. Keep private material and a checksummed copy off the laptop
 as well as outside this repository before stopping the source.
 
@@ -185,7 +185,7 @@ Do not check these off based on a rendered manifest or process start:
 - Main workers regain connectivity; run existing two-worker smoke in both directions
   for Pod-IP, Service-IP and DNS. Confirm Cilium overlay traffic over Wi-Fi and
   kubelet TLS; CoreDNS and Cilium operator are on the laptop. Check upstream DNS
-  forwarding does not depend on sleeping Pi-hole. Keep CP taints.
+  forwarding does not depend on a sleeping worker. Keep CP taints.
 - `capacity.py --seconds 600 --output PRIVATE.json` during four bounded worker Jobs:
   host and guest MemAvailable >=512 MiB every sample; no sustained swap I/O
   >=64 KiB/s for 60 seconds; no gaps >45 seconds. Check Ready nodes, healthy
@@ -207,7 +207,7 @@ Do not check these off based on a rendered manifest or process start:
   recovery after worker restart with zero Applications and no repository Secret;
   no application changes, automatic sync or pruning occur.
 - Run secondary sleep/wake, then primary sleep/wake, then both off together through
-  [the manual procedure](manual-server-sleep.md). Observe laptop API/etcd/DNS
+  [the power coordinator](automatic-server-power.md). Observe laptop API/etcd/DNS
   throughout. Finally test laptop reboot and Wi-Fi reconnection with both hosts off.
   Verify KVM, networking, guest startup, IP/VIP advertisement and DNS recover
   without a worker-host or Kubernetes-managed proxy dependency.
@@ -238,7 +238,7 @@ keep both copies stopped and use the saved recovery material; never boot stale e
 
 Monitoring and Argo can be rolled back independently by scaling their own workloads
 to zero, preserving claims, namespaces, Secrets and CRDs. This never rolls back
-existing PostgreSQL, Pi-hole, Nexus or dormant AI data.
+existing PostgreSQL, Nexus or dormant AI data.
 
 ## Resize the existing laptop VM
 
