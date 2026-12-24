@@ -24,9 +24,9 @@ images:
 # PostgreSQL and S3 replace the claims on worker 02. Moved by the protected cutover.
 portable: true
 portableRelease:
-  sourceRevision: c55d2177f54a1deb32c5aec187ef989551125cfa
+  sourceRevision: ffd58fb911b0499c8b36d3f41165d78894318a5d
   images:
-    web: ghcr.io/tusharsariya/gemini-studio@sha256:ea7e5bcdf988b41ba90720094b1ccd9f7938733e6bc142a54619a07113876f21
-    generation: ghcr.io/tusharsariya/gemini-studio@sha256:fc36e9dd7434b31679e151e19296dc79cfd8d0344da951535990b3ced9e3deed
-    compression: ghcr.io/tusharsariya/gemini-studio@sha256:5b396f9dc0268c2e6a8de3184dc2698aa7dccfac3a1a2a2f52fc16bd385471cf
-    sync: ghcr.io/tusharsariya/gemini-studio@sha256:d63a66f5160f2f3848a4447452979404c230b6c7b9a99d0da0c6dafd783aa68d
+    web: ghcr.io/tusharsariya/gemini-studio@sha256:3d9746297959abd521fb7329be056c37096a18f65ac56bb8d55c99f6fed6d858
+    generation: ghcr.io/tusharsariya/gemini-studio@sha256:ff0e1b0601810231b7affb949003046fd230fad7d944adb77ea43e4bc48538d5
+    compression: ghcr.io/tusharsariya/gemini-studio@sha256:be29add6306eca98441a1a1d46dd41d9892e3340d03b4b96c95c927b3c3a1b0c
+    sync: ghcr.io/tusharsariya/gemini-studio@sha256:de42eaa05a77fc0a4006377633e57ff1b75127cc5ff958c1644445a8ce3026b4
