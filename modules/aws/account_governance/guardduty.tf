@@ -24,6 +24,15 @@ resource "aws_guardduty_detector_feature" "disabled" {
   detector_id = aws_guardduty_detector.this.id
   name        = each.value
   status      = "DISABLED"
+
+  # AWS reports this sub-setting on the feature. Declaring it stops a repeated no-op update.
+  dynamic "additional_configuration" {
+    for_each = each.value == "RDS_LOGIN_EVENTS" ? ["RDS_DATA_RISK"] : []
+    content {
+      name   = additional_configuration.value
+      status = "DISABLED"
+    }
+  }
 }
 
 resource "aws_guardduty_detector_feature" "runtime_monitoring" {
