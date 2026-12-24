@@ -5,4 +5,4 @@ enabled: true
 # Fresh lowercase identifier for one attempt, for example studio-2027-01.
 id: "studio-2026-12"
 # Selects the gemini-studio-portable gateway policy at the next management apply.
-portableGateway: false
+portableGateway: true
