@@ -146,3 +146,13 @@ provisioning:
     match: "!system_disk && '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_homelab-metrics' in disk.symlinks"
   minSize: 2GiB
   maxSize: 2GiB
+---
+# Budget ledger of the Studio portable backup.
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: gemini-portable-backup
+provisioning:
+  diskSelector:
+    match: "!system_disk && '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_homelab-dns' in disk.symlinks"
+  minSize: 512MiB
+  maxSize: 512MiB

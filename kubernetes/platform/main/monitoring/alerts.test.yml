@@ -27,6 +27,34 @@ tests:
       - expr: count(ALERTS{alertname="MonitoringTargetDown",alertstate="firing"})
         eval_time: 14m
         exp_samples: [{labels: '{}', value: 3}]
+  - name: Portable backup failure, silence and disappearance alert
+    interval: 1m
+    input_series:
+      - series: 'up{job="gemini-portable-backup",instance="hung"}'
+        values: '1+0x240'
+      - series: 'gemini_portable_backup_checked_timestamp_seconds{job="gemini-portable-backup",instance="hung"}'
+        values: '0+0x240'
+      - series: 'gemini_portable_backup_healthy{job="gemini-portable-backup",instance="hung"}'
+        values: '1+0x60 0+0x180'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname=~"GeminiPortableBackup.*",alertstate="firing"})
+        eval_time: 55m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiPortableBackupUnhealthy",alertstate="firing"})
+        eval_time: 70m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiPortableBackupUnavailable",alertstate="firing"})
+        eval_time: 200m
+        exp_samples: [{labels: '{}', value: 1}]
+  - name: A portable backup without a target is reported
+    interval: 1m
+    input_series:
+      - series: 'up{job="unrelated"}'
+        values: '1+0x60'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="GeminiPortableBackupUnavailable",alertstate="firing"})
+        eval_time: 20m
+        exp_samples: [{labels: '{}', value: 1}]
   - name: Studio monitor outage and stopped polling alert independently
     interval: 1m
     input_series:

@@ -164,12 +164,12 @@ class StorageGuardTests(unittest.TestCase):
             ci.guard_storage_config({'talos-cp-01': laptop + '\n---\n' + laptop})
         with self.assertRaises(ValueError):
             ci.guard_storage_config({'talos-worker-02': laptop})
-        # The portable backup ledger is optional, exact, and only on the control plane.
-        ledger = (ci.ROOT / 'platform/main-control-plane/portable-backup-volume.yaml').read_text()
-        ci.guard_storage_config({'talos-cp-01': laptop + '\n---\n' + ledger})
-        for unsafe in (laptop + '\n---\n' + ledger.replace('maxSize: 512MiB', 'maxSize: 1GiB'),
-                       laptop + '\n---\n' + ledger.replace('homelab-dns', 'homelab-metrics'),
-                       laptop + '\n---\n' + ledger + '\n---\n' + ledger, ledger):
+        # The portable backup ledger is required, exact, and only on the control plane.
+        rest, name, ledger = laptop.rpartition('---\n# Budget ledger of the Studio portable backup.\n')
+        self.assertTrue(name)
+        for unsafe in (rest, laptop + '\n---\n' + ledger, ledger,
+                       rest + name + ledger.replace('maxSize: 512MiB', 'maxSize: 1GiB'),
+                       rest + name + ledger.replace('homelab-dns', 'homelab-metrics')):
             with self.assertRaises(ValueError):
                 ci.guard_storage_config({'talos-cp-01': unsafe})
         with self.assertRaises(ValueError):
