@@ -38,6 +38,10 @@ ROLES = {
                      "homelab/homelab-gemini-catalog-writer", "gemini-catalog-writer-" + SUFFIX),
     "monitor": Target("gemini-recovery-monitor", "/recovery-identity", "profile studio-backup",
                       "homelab/homelab-gemini-catalog-monitor", "gemini-catalog-monitor-" + SUFFIX),
+    "portable-writer": Target("gemini-portable-backup-writer", "/writer", "profile studio-backup",
+                              "homelab/homelab-gemini-portable-writer", "gemini-portable-writer-" + SUFFIX),
+    "portable-verifier": Target("gemini-portable-backup-verifier", "/verifier", "profile studio-backup",
+                                "homelab/homelab-gemini-portable-verifier", "gemini-portable-verifier-" + SUFFIX),
     # The archive sync identity predates the pathed roles and pins one subject.
     "archive": Target("gemini-portable-archive", "/archive", "default", "homelab-gemini-sync", "gemini-sync",
                       ARCHIVE_BUCKET, "cert.pem", "key.pem"),

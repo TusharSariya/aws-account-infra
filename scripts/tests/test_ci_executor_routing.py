@@ -23,6 +23,8 @@ CIRCULAR = {
     ('portal-requests', 'reconcile'),
     # Reconcile protected Studio credentials independently of worker admission.
     ('gemini-credentials', 'reconcile'),
+    # Deliver Studio release Secrets independently of worker admission.
+    ('gemini-release-secrets', 'deliver'),
     ('gemini-physical-storage-canary', 'canary'),
     ('gemini-physical-database-canary', 'proof'),
     ('gemini-legacy-image-smoke', 'smoke'),

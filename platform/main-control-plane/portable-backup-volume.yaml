@@ -1,0 +1,11 @@
+# Additive Talos patch for the Studio portable backup ledger on the control
+# plane's DNS disk. Apply only with the reviewed activation; see
+# docs/runbooks/gemini-studio.md.
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: gemini-portable-backup
+provisioning:
+  diskSelector:
+    match: "!system_disk && '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_homelab-dns' in disk.symlinks"
+  minSize: 512MiB
+  maxSize: 512MiB

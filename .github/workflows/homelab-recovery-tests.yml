@@ -18,6 +18,8 @@ jobs:
         run: python3 -B -m unittest discover -s scripts/tests -p test_gemini_active_storage.py
       - name: Exercise protected Studio credential delivery with synthetic certificates
         run: python3 -B -m unittest discover -s scripts/tests -p test_gemini_credential_delivery.py
+      - name: Exercise protected Studio release Secret delivery with synthetic values
+        run: python3 -B -m unittest discover -s scripts/tests -p test_gemini_database_delivery.py
       - uses: ./.github/actions/nexus-dependency-cache
         with:
           kind: providers
