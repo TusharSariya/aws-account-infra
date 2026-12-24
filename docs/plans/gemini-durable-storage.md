@@ -1,6 +1,6 @@
 # Gemini Studio durable storage decision
 
-**Status: adopted.** Gemini Studio switched to this design on 2026-12-24. Its chats, library and favorites are in PostgreSQL, and its active files are in S3. The original data on worker 02 is kept untouched for rollback. A restore test using the real data is still outstanding ([#443](https://github.com/TusharSariya/aws-account-infra/issues/443)).
+**Status: adopted.** Gemini Studio switched to this design on 2026-12-24. Its chats, library and favorites are in PostgreSQL, and its active files are in S3. The original data on worker 02 is kept untouched for rollback. The first backup of the real data was restored on 2026-12-24 and [matched the live database](https://github.com/TusharSariya/aws-account-infra/issues/443#issuecomment-8041837852). Loading a restored copy into Supabase and pointing Studio at it hasn't been rehearsed.
 
 The rest of this page is the decision as written on 2026-12-23, before the switch. Its measurements, cost limits and acceptance targets are from that date. For how Studio runs now, see [the Studio runbook](../runbooks/gemini-studio.md). [Storage decision #444](https://github.com/TusharSariya/aws-account-infra/issues/444) · [Stateless Studio #441](https://github.com/TusharSariya/aws-account-infra/issues/441) · [Object stack #505](https://github.com/TusharSariya/aws-account-infra/pull/505).
 
