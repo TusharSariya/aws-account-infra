@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Report the pending Studio migrations, or apply a reviewed plan
+        description: Report the pending Studio migrations, apply a reviewed plan, or move MEGA ownership in a cutover
         type: choice
-        options: [plan, apply]
+        options: [plan, apply, handoff-on, handoff-off]
         default: plan
       environment:
         description: Target project. Production requires the same release to have completed in sandbox
@@ -18,6 +18,9 @@ on:
         type: string
       production_confirmation:
         description: "Production apply only: type 'apply gemini schema to production'"
+        type: string
+      handoff_confirmation:
+        description: "handoff-on: type 'legacy sync is stopped'. handoff-off: type 'portable sync is stopped'"
         type: string
 
 permissions:
@@ -62,7 +65,18 @@ jobs:
         run: |
           uv venv --python 3.13 "$RUNNER_TEMP/schema-client"
           uv pip install --python "$RUNNER_TEMP/schema-client/bin/python" --require-hashes -r apps/containers/postgres-backup/requirements.txt
+      - name: Move MEGA ownership after the other sync worker stopped
+        if: startsWith(inputs.operation, 'handoff-')
+        env:
+          OPERATION: ${{ inputs.operation }}
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+          HANDOFF_CONFIRMATION: ${{ inputs.handoff_confirmation }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_GEMINI_SANDBOX_MIGRATION_PASSWORD: ${{ inputs.environment == 'sandbox' && secrets.SUPABASE_GEMINI_SANDBOX_MIGRATION_PASSWORD || '' }}
+          SUPABASE_GEMINI_PROD_MIGRATION_PASSWORD: ${{ inputs.environment == 'production' && secrets.SUPABASE_GEMINI_PROD_MIGRATION_PASSWORD || '' }}
+        run: '"$RUNNER_TEMP/schema-client/bin/python" platform/databases/gemini_handoff.py "${OPERATION#handoff-}"'
       - name: Plan or apply from the pinned private Studio commit
+        if: "!startsWith(inputs.operation, 'handoff-')"
         env:
           OPERATION: ${{ inputs.operation }}
           TARGET_ENVIRONMENT: ${{ inputs.environment }}

@@ -17,6 +17,7 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
+import gemini_handoff as handoff
 import gemini_schema as schema
 from bootstrap import API_ROLES, PROJECTS, inventory, reconcile
 from test_runtime import IMAGE, denied, docker, legacy_role
@@ -429,6 +430,57 @@ def test_production_requires_sandbox(harness, repo, revision):
     assert production.state()[0] == before[0], "chat changed"
 
 
+HANDOFF = """BEGIN;
+CREATE TABLE gemini.mega_ownership (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  handoff_initialized boolean NOT NULL DEFAULT false, owner_token uuid);
+INSERT INTO gemini.mega_ownership DEFAULT VALUES;
+ALTER TABLE gemini.mega_ownership ENABLE ROW LEVEL SECURITY;
+CREATE TABLE gemini.catalog_receipts (operation text NOT NULL);
+ALTER TABLE gemini.catalog_receipts ENABLE ROW LEVEL SECURITY;
+COMMIT;
+"""
+
+
+def test_mega_handoff(harness, repo):
+    sandbox = harness.clusters["sandbox"]
+    sandbox.reset()
+    owner = schema.roles_of(sandbox.project)["owner"]
+    output = []
+
+    def move(direction, confirmation=None, environment="sandbox"):
+        handoff.run(
+            direction, environment, password=harness.credentials[owner.password_key], report=output.append,
+            confirmation=handoff.CONFIRMATIONS.get(direction, "") if confirmation is None else confirmation,
+            open_connection=lambda project, role, password: sandbox.open(owner.role, password),
+        )
+
+    def flag():
+        with sandbox.superuser() as conn:
+            return conn.execute("SELECT handoff_initialized FROM gemini.mega_ownership").fetchall()
+
+    refused(lambda: move("on"), "No Studio migrations")
+    harness.apply("sandbox", commit(repo, {**BASE, THIRD: HANDOFF}))
+    before = sandbox.state()
+    refused(lambda: move("on", ""), "requires the confirmation")
+    refused(lambda: move("on", handoff.CONFIRMATIONS["off"]), "requires the confirmation")
+    refused(lambda: move("sideways"), "Unknown handoff")
+    refused(lambda: move("on", environment="production"), "different target")
+    refused(lambda: move("on"), "not been published")
+    assert flag() == [(False,)]
+    with sandbox.superuser() as conn:
+        conn.execute("INSERT INTO gemini.catalog_receipts VALUES ('migration.baseline')")
+    for direction, value in (("on", True), ("on", True), ("off", False), ("off", False), ("on", True)):
+        move(direction)
+        assert flag() == [(value,)]
+    assert [json.loads(line)["changed"] for line in output] == [True, False, True, False, True]
+    with sandbox.superuser() as conn:
+        conn.execute("UPDATE gemini.mega_ownership SET owner_token=gen_random_uuid()")
+    refused(lambda: move("off"), "still holds")
+    assert flag() == [(True,)] and sandbox.state() == before
+    commit(repo, BASE)
+
+
 def test_private_migrations(harness):
     """Optional local run of the real files. Reports names and checksums only."""
     repo, revision = os.environ["STUDIO_REPOSITORY"], os.environ["STUDIO_REVISION"]
@@ -454,6 +506,8 @@ def test_workflow_entry(repo, revision):
     for key in needed:
         assert f"secrets.{key} " in workflow, key
     assert "RUNTIME_PASSWORD" not in workflow
+    for confirmation in handoff.CONFIRMATIONS.values():
+        assert f"type '{confirmation}'" in workflow
     seen = {}
     originals = {name: getattr(schema, name) for name in ("api", "check_project", "run", "pinned_revision")}
     environment = dict(os.environ)
@@ -500,6 +554,7 @@ def main():
             (test_wrong_target_and_preconditions, (revision,)),
             (test_concurrent_runs, (repo,)),
             (test_production_requires_sandbox, (repo, revision)),
+            (test_mega_handoff, (repo,)),
         ):
             # Every case resets its server, and fixture commits stay readable by revision.
             test(harness, *arguments)
