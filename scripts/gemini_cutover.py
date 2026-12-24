@@ -667,6 +667,37 @@ class Cutover:
         if self.state["stage"] in ("background-ready", "reopening"):
             self.reopen()
 
+    def update(self, *, artifacts, token=""):
+        """Move portable Studio to the merged release, through the same checks.
+
+        Also the way out of a release that does not start: merge a fix or a
+        revert and dispatch this again.
+        """
+        switch = self.authorize()
+        state = self.resume(switch)
+        stage = state["stage"]
+        require(
+            state.get("reopened") and (stage in FORWARD or stage in ("quiescing", "quiesced")),
+            "Only a finished cutover can be updated",
+        )
+        require(token, "Missing release-ci token")
+        sha = self.env["GITHUB_SHA"]
+        if self.unchanged_release(state["release_revision"]):
+            if stage == "complete":
+                # Also releases a hold left by an interruption in the last step.
+                return self.verify_complete()
+            raise Handoff("This release was already started; dispatch operation=activate.")
+        # Everything that can be refused is refused while Studio still serves.
+        values = yaml.safe_load(ar.gemini_values().read_text())
+        checks.verify_release(self, values, artifacts, sha)
+        self.quiesce()
+        self.save(
+            "syncing", release_revision=sha,
+            images=values["portableRelease"]["images"],
+            source_revision=values["portableRelease"]["sourceRevision"],
+        )
+        self.activate(token=token)
+
     def unchanged_release(self, revision):
         paths = (
             "charts/homelab-gemini-studio", "apps/platform/gemini-studio",
@@ -1181,7 +1212,11 @@ class Cutover:
             return {"stage": "none", "next": "preflight, then freeze"}
         stage = state["stage"]
         if stage == "complete":
-            following = "none; rollback requires quiesce and a reviewed export"
+            following = (
+                "none; rollback requires quiesce and a reviewed export"
+                if self.unchanged_release(state["release_revision"])
+                else "operation=update; the merged Studio release is not deployed"
+            )
         elif stage == "rolled-back":
             following = "none; a new attempt needs a new id and an empty destination"
         elif stage in BACKWARD:
@@ -1213,7 +1248,7 @@ def secret_json(name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=[
-        "preflight", "stage", "freeze", "activate", "quiesce", "rollback", "status",
+        "preflight", "stage", "freeze", "activate", "update", "quiesce", "rollback", "status",
     ])
     parser.add_argument("--values", type=Path, help="Candidate portable values for preflight")
     parser.add_argument("--artifacts", type=Path, help="Private studio-release.json")
@@ -1252,6 +1287,8 @@ def main():
         else:
             if args.operation == "activate":
                 cutover.activate(publication=publication, token=token)
+            elif args.operation == "update":
+                cutover.update(artifacts=receipt, token=token)
             elif args.operation == "quiesce":
                 cutover.quiesce()
             else:
