@@ -98,11 +98,3 @@ addresses changed after the December 2026 outage (#420), so they need reserving.
 
 The control plane has no network connection of its own. The laptop answers for `.221` and
 `.231` over Wi-Fi and passes the traffic on.
-
-## Changing an address
-
-1. Check that it is free in the router and in the tables above.
-2. Update the machine's own configuration. Server controller and smart plug addresses are in
-   `coordinator-values.yaml`.
-3. If it is shared over Tailscale, update the route and approve it in the admin console.
-4. Update this page.
