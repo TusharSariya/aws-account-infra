@@ -14,9 +14,6 @@ How the always-on part of the homelab is built. Checked against the running syst
 | Network | Wi-Fi only, `10.0.0.181` |
 | System | Ubuntu 26.04, no desktop running |
 
-Closing the lid does nothing and sleep is turned off. The battery carries it through a short
-power cut.
-
 ## The VM
 
 QEMU runs the VM directly as a systemd service. There is no Proxmox on the laptop.
