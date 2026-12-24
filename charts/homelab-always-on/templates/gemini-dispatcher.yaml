@@ -28,6 +28,34 @@ metadata:
     argocd.argoproj.io/sync-options: ServerSideApply=true,Prune=false
     helm.sh/resource-policy: keep
 ---
+# The namespace denies all traffic by default. Allow only DNS, the PostgreSQL
+# pooler and the Kubernetes API.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: gemini-dispatcher, namespace: homelab-platform}
+spec:
+  podSelector: {matchLabels: {app: gemini-dispatcher}}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+      ports: [{port: 5432, protocol: TCP}]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: gemini-dispatcher-api, namespace: homelab-platform}
+spec:
+  endpointSelector:
+    matchLabels: {app: gemini-dispatcher}
+  egress:
+    - toEntities: [kube-apiserver]
+      toPorts:
+        - ports: [{port: '6443', protocol: TCP}, {port: '443', protocol: TCP}]
+---
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: gemini-dispatcher-settings, namespace: homelab-platform}
