@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "homelab-capacity"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["pyghmi==1.6.19", "paramiko==4.0.0", "tinytuya==1.17.4"]
+dependencies = ["pyghmi==1.6.20", "paramiko==4.0.0", "tinytuya==1.22.0"]
 
 [project.scripts]
 homelab-power = "homelab_capacity.cli:main"
