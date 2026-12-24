@@ -51,6 +51,20 @@ class DeploymentPreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Wait for active'):
             self.run_preflight([self.chat_pod(), self.pod('other-runner')])
 
+    def test_portable_studio_does_not_block_unrelated_releases(self):
+        for app in ('gemini-studio', 'gemini-generation'):
+            pod, replicaset = self.chat_pod(), self.chat_replicaset()
+            pod['metadata']['labels']['app'] = pod['spec']['serviceAccountName'] = app
+            with self.subTest(app), self.assertRaisesRegex(ValueError, 'Wait for active'):
+                self.run_preflight([pod], replicaset=replicaset)
+            replicaset['metadata']['ownerReferences'][0]['name'] = app
+            with self.subTest(app):
+                self.run_preflight([pod], replicaset=replicaset)
+        job = self.chat_pod()
+        job['metadata']['labels']['app'] = job['spec']['serviceAccountName'] = 'gemini-compression'
+        with self.assertRaisesRegex(ValueError, 'Wait for active'):
+            self.run_preflight([job])
+
     def test_only_the_genuine_ready_chat_pod_is_exempt(self):
         owner = lambda pod: pod['metadata']['ownerReferences'][0]
         labels = lambda pod: pod['metadata']['labels']
