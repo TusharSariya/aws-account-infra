@@ -440,14 +440,12 @@ def bucket_refresh(before, after, evidence):
     try:
         observed_policy = json.loads(after.get("policy"), object_pairs_hook=unique_pairs)
         managed_policy = json.loads(policy.get("policy"), object_pairs_hook=unique_pairs)
-        old_policy = before.get("policy")
-        if old_policy not in (None, ""):
-            old_policy = json.loads(old_policy, object_pairs_hook=unique_pairs)
     except (TypeError, ValueError):
         raise RolloutFailure("State-only refresh rejected: bucket policy evidence is missing or invalid") from None
     refresh_require(
-        isinstance(observed_policy, dict) and observed_policy == managed_policy
-        and (old_policy in (None, "") or old_policy == observed_policy),
+        # The bucket resource keeps its own copy, which goes stale whenever a rollout
+        # updates the policy. Drift in the managed policy itself is refused above.
+        isinstance(observed_policy, dict) and observed_policy == managed_policy,
         "the bucket policy differs from the managed policy",
     )
 

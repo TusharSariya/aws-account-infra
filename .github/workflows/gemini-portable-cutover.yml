@@ -9,7 +9,7 @@ on:
       operation:
         description: preflight and status change no workload
         type: choice
-        options: [preflight, status, stage, freeze, activate, quiesce, rollback]
+        options: [preflight, status, stage, freeze, activate, update, quiesce, rollback]
         default: preflight
 
 permissions: {}

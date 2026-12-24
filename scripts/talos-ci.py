@@ -115,13 +115,17 @@ def guard_storage_config(configs):
         retained.append({**laptop, 'name': name,
                          'provisioning': {'diskSelector': {'match': selector},
                                           'minSize': minimum, 'maxSize': maximum}})
-    expected_by_node = {'talos-worker-01': [expected], 'talos-worker-02': [expected], 'talos-cp-01': retained}
+    # Ledger of the Studio portable backup. Optional until its activation is complete.
+    backup = {**laptop, 'name': 'gemini-portable-backup',
+              'provisioning': {**laptop['provisioning'], 'minSize': '512MiB', 'maxSize': '512MiB'}}
+    expected_by_node = {'talos-worker-01': [[expected]], 'talos-worker-02': [[expected]],
+                        'talos-cp-01': [retained, [*retained, backup]]}
     for name, config in configs.items():
         docs = list(yaml.safe_load_all(config))
         if name in {'talos-worker-01', 'talos-worker-02'} and docs[0].get('machine', {}).get('sysctls', {}).get('user.max_user_namespaces') != '11255':
             raise StageError('Worker user namespaces are required to prevent project quota bypass')
         volumes = [d for d in docs if d.get('kind') == 'UserVolumeConfig']
-        if volumes != expected_by_node.get(name, []):
+        if volumes not in expected_by_node.get(name, [[]]):
             raise StageError('User volumes must match the dedicated disks and limits for each node')
 
 

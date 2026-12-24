@@ -287,6 +287,23 @@ def render_portable(revision, values):
         return ar.render_source(source, path)
 
 
+def verify_release(cutover, values, artifacts, revision):
+    """The merged portable release renders safely and matches its private build."""
+    require(values.get("portable") is True and values.get("portableRelease"),
+            "Commit the reviewed portable values first")
+    portable.verify_render(render_portable(revision, values), values)
+    verify_build(cutover, values, artifacts)
+
+
+def verify_build(cutover, values, artifacts):
+    require(artifacts, "Supply the private studio-release.json receipt")
+    gitlink = cutover.run(
+        "git", "-C", str(ar.ROOT), "ls-tree", "HEAD", "apps/platform/gemini-studio"
+    ).decode().split()
+    require(len(gitlink) == 4 and gitlink[0] == "160000", "Missing Studio gitlink")
+    portable.verify_artifacts(values, artifacts, gitlink[2])
+
+
 # Database.
 
 def probe_objects(name, image):
@@ -720,12 +737,7 @@ def preflight(cutover, *, values_path, artifacts, token="", database_probe=True)
         context.update(values=values, docs=docs, revision=revision)
 
     def artifacts_match():
-        require(artifacts, "Supply the private studio-release.json receipt")
-        gitlink = cutover.run(
-            "git", "-C", str(ar.ROOT), "ls-tree", "HEAD", "apps/platform/gemini-studio"
-        ).decode().split()
-        require(len(gitlink) == 4 and gitlink[0] == "160000", "Missing Studio gitlink")
-        portable.verify_artifacts(context.get("values") or {}, artifacts, gitlink[2])
+        verify_build(cutover, context.get("values") or {}, artifacts)
 
     def identity():
         review = cutover.kube("create", "-f", "-", obj={
