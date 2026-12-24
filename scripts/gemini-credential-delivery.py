@@ -42,8 +42,8 @@ ROLES = {
                               "homelab/homelab-gemini-portable-writer", "gemini-portable-writer-" + SUFFIX),
     "portable-verifier": Target("gemini-portable-backup-verifier", "/verifier", "profile studio-backup",
                                 "homelab/homelab-gemini-portable-verifier", "gemini-portable-verifier-" + SUFFIX),
-    # The archive sync identity predates the pathed roles and pins one subject.
-    "archive": Target("gemini-portable-archive", "/archive", "default", "homelab-gemini-sync", "gemini-sync",
+    # The archive sync identity pins one subject.
+    "archive": Target("gemini-portable-archive", "/archive", "default", "homelab/homelab-gemini-sync", "gemini-sync",
                       ARCHIVE_BUCKET, "cert.pem", "key.pem"),
 }
 UUID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
