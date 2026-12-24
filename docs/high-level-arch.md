@@ -182,7 +182,6 @@ flowchart LR
 | Queueing and priorities | [homelab-kueue.md](homelab-kueue.md) |
 | Gemini Studio | [gemini-studio.md](runbooks/gemini-studio.md), [storage decision](plans/gemini-durable-storage.md) |
 | Control plane | [main-control-plane.md](runbooks/main-control-plane.md) |
+| Who owns which part of the code | [main-cluster-iac.md](runbooks/main-cluster-iac.md) |
 | Backups in AWS | [homelab-recovery](../live/aws/staging/workloads/homelab-recovery/README.md) |
 | Open work | [#441 Studio](https://github.com/TusharSariya/aws-account-infra/issues/441), [#376 AI Chat](https://github.com/TusharSariya/aws-account-infra/issues/376), [#468 worker roles](https://github.com/TusharSariya/aws-account-infra/issues/468), [#427 full recovery](https://github.com/TusharSariya/aws-account-infra/issues/427) |
-
-[`architecture.md`](architecture.md) describes the retired Ubuntu setup and is kept only as history.

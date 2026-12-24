@@ -2,12 +2,14 @@
 
 The live installation uses automatic mode with a 30-minute idle threshold. New
 installations remain in observation until their private acceptance gates pass. The laptop hosts the control-plane VM, which runs DNS, access proxies, submission controllers and the power coordinator. The two worker VMs and their disks are retained across physical power cycles.
+An [earlier design](https://github.com/TusharSariya/aws-account-infra/blob/d890853/docs/plans/disposable-worker-lifecycle.md) deleted and recreated
+workers on demand. It was prototyped in `prototypes/` and not adopted.
 The coordinator host keys identify physical machines.
 
 | Location | Services |
 |---|---|
 | Ubuntu laptop | Main VM, retained-host coordinator, direct IMM/Proxmox management |
-| Laptop control-plane VM | Kubernetes API/etcd, CoreDNS, node networking, Cilium operator, Pi-hole, Tailscale operator/proxies, wake gateways, AI lifecycle, Kueue, ARC controller/listeners, Argo Workflows controller/server, Argo CD, Prometheus, Alertmanager and Grafana after placement acceptance |
+| Laptop control-plane VM | Kubernetes API/etcd, CoreDNS, node networking, Cilium operator, Tailscale operator/proxies, wake gateways, AI lifecycle, Kueue, ARC controller/listeners, Argo Workflows controller/server, Argo CD, Prometheus, Alertmanager and Grafana after placement acceptance |
 | Worker 02 (`secondary`, VM 103) | Preferred cold-wake and queue host. PostgreSQL/CNPG, Nexus and its database, Gemini Studio, local storage, backups, Loki and Alloy. |
 | Worker 01 (`primary`, VM 102) | Eligible disposable overflow compute with local scratch. Original worker-local data remains fenced for rollback. |
 

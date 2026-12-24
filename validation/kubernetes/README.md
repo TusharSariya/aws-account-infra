@@ -125,7 +125,7 @@ issue documents a narrow capability, not completion of its generalized version.
 This reconciles the deferred items in the pilot's
 [autoscaling design](https://github.com/TusharSariyaOrg/aws-account-infra/blob/cd48f53/docs/plans/homelab-autoscaling-iac.md),
 [operations plan](../../docs/plans/talos-two-worker-operations.md), and
-[production roadmap](../../docs/plans/production-kubernetes-homelab-roadmap.md).
+[production roadmap](https://github.com/TusharSariya/aws-account-infra/blob/d890853/docs/plans/production-kubernetes-homelab-roadmap.md).
 Physical shutdown awaits service migration; generalized lifecycle, app policies,
 CI/schedule/URL demand, automatic consolidation, cross-host stateful placement,
 production budgets, performance gates, larger stress and conformance remain future
