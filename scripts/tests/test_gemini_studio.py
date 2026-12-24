@@ -71,10 +71,10 @@ def test_private_source_pointer_matches_release_without_submodule_checkout():
         cwd=ROOT,
         text=True,
     ).split()
-    assert mode == "160000" and config["sourceRevision"] == revision
+    # The legacy pins stay on the version a rollback returns to.
+    live = config["portableRelease"] if config.get("portable") else config
+    assert mode == "160000" and live["sourceRevision"] == revision
     assert len(set(config["images"].values())) == 3
-    if "portableRelease" in config:
-        assert config["portableRelease"]["sourceRevision"] == revision
 
 
 def test_committed_values_render_for_their_mode():
