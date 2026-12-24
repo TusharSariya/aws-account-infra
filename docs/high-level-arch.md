@@ -9,58 +9,36 @@ the [network inventory](homelab-network-inventory.md).
 ## The whole system
 
 ```mermaid
----
-config:
-  theme: base
-  themeVariables:
-    fontFamily: Helvetica
-    fontSize: 15px
-    lineColor: "#64748b"
-    edgeLabelBackground: "#ffffff"
-  flowchart:
-    curve: basis
-    wrappingWidth: 300
-    nodeSpacing: 35
-    rankSpacing: 60
----
-flowchart LR
-  you(["<b>You</b><br/>Mac or phone"])
-  gh["<b>GitHub</b><br/>code, CI, app images"]
+flowchart TB
+  you["You<br/>Mac or phone"]
+  ts["Tailscale<br/>private network"]
 
   subgraph home["Home"]
-    direction LR
-    cp["<b>Ubuntu laptop</b><br/>always on<br/><br/>Control plane VM<br/>Kubernetes, Kueue, Argo CD,<br/>gateways, monitoring, power"]
-    w2["<b>Worker 02</b><br/>sleeps when idle<br/><br/>AI Chat, Gemini Studio, Nexus"]
-    w1["<b>Worker 01</b><br/>sleeps when idle<br/><br/>Overflow and batch jobs"]
+    subgraph laptop["Ubuntu laptop, always on"]
+      cp["Control plane VM, talos-cp-01<br/>Kubernetes API, Kueue, Argo CD,<br/>app gateways, monitoring,<br/>power coordinator"]
+    end
+    w2["Worker 02, sleeps when idle<br/>Main server<br/>AI Chat, Gemini Studio, Nexus"]
+    w1["Worker 01, sleeps when idle<br/>Overflow server<br/>Batch jobs, temporary files"]
   end
 
   subgraph outside["Outside services"]
-    ai["<b>AI providers</b><br/>Google Vertex AI, DeepSeek"]
-    supabase[("<b>Supabase</b><br/>chats and records")]
-    mega[("<b>MEGA</b><br/>Studio pictures")]
-    aws[("<b>AWS</b><br/>files, backups,<br/>small scheduled apps")]
+    supabase["Supabase<br/>chats and records"]
+    aws["AWS<br/>files, backups,<br/>small scheduled apps"]
+    mega["MEGA<br/>Studio pictures"]
+    ai["AI providers<br/>Google Vertex AI, DeepSeek"]
+    gh["GitHub<br/>code, CI, app images"]
   end
 
-  you -- "Tailscale" --> cp
+  you --> ts --> cp
+  cp -- "wakes, sleeps, sends work" --> w2
+  cp -- "wakes, sleeps, sends work" --> w1
+  w2 --> supabase
+  w2 --> aws
+  w2 --> mega
+  w2 --> ai
+  cp -- "Studio backup" --> aws
   gh -- "deploys" --> cp
-  cp == "wakes, sleeps,<br/>sends work" ==> w2
-  cp == "wakes, sleeps,<br/>sends work" ==> w1
-  w2 --> ai & supabase & mega & aws
-  cp -. "Studio backup" .-> aws
-  gh -. "deploys" .-> aws
-
-  classDef person fill:#1e293b,stroke:#1e293b,color:#ffffff
-  classDef brain fill:#dbeafe,stroke:#2563eb,color:#1e3a8a,stroke-width:2px
-  classDef worker fill:#dcfce7,stroke:#16a34a,color:#14532d
-  classDef cloud fill:#ffedd5,stroke:#ea580c,color:#7c2d12
-  classDef code fill:#ede9fe,stroke:#7c3aed,color:#4c1d95
-  class you person
-  class cp brain
-  class w1,w2 worker
-  class ai,supabase,mega,aws cloud
-  class gh code
-  style home fill:#f8fafc,stroke:#94a3b8,color:#334155
-  style outside fill:#fffbf5,stroke:#fdba74,color:#7c2d12
+  gh -- "deploys" --> aws
 ```
 
 The main idea: **the laptop makes decisions, the workers do the heavy work, and important
@@ -138,18 +116,6 @@ The account also has CloudTrail, GuardDuty, budgets and cost alerts.
 ## What happens when you open a sleeping app
 
 ```mermaid
----
-config:
-  theme: base
-  themeVariables:
-    fontFamily: Helvetica
-    lineColor: "#64748b"
-    actorBkg: "#dbeafe"
-    actorBorder: "#2563eb"
-    actorTextColor: "#1e3a8a"
-    signalColor: "#64748b"
-    signalTextColor: "#64748b"
----
 sequenceDiagram
   actor You
   participant G as Gateway (laptop)
@@ -179,31 +145,12 @@ Try it again once the app is up.
 ## How changes get deployed
 
 ```mermaid
----
-config:
-  theme: base
-  themeVariables:
-    fontFamily: Helvetica
-    lineColor: "#64748b"
-    edgeLabelBackground: "#ffffff"
-  flowchart:
-    wrappingWidth: 300
----
 flowchart LR
   pr["Pull request"] --> checks["Checks and plan"]
   checks -- "'apply' label" --> release["Release workflow"]
   release --> tofu["OpenTofu"] --> infra["AWS, Supabase, Talos,<br/>worker 01's VM, cluster services"]
   release --> argo["Argo CD"] --> apps["AI Chat and Gemini Studio"]
   release -- "after it succeeds" --> merge["Merge to main"]
-
-  classDef person fill:#1e293b,stroke:#1e293b,color:#ffffff
-  classDef step fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
-  classDef tool fill:#ede9fe,stroke:#7c3aed,color:#4c1d95
-  classDef result fill:#dcfce7,stroke:#16a34a,color:#14532d
-  class pr person
-  class checks,release step
-  class tofu,argo tool
-  class infra,apps,merge result
 ```
 
 - **OpenTofu** manages infrastructure. [`deploy-units.json`](../deploy-units.json) lists the
