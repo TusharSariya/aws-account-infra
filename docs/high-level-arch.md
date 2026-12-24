@@ -26,11 +26,11 @@ The control plane makes decisions and the workers do the heavy work.
 
 ## The machines
 
-| Machine | Power | Database | Persistent disk | Role |
-| --- | --- | --- | --- | --- |
-| **Control plane** | Always on | No | Small, for its own state | Receives requests, schedules work, and wakes or sleeps the workers |
-| **Worker 02** | Sleeps when idle | PostgreSQL | Yes | Main worker. Runs anything that needs a local database or disk |
-| **Worker 01** | Sleeps when idle | No | No, temporary files only | Overflow. Runs work that keeps nothing on the server |
+| Machine | Power | Database | Persistent disk |
+| --- | --- | --- | --- |
+| **Control plane** | Always on | No | Small, for its own state |
+| **Worker 02** | Sleeps when idle | PostgreSQL | Yes |
+| **Worker 01** | Sleeps when idle | No | No, temporary files only |
 
 The control plane is a virtual machine on a laptop. Each worker is a virtual machine on its
 own server. All three run Talos and form one Kubernetes cluster.
