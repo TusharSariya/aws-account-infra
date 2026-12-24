@@ -56,8 +56,8 @@ geminiDispatcher:
     compression: c3edfed8dda061fbf2f7b05e16a518c889f34558fca3bc32d53aabe3c175f1cb
     sync: c95cc9ab3d79fbcc280290d57c0d9f8f97edcf146572162fff22373cb5de743a
   maxOutstanding:
-    compression: 0
-    sync: 0
+    compression: 2
+    sync: 1
   # Same reviewed bounds as feasibilityProfiles in homelab-ci/pool-values.yaml.
   potentialProfiles:
     talos-worker-01: {cpu: "37950m", memory: "114688000Ki", ephemeral-storage: "306828856017", pods: "110"}
