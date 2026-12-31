@@ -269,7 +269,7 @@ def selection(paths):
 
 def main():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    print("event: " + event)
+    print("event:", json.dumps(event))
     paths = changed_paths(event, os.environ["GITHUB_EVENT_NAME"])
     print("paths: ")
     print(paths)
