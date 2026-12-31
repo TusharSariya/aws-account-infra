@@ -54,6 +54,8 @@ CIRCULAR = {
     ('scorecard', '*'),
     # Builds the control-plane power coordinator that wakes the hosts running ARC.
     ('homelab-coordinator-image', 'build'),
+    # Builds the image that the ARC runners themselves run.
+    ('ci-runner-image', 'build'),
     # Recovery must finish if worker admission or power fails.
     ('portal-databases', 'configure'),
     # Hosted database change with no cluster access, like portal-databases.
