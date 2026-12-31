@@ -50,6 +50,20 @@ scripts/issue-board.sh TICKET Ready Next
 - Close as not planned when it is superseded or no longer needed, and link what replaced it.
 - Close an epic only when its own results are met, not just because its tickets are closed.
 
+## Approving deployments
+
+Adding the `apply` label approves a deployment. Read the plan first, then decide by
+the riskiest change in it.
+
+| Change | Examples | Who approves |
+| --- | --- | --- |
+| Routine | App releases, chart and config changes, Lambda code | Agent |
+| Infrastructure, nothing destroyed | New or changed resources | Agent, if checks pass |
+| Destructive | Anything deleted or replaced, disks, databases | Owner |
+| Control | IAM, secrets, repository rules, runners, workflows, the control plane, these rules | Owner |
+
+If unsure which applies, ask the owner.
+
 ## Homelab hardware context
 
 Use these incident records when diagnosing a failed boot, RAID alert, ECC warning
