@@ -31,7 +31,9 @@ in dependency order. Only states whose plan has changes are applied.
 | AWS, Supabase, GitHub settings | Ours | Yes, to GitHub's |
 | Proxmox, Talos, cluster base, CI runner image | GitHub's | No |
 
-A state that needs a different runner gets its own workflow.
+A state that needs a different runner gets its own workflow. The owner applies changes to the
+pipeline's AWS roles, their trust policy and the state bucket by hand
+([ADR 00001](00001-cloud.md)).
 
 **One group per pull request.** A change that spans groups is a stack, merged in the layer
 order of [ADR 00007](00007-pipeline-flow.md).

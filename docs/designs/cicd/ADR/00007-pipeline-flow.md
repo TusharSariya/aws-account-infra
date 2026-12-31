@@ -1,28 +1,49 @@
 # ADR 00007: Pipeline flow
 
-Status: Applying before merge, and its rules, accepted 2026-12-28. The rest is still
-proposed.
+Status: Applying before merge, and its rules, are accepted. Everything else is proposed.
 
 ## Context
 
-ADRs 00001 to 00004 choose a tool and a place to run for each layer. This one decides
-how a change moves through them: order, approval, plans, drift and undo.
+Each layer has its own tool ([ADR 00001](00001-cloud.md) to
+[ADR 00004](00004-cluster.md)). A change needs one path through them.
 
-Problems today:
-
-- AWS, GitHub and Proxmox units plan again during apply, so the result can differ
-  from the reviewed plan.
-- Apply runs on the branch merged with `main` as it was when the run started. If `main`
-  has moved since, or another pull request has applied but not merged, the apply can
-  undo that change.
-- The `apply` label stays on the pull request, so a commit pushed after approval is
-  applied without anyone approving it.
-- One job applies every layer, on one runner.
-- Nothing looks for drift.
+- A deployment makes the reviewed change, or stops, and a merged pull request matches
+  what is deployed ([PRD](../PRD/cicd.md) requirements 3 and 4).
+- An OpenTofu apply can fail for reasons a plan cannot show, such as a missing
+  permission or a sleeping server.
 
 ## Decision
 
-### The path of a change
+### Applying before merge (accepted)
+
+OpenTofu applies before the pull request merges, so `main` only gets changes that
+worked, and a failed apply is fixed in the same pull request. Argo CD is the exception:
+it deploys after merge because it reads `main`. It keeps retrying and reports when the
+cluster does not match, so a failure is visible. OpenTofu runs once and stops.
+
+**Rules that make it safe**
+
+1. Approval is for one commit. Any new push removes the `apply` label.
+2. Apply uses the reviewed plan, and stops if `main` or the state has changed.
+3. One apply at a time. The lock is held until the pull request merges or is undone,
+   not only while the job runs.
+4. A pull request that changes infrastructure cannot merge without a successful apply.
+5. It merges automatically as soon as the apply and its checks pass.
+
+**When an apply fails halfway**, what was already changed stays changed. Nothing is rolled
+back automatically.
+
+1. The pull request stays open and keeps the lock.
+2. Fix it with another commit, which is planned and approved again.
+3. Or give up: apply `main` again for the same units, review that plan like any other,
+   then close the pull request. This does not bring back deleted data.
+
+In an emergency the owner can release the lock by hand and says why on the pull request.
+
+### The path of a change (proposed)
+
+Our own GitHub Actions workflows run it, because they can do every layer, with wake, hold
+and readiness steps.
 
 ```mermaid
 flowchart TD
@@ -49,45 +70,7 @@ flowchart TD
 
 Who may approve what is in `AGENTS.md`.
 
-### When to apply: before or after merge (accepted)
-
-**Before merge**, as now, with rules that close its gaps.
-
-| Option | For | Against | Verdict |
-| --- | --- | --- | --- |
-| **Before merge** | `main` only gets changes that worked. A failed apply is fixed in the same pull request | Until it merges, reality is ahead of `main`. Another apply can undo it | **Use** |
-| After merge | Usual GitOps order. `main` is always the instruction. No branch can apply | A failed apply leaves `main` describing something that does not exist, and needs a second pull request | Only for Argo CD |
-| Merge queue | Tests each change against the latest `main`, one at a time | Not offered for repositories owned by a user, as far as we know | Not available |
-| Before or after, by risk | Low-risk changes are quicker | Two paths to learn and maintain for OpenTofu | Exclude |
-
-Requirement 3 decides it: a merged pull request must match what is deployed. OpenTofu
-applies often fail for reasons a plan cannot show, such as a missing permission or a
-server that is asleep.
-
-Argo CD is the exception because it reads `main`. It keeps retrying and reports when the
-cluster does not match, so a failure is visible. OpenTofu runs once and stops.
-
-**Rules that make it safe**
-
-1. Approval is for one commit. Any new push removes the `apply` label.
-2. Apply uses the reviewed plan, and stops if `main` or the state has changed.
-3. One apply at a time. The lock is held until the pull request merges or is undone,
-   not only while the job runs.
-4. A pull request that changes infrastructure cannot merge without a successful apply.
-5. It merges automatically as soon as the apply and its checks pass.
-
-**When an apply fails halfway**
-
-What was already changed stays changed. Nothing is rolled back automatically.
-
-1. The pull request stays open and keeps the lock.
-2. Fix it with another commit, which is planned and approved again.
-3. Or give up: apply `main` again for the same units, review that plan like any other,
-   then close the pull request. This does not bring back deleted data.
-
-In an emergency the owner can release the lock by hand and says why on the pull request.
-
-### Layer order
+### Layer order (proposed)
 
 1. Cloud
 2. Hosts
@@ -97,30 +80,26 @@ In an emergency the owner can release the lock by hand and says why on the pull 
 6. Cluster resources, after merge
 
 Each layer is its own job on its own runner, and starts when the one before succeeds.
-If one fails, the later ones do not run and the pull request does not merge.
-Within a layer, Terragrunt decides the order.
+If one fails, the later ones do not run and the pull request does not merge. Within a
+layer, Terragrunt decides the order. Existing safety steps (wake, hold, credential
+checks) are kept, in their layer.
 
 Prefer one layer per pull request. It is easier to review and to undo.
-[ADR 00009](00009-opentofu-layout.md) proposes making this a rule for OpenTofu, and gives
-each group of states its own workflow.
+[ADR 00009](00009-opentofu-layout.md) proposes making this a rule for OpenTofu, and
+gives each group of states its own workflow.
 
-### Saved plans
+### Saved plans (proposed)
 
 - The plan job saves the plan file to a private, encrypted S3 prefix. It is named by
   commit and unit, and deleted after a few days. It is never a workflow artifact,
   because the repository is public and plans can contain secrets.
-- Apply uses exactly that file. If the commit or the state has changed since, it stops
-  and a new plan is needed.
+- Apply uses exactly that file, or stops. OpenTofu's own state lock stays on as well.
 - A unit that depends on outputs which do not exist yet is planned after its
   dependency is applied, and shown again before it is applied.
 - The comment on the pull request leaves out sensitive values and highlights anything
   deleted or replaced.
 
-### Branches and locks
-
-The rules are in "When to apply" above. OpenTofu's own state lock stays on as well.
-
-### Drift
+### Drift (proposed)
 
 | Layer | How | When |
 | --- | --- | --- |
@@ -131,30 +110,32 @@ The rules are in "When to apply" above. OpenTofu's own state lock stays on as we
 Drift opens or updates one GitHub issue per layer. It is never fixed automatically,
 except by Argo CD for stateless applications.
 
-### Undo
+### Undo (proposed)
 
 Revert the commit, and let the same path apply it. That does not bring back deleted
 data, so anything holding data has `prevent_destroy`, or pruning off, and a backup.
 
-## Candidates for the orchestrator
+## Alternatives
 
-| Tool | For | Against | Verdict |
-| --- | --- | --- | --- |
-| Our GitHub Actions workflows | Can do every layer, with wake, hold and readiness steps | We maintain them | **Use** |
-| Atlantis | Made for this flow | OpenTofu only; a server in the homelab | Exclude |
-| Digger, Terrateam | Similar, on Actions | OpenTofu only; our extra steps must fit theirs | Exclude for now |
-| Spacelift, env0, Scalr | Drift, policies, approvals | Cost; a third party with access to everything | Exclude |
-| Argo Workflows | Already in the cluster | Cannot change what it runs on | Exclude |
-| GitHub merge queue | Solves stale branches | Not offered, as far as we know, for repositories owned by a user | Exclude |
+| Option | Why not |
+| --- | --- |
+| Apply after merge (used only for Argo CD) | A failed apply leaves `main` describing something that does not exist, and needs a second pull request |
+| Before or after merge, by risk | Two paths to learn and maintain for OpenTofu |
+| GitHub merge queue | Not offered, as far as we know, for repositories owned by a user |
+| Atlantis | OpenTofu only, and a server in the homelab |
+| Digger or Terrateam (excluded for now) | OpenTofu only, and our extra steps must fit theirs |
+| Spacelift, env0 or Scalr | Cost, and a third party with access to everything |
+| Argo Workflows | Cannot change what it runs on |
 
 ## Consequences
 
-- The single apply job is split by layer, and most inline script leaves the YAML.
-- `deploy-units.json` shrinks as Terragrunt takes over dependencies.
+- Until a pull request merges, reality is ahead of `main`, and another apply can undo it.
 - A stuck pull request blocks other infrastructure changes until it is fixed or undone.
 - More plans have to be made again, because `main` moves. That is the price of
   requirement 3.
-- Existing safety steps (wake, hold, credential checks) are kept, in their layer.
+- We maintain the workflows.
+- Each layer has its own apply job, and most inline script leaves the YAML.
+- `deploy-units.json` shrinks as Terragrunt takes over dependencies.
 
 ## Open questions
 

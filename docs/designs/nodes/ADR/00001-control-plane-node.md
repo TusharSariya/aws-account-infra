@@ -1,24 +1,20 @@
 # ADR 00001: What may run on the control plane node
 
-Status: Accepted 2026-12-30.
+Status: Accepted.
 
 ## Context
 
-The control plane node is always on, small, and the only one of its kind. The workers
-are large and sleep when idle. If the control plane node runs out of memory or breaks,
-the whole cluster stops.
-
-So the question for anything new is: **can I place this on the control plane node?**
-This record answers it by category, not by naming each program.
+The control plane node is always on, small, and the only one of its kind. If it runs out
+of memory or breaks, the whole cluster stops. The workers are large and sleep when idle.
+Anything new needs a clear answer to "can I place this on the control plane node?", by
+category rather than by naming each program.
 
 ## Decision
 
 **The control plane node holds what the cluster needs to run, and what has to work while
 every worker is asleep. Everything else goes on a worker.**
 
-### Can I place this here?
-
-Answer in order. Stop at the first "no".
+**Can I place this here?** Answer in order. Stop at the first "no".
 
 | # | Question | If no |
 | --- | --- | --- |
@@ -30,7 +26,7 @@ Answer in order. Stop at the first "no".
 
 Five times yes means yes. **When in doubt, use a worker.**
 
-### Allowed categories
+**Allowed categories.**
 
 | Category | What it does | Kind of thing |
 | --- | --- | --- |
@@ -41,7 +37,7 @@ Five times yes means yes. **When in doubt, use a worker.**
 | **Notices trouble** | Tells the owner that something is wrong | Health checks, alerts |
 | **Cannot wait for a worker** | Would lose data if it waited, and is not worth waking a worker for | Small receivers and buffers, light scheduled copies |
 
-### Never here
+**Never here:**
 
 - Applications and their databases
 - Dashboards and other pages that people look at
@@ -50,38 +46,28 @@ Five times yes means yes. **When in doubt, use a worker.**
 - Code from outside, such as pull requests
 - Anything placed here only because a worker is asleep or full
 
-### The usual pattern: split it
+**Split it.** Most things that seem to need this node only need a small part of it here.
+That part listens, wakes a worker and passes the work on. It does no work itself. Only
+real use wakes a worker. Health checks, collectors and dashboards must not.
 
-Most things that seem to need this node only need a small part of it here:
-
-```mermaid
-flowchart LR
-    U[Request, job or schedule] --> S[Small always-on part]
-    S -- wakes --> W[Worker]
-    W --> R[The real work]
-```
-
-The small part listens, wakes a worker and passes the work on. It does no work itself.
-Only real use wakes a worker. Health checks, collectors and dashboards must not.
-
-### Adding something
+**Adding something.**
 
 - The node stays closed to ordinary pods. Each exception is explicit in its manifest,
   with a comment that names its category.
 - A new category changes this record, and needs the owner's approval.
 - If something here no longer passes the questions, it moves to a worker.
 
-## Candidates
+## Alternatives
 
-| Option | For | Against | Verdict |
-| --- | --- | --- | --- |
-| **Categories and a test** | Answers new cases; keeps the node small | Needs some judgement | **Use** |
-| A list of allowed programs | Exact | Out of date with every change; says nothing about new cases | Exclude |
-| Only Kubernetes itself | Safest | Nothing could wake a worker, repair the cluster or raise an alert | Exclude |
-| Anything that fits | No decisions to make | Fills the node until the cluster is at risk | Exclude |
+| Option | Why not |
+| --- | --- |
+| A list of allowed programs | Out of date with every change, and says nothing about new cases |
+| Only Kubernetes itself | Nothing could wake a worker, repair the cluster or raise an alert |
+| Anything that fits | Fills the node until the cluster is at risk |
 
 ## Consequences
 
+- New cases are answered by the test, which needs some judgement.
+- The node stays small.
 - Apps and dashboards can take several minutes to open, because a worker has to wake.
 - If the workers are broken, dashboards are not available. Alerts still are.
-- What runs here now has to be checked against this record once.
