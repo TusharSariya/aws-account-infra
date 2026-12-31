@@ -101,6 +101,8 @@ If one fails, the later ones do not run and the pull request does not merge.
 Within a layer, Terragrunt decides the order.
 
 Prefer one layer per pull request. It is easier to review and to undo.
+[ADR 00009](00009-opentofu-layout.md) proposes making this a rule for OpenTofu, and gives
+each group of states its own workflow.
 
 ### Saved plans
 
