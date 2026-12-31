@@ -392,21 +392,6 @@
       ]
     },
     {
-      "id": "aws-staging-backup-sse-s3-migration",
-      "cloud": "aws",
-      "environment": "staging",
-      "path": "live/aws/staging/migrations/backup-sse-s3",
-      "var_file": "config/environments/aws/staging/backup-sse-s3-migration.tfvars",
-      "region": "us-east-1",
-      "dependencies": [
-        "aws-staging-homelab-recovery"
-      ],
-      "ci": false,
-      "watch": [
-        "live/aws/staging/migrations/backup-sse-s3/"
-      ]
-    },
-    {
       "id": "aws-staging-technology-digest",
       "cloud": "aws",
       "environment": "staging",
