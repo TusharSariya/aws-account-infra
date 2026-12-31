@@ -33,8 +33,6 @@ For an existing checkout, reattach each relocated root before making changes:
 ```bash
 ./scripts/infra.sh aws-staging-account init -reconfigure
 ./scripts/infra.sh aws-staging-account plan
-./scripts/infra.sh aws-staging-rag init -reconfigure
-./scripts/infra.sh aws-staging-rag plan
 ./scripts/infra.sh aws-staging-court-booker init
 ./scripts/infra.sh aws-staging-court-booker plan
 ./scripts/infra.sh aws-staging-court-booker-api init
@@ -59,8 +57,6 @@ AWS_PROFILE=admin tofu apply
 cd ../../../..
 ./scripts/infra.sh aws-staging-account init
 ./scripts/infra.sh aws-staging-account apply
-./scripts/infra.sh aws-staging-rag init
-./scripts/infra.sh aws-staging-rag apply
 ./scripts/infra.sh aws-staging-court-booker init
 ./scripts/infra.sh aws-staging-court-booker apply
 ./scripts/infra.sh aws-staging-court-booker-api init

@@ -10,7 +10,6 @@ provider namespaces, not implemented environments.
 
 ```bash
 ./scripts/infra.sh aws-staging-account plan
-./scripts/infra.sh aws-staging-rag plan
 ./scripts/infra.sh aws-staging-court-booker plan
 ./scripts/infra.sh aws-staging-court-booker-api plan
 ./scripts/localstack.sh up

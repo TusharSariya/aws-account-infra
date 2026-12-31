@@ -47,9 +47,9 @@ class SelectionTests(unittest.TestCase):
 
     def test_shared_module_selects_only_consumers(self):
         selected = units.select_units(['modules/aws/ecr_repository/main.tf'], units.load_units())
-        self.assertEqual({u['id'] for u in selected}, {'aws-staging-rag', 'aws-staging-court-booker'})
+        self.assertEqual({u['id'] for u in selected}, {'aws-staging-court-booker'})
         selected = units.select_units(['modules/aws/encrypted_s3_bucket/main.tf'], units.load_units())
-        self.assertEqual({u['id'] for u in selected}, {'aws-staging-rag', 'aws-staging-homelab-recovery'})
+        self.assertEqual({u['id'] for u in selected}, {'aws-staging-homelab-recovery'})
 
     def test_root_change_does_not_select_unchanged_prerequisites(self):
         selected = units.select_units(['config/environments/aws/staging/court-booker-api.tfvars'],
