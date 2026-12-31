@@ -17,7 +17,8 @@ permissions:
 jobs:
   detect:
     if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    # Always hosted: every fix must pass this, including one for the cluster runners.
+    runs-on: ubuntu-latest
     outputs:
       units: ${{ steps.units.outputs.units }}
       aws_units: ${{ steps.units.outputs.aws_units }}
@@ -437,7 +438,8 @@ jobs:
   plan-gate:
     needs: [detect, plan, supabase-plan, proxmox-plan, talos-plan, applications-plan, github-plan, checkov, tflint, trivy, homelab-config-tests, homelab-apps-tests, homelab-recovery-tests, offline-validation]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    # Always hosted: every fix must pass this, including one for the cluster runners.
+    runs-on: ubuntu-latest
     steps:
       - env:
           NEEDS_JSON: ${{ toJSON(needs) }}
