@@ -14,6 +14,9 @@ each one through a change in that state's folder
 **Packages.** A module used by more than one state is published to GitHub Container
 Registry as a versioned OCI package. A module with one user stays in that state's folder.
 
+**Why.** A state downloads only the module it uses, a digest cannot be moved, and an open pull
+request can publish a candidate.
+
 **Pinning.** A state pins a package by digest and notes its version and update policy:
 
 ```hcl

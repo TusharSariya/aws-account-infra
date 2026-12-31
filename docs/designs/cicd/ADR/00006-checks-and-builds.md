@@ -33,6 +33,11 @@ This decision does not cover:
 | New vulnerable packages | Dependency review | Blocks |
 | Existing vulnerable packages | Trivy | Reports |
 
+**Why these.** We tried the scanners on deliberate mistakes. Checkov caught all 14 in OpenTofu,
+where Trivy would have blocked 6. In Kubernetes, Trivy blocked a mounted host disk and a role
+that reads every secret, which Checkov missed. Only kubeconform caught misspelled fields,
+wrong types and removed API versions.
+
 - **One OpenTofu scanner.** Trivy's OpenTofu scan is off, because Checkov covers it.
 - **Exceptions.** Checkov rules that we always decline, such as customer-managed
   encryption keys, are turned off once in `.checkov.yaml` with a reason. Rules about IAM

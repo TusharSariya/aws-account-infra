@@ -14,6 +14,8 @@ builds do not fetch them from the internet each time.
 **Nexus is the one dependency cache, on worker 02.** It caches Python, npm, Go and
 Ubuntu/Debian packages, container images, GitHub downloads and image build layers.
 
+Why: one service covers every type.
+
 **Rules.**
 
 1. **Everything in it can be deleted.** It never holds the only copy of anything, so it is
@@ -61,15 +63,15 @@ avoid Docker Hub's limit.
 
 ## Alternatives
 
-| Option | Why not |
-| --- | --- |
-| One small tool per type: Verdaccio, devpi, Athens, zot | Four or more things to run, and none covers Ubuntu packages |
-| zot or Harbor | Images only. zot is the choice if only images are ever needed |
-| Pulp | No Go support found, and more setup |
-| Artifact Keeper | Newer, and needs a search server. Look again if Nexus's limits become a problem |
-| Spegel | Images only, and little gain with two workers |
-| GitHub's cache | Downloaded over the internet every time. Used for builds that do not run at home |
-| No cache | Slower builds, and Docker Hub allows 100 downloads per 6 hours without an account |
+| Option | For | Why not |
+| --- | --- | --- |
+| One small tool per type: Verdaccio, devpi, Athens, zot | Each is light and simple | Four or more things to run, and none covers Ubuntu packages |
+| zot or Harbor | Good for container images | Images only. zot is the choice if only images are ever needed |
+| Pulp | Open source, with no usage limits found | No Go support found, and more setup |
+| Artifact Keeper | Aims to replace Nexus, with many formats | Newer, and needs a search server. Look again if Nexus's limits become a problem |
+| Spegel | Machines share images they already have | Images only, and little gain with two workers |
+| GitHub's cache | Nothing to run | Downloaded over the internet every time. Used for builds that do not run at home |
+| No cache | Simplest | Slower builds, and Docker Hub allows 100 downloads per 6 hours without an account |
 
 ## Consequences
 

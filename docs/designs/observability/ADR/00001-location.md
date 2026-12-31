@@ -12,6 +12,7 @@ has enough compute and is the preferred service host, but it sleeps.
 ## Decision
 
 **Last month.** All signals are stored and queried on worker 02, capped at 30 GB in total.
+It has enough compute for broad searches, and keeping a month locally avoids cloud cost.
 
 **Full year.** Every node's collector uploads its own logs, metrics and traces to offsite
 storage in batches. The other 11 months are held only there.
@@ -33,10 +34,10 @@ devices, stay on the control plane node.
 
 ## Alternatives
 
-| Option | Why not |
-| --- | --- |
-| Last month on the control plane node | Estimated too small for broad 30-day searches (2 cores, 8 GB), especially several at once from agents, and its disk is shared with `etcd` |
-| Offsite only | Cost limits volume, and querying needs the internet |
+| Option | For | Why not |
+| --- | --- | --- |
+| Last month on the control plane node | Always on, so a search needs no wake | Estimated too small for broad 30-day searches (2 cores, 8 GB), especially several at once from agents, and its disk is shared with `etcd` |
+| Offsite only | Survives local failures and losing the site | Cost limits volume, and querying needs the internet |
 
 ## Consequences
 

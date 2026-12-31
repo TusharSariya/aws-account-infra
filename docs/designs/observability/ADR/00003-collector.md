@@ -25,7 +25,7 @@ demand and go to worker 02 only. One collector choice must cover all four
 ## Decision
 
 **Grafana Alloy runs on every machine.** One agent collects all four signals, including
-SNMP and eBPF profiles.
+SNMP and eBPF profiles. No other candidate does that without a second agent or alpha parts.
 
 **S3 path.** Alloy's log and metric pipelines reach the S3 exporter through
 `otelcol.receiver.loki` and `otelcol.receiver.prometheus`. The exporter retries forever,
@@ -57,12 +57,12 @@ added as a second agent for the S3 copies.
 
 ## Alternatives
 
-| Option | Why not |
-| --- | --- |
-| OpenTelemetry Collector (contrib) | SNMP and profiles are only alpha, with a separate profiler. It stays the first fallback |
-| Vector | No profiles or SNMP, and trace support is experimental. It stays a fallback for S3 copies |
-| Fluent Bit | Profiles are only an experimental passthrough |
-| vlagent and vmagent | Two agents for two signals, none for traces or profiles, and no S3 output found |
+| Option | For | Why not |
+| --- | --- | --- |
+| OpenTelemetry Collector (contrib) | Vendor-neutral, with a queue per exporter | SNMP and profiles are only alpha, with a separate profiler. It stays the first fallback |
+| Vector | The only S3 output here marked stable | No profiles or SNMP, and trace support is experimental. It stays a fallback for S3 copies |
+| Fluent Bit | Small, with stable OTLP logs, metrics and traces | Profiles are only an experimental passthrough |
+| vlagent and vmagent | Light, with separate disk queues | Two agents for two signals, none for traces or profiles, and no S3 output found |
 
 ## Consequences
 

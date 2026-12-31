@@ -15,6 +15,9 @@ each state must be able to run on our runners or GitHub's
 
 ## Decision
 
+**Why.** Path filters start nothing for groups that were not touched. Terragrunt gives the
+order between states that GitHub cannot.
+
 **Folders.** Each state has one folder under `live/`, holding its configuration, settings,
 dependencies and any code only it uses. Nothing in it refers to a path outside it. Shared
 code is a versioned package ([ADR 00010](00010-module-packages.md)). State keys are written

@@ -14,6 +14,8 @@ Everything else goes on a worker.
 **Both workers run general container workloads. Worker 01 is completely stateless.
 Worker 02 also hosts on-device services.**
 
+Why: the rule is simple, and only one machine's data has to be protected.
+
 An **on-device service** keeps data on the machine's own disk, or is relied on by other
 work in the cluster to be there.
 
@@ -51,11 +53,11 @@ Which services run on worker 02 is not decided here. Each one gets its own decis
 
 ## Alternatives
 
-| Option | Why not |
-| --- | --- |
-| Data on both workers | Worker 01's disks are degraded, and there are two places to protect |
-| Storage copied across both | Both must be awake, it is slow, and one copy is on degraded disks |
-| Both stateless | Nowhere for a local cache or large data |
+| Option | For | Why not |
+| --- | --- | --- |
+| Data on both workers | Uses both disks | Worker 01's disks are degraded, and there are two places to protect |
+| Storage copied across both | Survives losing one worker | Both must be awake, it is slow, and one copy is on degraded disks |
+| Both stateless | Both can be replaced freely | Nowhere for a local cache or large data |
 
 ## Consequences
 

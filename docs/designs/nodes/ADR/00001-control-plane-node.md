@@ -14,6 +14,8 @@ category rather than by naming each program.
 **The control plane node holds what the cluster needs to run, and what has to work while
 every worker is asleep. Everything else goes on a worker.**
 
+Why categories and a test: they answer new cases, and keep the node small.
+
 **Can I place this here?** Answer in order. Stop at the first "no".
 
 | # | Question | If no |
@@ -59,11 +61,11 @@ real use wakes a worker. Health checks, collectors and dashboards must not.
 
 ## Alternatives
 
-| Option | Why not |
-| --- | --- |
-| A list of allowed programs | Out of date with every change, and says nothing about new cases |
-| Only Kubernetes itself | Nothing could wake a worker, repair the cluster or raise an alert |
-| Anything that fits | Fills the node until the cluster is at risk |
+| Option | For | Why not |
+| --- | --- | --- |
+| A list of allowed programs | Exact | Out of date with every change, and says nothing about new cases |
+| Only Kubernetes itself | Safest | Nothing could wake a worker, repair the cluster or raise an alert |
+| Anything that fits | No decisions to make | Fills the node until the cluster is at risk |
 
 ## Consequences
 

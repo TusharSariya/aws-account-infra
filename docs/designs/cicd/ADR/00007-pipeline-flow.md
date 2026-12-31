@@ -117,15 +117,15 @@ data, so anything holding data has `prevent_destroy`, or pruning off, and a back
 
 ## Alternatives
 
-| Option | Why not |
-| --- | --- |
-| Apply after merge (used only for Argo CD) | A failed apply leaves `main` describing something that does not exist, and needs a second pull request |
-| Before or after merge, by risk | Two paths to learn and maintain for OpenTofu |
-| GitHub merge queue | Not offered, as far as we know, for repositories owned by a user |
-| Atlantis | OpenTofu only, and a server in the homelab |
-| Digger or Terrateam (excluded for now) | OpenTofu only, and our extra steps must fit theirs |
-| Spacelift, env0 or Scalr | Cost, and a third party with access to everything |
-| Argo Workflows | Cannot change what it runs on |
+| Option | For | Why not |
+| --- | --- | --- |
+| Apply after merge (used only for Argo CD) | The usual GitOps order: `main` is always the instruction, and no branch can apply | A failed apply leaves `main` describing something that does not exist, and needs a second pull request |
+| Before or after merge, by risk | Low-risk changes are quicker | Two paths to learn and maintain for OpenTofu |
+| GitHub merge queue | Tests each change against the latest `main` | Not offered, as far as we know, for repositories owned by a user |
+| Atlantis | Made for this flow | OpenTofu only, and a server in the homelab |
+| Digger or Terrateam (excluded for now) | Made for this flow, on GitHub Actions | OpenTofu only, and our extra steps must fit theirs |
+| Spacelift, env0 or Scalr | Drift, policies and approvals | Cost, and a third party with access to everything |
+| Argo Workflows | Runs in the cluster already | Cannot change what it runs on |
 
 ## Consequences
 

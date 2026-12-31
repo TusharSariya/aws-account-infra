@@ -17,8 +17,13 @@ Worker 02 has a persistent disk for on-device services
 ## Decision
 
 **Each service gets its own private volume. The owner gets one separate file area, reached
-only through a file app, Copyparty. The two never mix.** Copyparty is
-chosen because the owner is the only person using it.
+only through a file app, Copyparty. The two never mix.**
+
+- **Why a volume per service, with Unix IDs:** it is built in, and enforced by Kubernetes and
+  the kernel.
+- **Why Copyparty:** the owner is the only person using it, and most of what SFTPGo adds is for
+  managing several people. Copyparty is very light, has excellent uploads and a media player,
+  works on phones, offers SFTP and WebDAV, and keeps its access rules in a file that fits in Git.
 
 ```mermaid
 flowchart LR
@@ -95,18 +100,18 @@ never hold the only copy of important data. Each service decides on its own back
 
 ## Alternatives
 
-| Option | Why not |
-| --- | --- |
-| Unix groups on one shared folder | One wrong permission exposes everything |
-| Network drive (NFS) | Basic NFS trusts the user ID it is given |
-| S3-style storage in the cluster | One more service to run. Later, if services must share many files |
-| OpenFGA | Only answers the question, so the app has to ask every time, and it cannot protect a mounted folder. Fits an app of our own with detailed sharing |
-| SFTPGo | Mostly for managing several people. Chosen if several people need private folders |
-| OpenCloud | A bigger system, and its Kubernetes chart is listed as paid. Chosen if automatic phone backup or two-way sync is wanted |
-| FileBrowser Quantum | Repeated flaws let users get past folder rules, and keeping them inside is the app's main job. Access is open unless a setting is changed, and there is no SFTP |
-| Nextcloud | Heaviest, needs a proper database, and has more to patch |
-| Filestash | Single sign-on and roles are listed under the paid plan |
-| FileBrowser | Archived |
+| Option | For | Why not |
+| --- | --- | --- |
+| Unix groups on one shared folder | Familiar | One wrong permission exposes everything |
+| Network drive (NFS) | Easy to share | Basic NFS trusts the user ID it is given |
+| S3-style storage in the cluster | Keys and rules per service | One more service to run. Later, if services must share many files |
+| OpenFGA | Very detailed rules | Only answers the question, so the app has to ask every time, and it cannot protect a mounted folder. Fits an app of our own with detailed sharing |
+| SFTPGo | Permissions per folder, groups and quotas, SFTP and WebDAV | Mostly for managing several people. Chosen if several people need private folders |
+| OpenCloud | Closest to Google Drive: shared spaces, desktop and phone apps | A bigger system, and its Kubernetes chart is listed as paid. Chosen if automatic phone backup or two-way sync is wanted |
+| FileBrowser Quantum | Nicest for browsing: fast search, thumbnails, previews | Repeated flaws let users get past folder rules, and keeping them inside is the app's main job. Access is open unless a setting is changed, and there is no SFTP |
+| Nextcloud | Many apps, team folders | Heaviest, needs a proper database, and has more to patch |
+| Filestash | Attractive page over existing storage | Single sign-on and roles are listed under the paid plan |
+| FileBrowser | Well known | Archived |
 
 ## Consequences
 

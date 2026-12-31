@@ -11,7 +11,7 @@ cost at most 1 USD a month of cloud spend and survive the loss of any machine or
 ## Decision
 
 **Service.** Amazon S3, which charges mainly for storage. Every node's collector uploads
-to it directly.
+to it directly. Because storage is the main charge, a year may fit the budget.
 
 **Retention.** Objects are removed after one year.
 
@@ -25,13 +25,13 @@ combine signals or batch less often.
 
 ## Alternatives
 
-| Option | Why not |
-| --- | --- |
-| Only on worker 02 | Lost with the machine or the site, and capped at 30 GB |
-| CloudWatch | Cost: 0.50 USD per GB to ingest logs or OpenTelemetry data, and 0.30 USD a month per classic custom metric, so it fits only at very low volume |
-| New Relic | Retention is short, although 100 GB a month is free |
-| Datadog | Cost: charges to ingest, then to keep data searchable (rough assessment) |
-| Splunk Cloud | Cost: no public price found near this budget (rough assessment) |
+| Option | For | Why not |
+| --- | --- | --- |
+| Only on worker 02 | No cloud cost, and queries work without the internet | Lost with the machine or the site, and capped at 30 GB |
+| CloudWatch | Survives losing the machine or the site, with search built in | Cost: 0.50 USD per GB to ingest logs or OpenTelemetry data, and 0.30 USD a month per classic custom metric, so it fits only at very low volume |
+| New Relic | 100 GB a month free | Retention is short |
+| Datadog | | Cost: charges to ingest, then to keep data searchable (rough assessment) |
+| Splunk Cloud | | Cost: no public price found near this budget (rough assessment) |
 
 New Relic's free tier could later give recent search while worker 02 sleeps. It is not
 adopted, because it sends data to a third party and adds a second place to query.

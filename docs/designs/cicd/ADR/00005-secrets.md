@@ -29,6 +29,9 @@ reach AWS, and non-secret variables.
 | Applications in the cluster | External Secrets Operator, installed by Argo CD, copies into Kubernetes Secrets. Applications do not change |
 | The owner, day to day and in a rebuild | Bitwarden, outside AWS, GitHub and the homelab |
 
+External Secrets Operator is chosen because it works with many stores, needs no change to
+applications and is actively released.
+
 ### Rules
 
 - **One home.** Each secret has one. Any other copy is made from it automatically. The
@@ -111,22 +114,22 @@ first.
 
 ## Alternatives
 
-| Option | Why not |
-| --- | --- |
-| AWS Secrets Manager for everything | $0.40 per secret a month, about $24 for 60 |
-| GitHub Actions secrets as the store | Cannot be read back or used by the cluster |
-| HashiCorp Vault or OpenBao | We would run, unseal and back it up. Vault has the Business Source License; OpenBao in the homelab makes a loop |
-| Doppler or Infisical | No need for another company to hold secrets, or another service to run |
-| Bitwarden Secrets Manager | Free tier is too tight |
-| 1Password | No free business tier |
-| LastPass | Vault backups were stolen, with thefts linked to it; no operator support found |
-| SOPS with age, Sealed Secrets or Helm Secrets, also for bootstrap secrets | Encrypted values are public for ever, and one leaked key exposes all history. A Sealed Secrets key must also be backed up |
-| Secrets Store CSI driver | Every application mounts a volume; a store outage can block new pods |
-| Vault, 1Password or Bitwarden operator | Tied to one store or vendor |
-| Argo CD Vault Plugin | No recent releases, and Argo CD would handle the values |
-| Applications read AWS themselves | Code changes and an AWS login each, so only Lambda functions do this |
-| The pipeline copies secrets into the cluster | Several copies, and jobs need cluster access |
-| IAM Roles Anywhere | A certificate authority, renewals, a private key in the cluster and a sidecar, as the operator has no built-in support. It stays the fallback |
+| Option | For | Why not |
+| --- | --- | --- |
+| AWS Secrets Manager for everything | Built-in rotation, larger values | $0.40 per secret a month, about $24 for 60 |
+| GitHub Actions secrets as the store | Free, and easy in workflows | Cannot be read back or used by the cluster |
+| HashiCorp Vault or OpenBao | Very capable: temporary logins, detailed audit | We would run, unseal and back it up. Vault has the Business Source License; OpenBao in the homelab makes a loop |
+| Doppler or Infisical | Good interface. Infisical can be self-hosted | No need for another company to hold secrets, or another service to run |
+| Bitwarden Secrets Manager | Made for machines, with a Kubernetes operator | Free tier is too tight |
+| 1Password | One tool for people and machines | No free business tier |
+| LastPass | Works for a person | Vault backups were stolen, with thefts linked to it; no operator support found |
+| SOPS with age, Sealed Secrets or Helm Secrets, also for bootstrap secrets | Free, simple and versioned with the code. SOPS works offline | Encrypted values are public for ever, and one leaked key exposes all history. A Sealed Secrets key must also be backed up |
+| Secrets Store CSI driver | Can avoid a copy in Kubernetes | Every application mounts a volume; a store outage can block new pods |
+| Vault, 1Password or Bitwarden operator | Simple with their own store | Tied to one store or vendor |
+| Argo CD Vault Plugin | Fills in values at deploy time | No recent releases, and Argo CD would handle the values |
+| Applications read AWS themselves | No copy in the cluster | Code changes and an AWS login each, so only Lambda functions do this |
+| The pipeline copies secrets into the cluster | | Several copies, and jobs need cluster access |
+| IAM Roles Anywhere | No change to the API server | A certificate authority, renewals, a private key in the cluster and a sidecar, as the operator has no built-in support. It stays the fallback |
 
 ## Consequences
 

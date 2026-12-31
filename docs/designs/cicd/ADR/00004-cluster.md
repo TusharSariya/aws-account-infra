@@ -15,6 +15,9 @@ are covered by [ADR 00002](00002-on-prem-control-plane.md), workers joining by
 includes the platform, not only applications: storage, operators, custom resource
 definitions, namespaces, access rules, quotas, network policies, runners and monitoring.
 
+Why Argo CD: it shows the live state against Git, has a built-in interface, and is a tool we
+already run.
+
 - **Cilium, and Argo CD's install, settings and upgrades:** OpenTofu, from GitHub-hosted
   runners. Argo CD is installed with its Helm chart.
 - **First secrets and the AWS side of the secrets operator's sign-in:** the owner, by hand
@@ -128,15 +131,15 @@ builds and applications, is not a loop: nothing in the install order may need it
 
 ## Alternatives
 
-| Option | Why not |
-| --- | --- |
-| Argo CD manages Cilium or itself | A bad change could stop it from undoing that change |
-| Flux | Little gain over a working tool, and no built-in UI |
-| OpenTofu for all cluster resources | Runners must reach the cluster, and hand edits to a release's objects do not show |
-| Helm or Helmfile from a job | No drift detection, and needs push access |
-| `kubectl apply` | No record of what to remove. Only for bootstrap and emergencies |
-| Python and shell scripts | Preview, ordering and rerun safety are ours to write. Only for actions and checks |
-| Rancher Fleet, Sveltos | Made for many clusters, and we have one |
+| Option | For | Why not |
+| --- | --- | --- |
+| Argo CD manages Cilium or itself | | A bad change could stop it from undoing that change |
+| Flux | Lighter, and handles Helm releases natively | Little gain over a working tool, and no built-in UI |
+| OpenTofu for all cluster resources | A real plan, and the same tool as other layers | Runners must reach the cluster, and hand edits to a release's objects do not show |
+| Helm or Helmfile from a job | Simple | No drift detection, and needs push access |
+| `kubectl apply` | Always available | No record of what to remove. Only for bootstrap and emergencies |
+| Python and shell scripts | Flexible | Preview, ordering and rerun safety are ours to write. Only for actions and checks |
+| Rancher Fleet, Sveltos | Many clusters | Made for many clusters, and we have one |
 
 ## Consequences
 

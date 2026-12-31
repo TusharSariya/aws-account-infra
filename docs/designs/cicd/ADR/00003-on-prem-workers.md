@@ -26,6 +26,10 @@ runs inside the cluster. The Talos choices in ADR 00002 apply here too.
 | Guards, checks and one-off actions | Python; bash only for short bootstrap steps |
 | Diagnosis and emergency recovery | `talosctl`, by hand, then written back to code |
 
+**Why these.** One engine covers cloud, Proxmox and Talos, with a preview before changes, and
+a rebuild needs nothing running in the homelab. `bpg/proxmox` supports current Proxmox
+releases and is actively maintained.
+
 **Boundary.** Ansible owns what is inside the host's operating system. OpenTofu owns the
 objects exposed by the Proxmox and Talos APIs. No setting belongs to both. `bpg/proxmox`
 can manage some host settings, but is used only for objects in the Proxmox API.
@@ -55,16 +59,16 @@ down, the servers are powered on by hand.
 
 ## Alternatives
 
-| Option | Why not |
-| --- | --- |
-| Telmate provider | Older, and no reason to move to it |
-| Ansible `community.proxmox` for VMs | No plan and no state |
-| Proxmox CLI and API scripts | No preview and no record; recovery only |
-| Cluster API with the Proxmox provider | Needs a management cluster |
-| Crossplane | Needs a cluster |
-| Manual push as the normal path | No record unless kept; recovery only |
-| Management server (Omni, Cluster API, AWX, Semaphore) | One more thing to run and rebuild |
-| Pull (`ansible-pull`) | Hard to preview or order, and impossible on Talos |
+| Option | For | Why not |
+| --- | --- | --- |
+| Telmate provider | | Older, and no reason to move to it |
+| Ansible `community.proxmox` for VMs | Can create VMs | No plan and no state |
+| Proxmox CLI and API scripts | | No preview and no record; recovery only |
+| Cluster API with the Proxmox provider | | Needs a management cluster |
+| Crossplane | | Needs a cluster |
+| Manual push as the normal path | Works when everything else is down | No record unless kept; recovery only |
+| Management server (Omni, Cluster API, AWX, Semaphore) | An interface and continuous correction | One more thing to run and rebuild |
+| Pull (`ansible-pull`) | No inbound access needed | Hard to preview or order, and impossible on Talos |
 
 Talos and host tools are compared in [ADR 00002](00002-on-prem-control-plane.md).
 

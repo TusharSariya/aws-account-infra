@@ -20,6 +20,9 @@ first and other languages follow. AWS Lambda is outside this record.
 **OpenTelemetry, injected by the OpenTelemetry Operator.** Images hold what is specific to
 the application. The platform supplies what is the same for every application.
 
+Why the Operator: a pod annotation turns it on, one resource upgrades every pod, and it works
+for third-party images in supported languages.
+
 | Need | Use |
 | --- | --- |
 | Our own programs in the cluster | OpenTelemetry, injected by the Operator |
@@ -58,17 +61,17 @@ by default, so it is used with `send_to_logfire=False`.
 
 ## Alternatives
 
-| Option | Why not |
-| --- | --- |
-| OpenTelemetry SDK built into each cluster image | Turning it on or upgrading means rebuilding each image, including third-party ones |
-| eBPF only | It covers programs we did not write, but does not explain what our own code did |
-| OBI | The upstream project behind Beyla. Beyla is already built into Alloy |
-| Logfire as the standard | Sends to Pydantic by default, its platform is closed, and it covers few languages |
-| Coroot | Brings its own storage and interface |
-| Pixie | Brings its own data store, and development has slowed sharply |
-| Sentry, Datadog and New Relic SDKs | Send to the vendor's service or agent |
-| Elastic EDOT | OpenTelemetry packaged by Elastic. It adds little unless Elastic stores the data |
-| OpenLLMetry | Covers only language model, vector database and agent framework calls |
+| Option | For | Why not |
+| --- | --- | --- |
+| OpenTelemetry SDK built into each cluster image | Nothing extra to run, and works outside Kubernetes | Turning it on or upgrading means rebuilding each image, including third-party ones |
+| eBPF only | No change to the programs | It covers programs we did not write, but does not explain what our own code did |
+| OBI | Metrics and traces for many languages | The upstream project behind Beyla. Beyla is already built into Alloy |
+| Logfire as the standard | Logs, metrics and traces | Sends to Pydantic by default, its platform is closed, and it covers few languages |
+| Coroot | All four signals by eBPF, though traces can be incomplete | Brings its own storage and interface |
+| Pixie | Keeps data in the cluster | Brings its own data store, and development has slowed sharply |
+| Sentry, Datadog and New Relic SDKs | Many languages, and some profiling | Send to the vendor's service or agent |
+| Elastic EDOT | Logs, metrics and traces over OTLP | OpenTelemetry packaged by Elastic. It adds little unless Elastic stores the data |
+| OpenLLMetry | Made for language model calls | Covers only language model, vector database and agent framework calls |
 
 ## Consequences
 

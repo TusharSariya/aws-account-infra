@@ -14,6 +14,11 @@ need one that works while the workers sleep.
 **The database is PostgreSQL, run on Kubernetes by CloudNativePG.** It runs on worker 02.
 Each application chooses whether to use it (proposed).
 
+- **Why PostgreSQL:** it covers almost every need, including AI search with an add-on.
+- **Why CloudNativePG:** it is free and active, and databases and logins can live in Git.
+- **Why one shared server (proposed):** it needs less memory, and is one thing to update and
+  back up.
+
 **Size.**
 
 | | Size | Give it more when |
@@ -77,18 +82,18 @@ An application that takes most of the memory or cores gets its own database serv
 
 ## Alternatives
 
-| Option | Why not |
-| --- | --- |
-| MariaDB or MySQL | A second system for no gain. Only if an application requires it (proposed) |
-| SQLite as the shared database | Best for one application on one machine. Allowed inside a small application (proposed) |
-| CockroachDB, YugabyteDB, TiDB | Built for several machines that are always on |
-| Plain PostgreSQL container | Upgrades and recovery are done by hand. Only for a service's own small database (proposed) |
-| Zalando, Percona or Crunchy operators | No clear gain, and Crunchy's ready-made images have usage terms |
-| Supabase, hosted | The free plan is small, has no backups and pauses when unused. For applications that must stay up (proposed) |
-| Neon, hosted | Another provider. Fallback for Supabase (proposed) |
-| Aurora DSQL | Misses some PostgreSQL features |
-| One database server per application | More memory and work for each one. Only when an application needs its own version or settings (proposed) |
-| A second copy on worker 01 | Worker 01 keeps nothing |
+| Option | For | Why not |
+| --- | --- | --- |
+| MariaDB or MySQL | Solid and common | A second system for no gain. Only if an application requires it (proposed) |
+| SQLite as the shared database | Only a file, nothing to run | Best for one application on one machine. Allowed inside a small application (proposed) |
+| CockroachDB, YugabyteDB, TiDB | Spread across many machines | Built for several machines that are always on |
+| Plain PostgreSQL container | Simplest | Upgrades and recovery are done by hand. Only for a service's own small database (proposed) |
+| Zalando, Percona or Crunchy operators | Mature | No clear gain, and Crunchy's ready-made images have usage terms |
+| Supabase, hosted | Works while worker 02 sleeps | The free plan is small, has no backups and pauses when unused. For applications that must stay up (proposed) |
+| Neon, hosted | Works while worker 02 sleeps | Another provider. Fallback for Supabase (proposed) |
+| Aurora DSQL | Small free allowance | Misses some PostgreSQL features |
+| One database server per application | Fully separate | More memory and work for each one. Only when an application needs its own version or settings (proposed) |
+| A second copy on worker 01 | Survives losing worker 02 | Worker 01 keeps nothing |
 
 ## Consequences
 

@@ -26,6 +26,8 @@ data, not configuration code.
 | Worker 01 | Worker | None |
 | Worker 02 | Worker | Persistent disk |
 
+Why layers: each setting is written once, and adding a machine is data.
+
 **Placing a setting.** Take the first "yes". A setting is never copied into two machines:
 if two need it, it moves up a layer.
 
@@ -104,13 +106,12 @@ applied.
 
 ## Alternatives
 
-| Option | Why not |
-| --- | --- |
-| One full file per machine | Copies drift apart |
-| One image for all | The control plane would carry extensions it must not use |
-| One image per machine | More to build and update, for no gain |
+| Option | For | Why not |
+| --- | --- | --- |
+| One full file per machine | Easy to read alone | Copies drift apart |
+| One image for all | One thing to build | The control plane would carry extensions it must not use |
+| One image per machine | Fits each machine exactly | More to build and update, for no gain |
 
 ## Consequences
 
-- Each setting is written once, and adding a machine is data.
 - The final configuration has to be generated to be seen.

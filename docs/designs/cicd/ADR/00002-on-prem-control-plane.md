@@ -26,6 +26,10 @@ The Talos choices and the host tooling comparison here apply to every node.
 | Emergency recovery of Talos | `talosctl`, by hand, then written back to code |
 | Guards, graceful stop and checks | Python helpers, installed by Ansible |
 
+**Why these.** Ansible is built for configuring machines that already exist, and runs from any
+computer with SSH and no agent. The QEMU design is kept because it has been tested through a
+reboot and loss of Wi-Fi. The Talos provider fits the engine and gives a plan.
+
 **Ansible limits.** Ansible installs and configures. It never creates, replaces or
 overwrites the VM's disks, and never restarts the VM on its own. A change that needs a
 restart is a separate, explicit step. Per-machine settings, such as the Wi-Fi interface
@@ -73,22 +77,22 @@ what differs, and a removal has to be written as a task.
 
 ## Alternatives
 
-| Option | Why not |
-| --- | --- |
-| Automated Ubuntu or Proxmox installers | Cost more than they save for three machines; an unattended USB can wipe the wrong one |
-| OpenTofu with the libvirt provider | Means moving the VM to libvirt, for one VM |
-| Proxmox on the laptop | Reinstalls the host under the only control plane, and redoes Wi-Fi routing and power control |
-| Talos directly on the laptop | No official Wi-Fi support that we could confirm; the laptop's other jobs need a new home |
-| Scripts run by hand | Leaves the recovery gap |
-| `talosctl` for everything | Imperative, with no plan; kept for upgrades and emergencies |
-| talhelper | Archived |
-| Sidero Omni (not now) | A controller to run outside the cluster before any rebuild, not repaid for one cluster of three nodes; Business Source License (free tier: 10 nodes) |
-| Cluster API with the Talos providers | Needs a management cluster; same cost as Omni |
-| Chef, Puppet | Agents and a server, built for large fleets |
-| Salt | Like Ansible, less common, no gain |
-| Python to configure hosts | We would write preview and safe rerun; checks and actions only |
-| Shell scripts | Hard to rerun safely |
-| By hand with a runbook | Slow and drifts |
+| Option | For | Why not |
+| --- | --- | --- |
+| Automated Ubuntu or Proxmox installers | | Cost more than they save for three machines; an unattended USB can wipe the wrong one |
+| OpenTofu with the libvirt provider | A plan and state for the VM | Means moving the VM to libvirt, for one VM |
+| Proxmox on the laptop | All nodes alike | Reinstalls the host under the only control plane, and redoes Wi-Fi routing and power control |
+| Talos directly on the laptop | Removes two layers | No official Wi-Fi support that we could confirm; the laptop's other jobs need a new home |
+| Scripts run by hand | No work | Leaves the recovery gap |
+| `talosctl` for everything | Official | Imperative, with no plan; kept for upgrades and emergencies |
+| talhelper | | Archived |
+| Sidero Omni (not now) | Management service with its own interface | A controller to run outside the cluster before any rebuild, not repaid for one cluster of three nodes; Business Source License (free tier: 10 nodes) |
+| Cluster API with the Talos providers | | Needs a management cluster; same cost as Omni |
+| Chef, Puppet | Keep correcting each machine | Agents and a server, built for large fleets |
+| Salt | Similar to Ansible, with optional agents | Like Ansible, less common, no gain |
+| Python to configure hosts | Good for ordering and checks | We would write preview and safe rerun; checks and actions only |
+| Shell scripts | | Hard to rerun safely |
+| By hand with a runbook | | Slow and drifts |
 
 ## Consequences
 
