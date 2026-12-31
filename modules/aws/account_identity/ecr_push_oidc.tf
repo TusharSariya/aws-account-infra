@@ -1,6 +1,5 @@
 # GitHub Actions OIDC role for THIS repo: build & push images under apps/ecr/
-# with no stored AWS keys. Distinct from workloads/rag/image_push_oidc.tf, which
-# trusts the excalidraw-tf-rag workload repo (role github-ci-ecr-push).
+# with no stored AWS keys.
 
 locals {
   infra_ecr_push_sub_push = "${local.github_sub_prefix}:ref:refs/heads/main"

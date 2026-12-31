@@ -5,8 +5,6 @@ locals {
     "/aws/lambda/paul-reynolds-swim-calendar",
     "/aws/lambda/squash-calendar",
     "/aws/lambda/swim-calendar",
-    "/aws/lambda/technology-digest",
-    "/aws/lambda/ymca-yoga-calendar",
     "/aws/lambda/zwift-calendar",
   ]
 }
