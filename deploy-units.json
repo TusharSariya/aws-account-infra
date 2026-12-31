@@ -377,21 +377,6 @@
       ]
     },
     {
-      "id": "aws-staging-retired-network-ips",
-      "cloud": "aws",
-      "environment": "staging",
-      "path": "live/aws/staging/retired-network-ips",
-      "var_file": "config/environments/aws/staging/retired-network-ips.tfvars",
-      "region": "us-east-1",
-      "dependencies": [
-        "aws-staging-account"
-      ],
-      "ci": false,
-      "watch": [
-        "live/aws/staging/retired-network-ips/"
-      ]
-    },
-    {
       "id": "aws-staging-technology-digest",
       "cloud": "aws",
       "environment": "staging",
