@@ -1,72 +1,100 @@
-# Homelab network inventory
+# Home network
 
-Status: current intended allocation, reconciled 2026-09-22. This is the
-operator-facing source of truth for the homelab `10.0.0.0/24` LAN. It records
-only named infrastructure addresses, not every DHCP client on the home LAN.
+How the homelab is reached over Tailscale, and which addresses it uses on the home router.
+Checked against the live network on 2026-12-24.
 
-After the December 2026 outage, DHCP reassigned both server controllers
-(#420). Verify router DNS and the pinned SSH host keys before changing
-`coordinator.immAddresses`. Those values also restrict the coordinator's network
-access to the two controllers. Reserve both addresses in the router to prevent
-another reassignment.
+```mermaid
+flowchart LR
+  client["Client"] --> tailnet["Tailscale"]
+  tailnet --> apps["App addresses<br/>*.tail2f646b.ts.net"]
+  tailnet --> router["Subnet router<br/>homelab-cp-router"]
+  router --> lan["Four addresses on the<br/>home network"]
+```
 
-## Address allocation
+## Tailscale
 
-| Address or range | Owner | Assignment | State | Notes |
-| --- | --- | --- | --- | --- |
-| `10.0.0.1` | Rogers router | Router LAN address | Live | Default gateway for all entries below. |
-| `10.0.0.19` | Secondary PVE IBM IMM2 | DHCP (`IMM2-98be942a8cd6`) | Live | Out-of-band management for the physical secondary server (formerly `.4`). Reserve in router to pin across DHCP renewals. |
-| `10.0.0.90` | `Server1` smart plug | DHCP reservation (`a0:92:08:91:13:74`) | Live | Globe Suite / Tuya v3.3 AC mains plug for the **secondary** physical server (`eb152e9f5e60a96ed6b2vc`). |
-| `10.0.0.7` | Primary PVE IBM IMM2 | DHCP (`IMM2-6cae8b52ff5e`) | Live | Out-of-band management for the physical primary server (formerly `.202`). Reserve in router to pin across DHCP renewals. |
-| `10.0.0.181` | Ubuntu laptop | Existing reservation | Active | Main control-plane host; routes .221/.231 across Wi-Fi with proxy ARP. |
-| `10.0.0.221` | `talos-cp-01` | Guest-configured static | Existing target identity | QEMU/systemd on Ubuntu .181; source PVE VM 100 is stopped and stale. |
-| `10.0.0.222` | `talos-worker-01` | Guest-configured static | Existing target identity | VM 102 on primary PVE; primary-local persistent storage. |
-| `10.0.0.223` | Secondary PVE | Static host management | Physical host target | Proxmox endpoint for the secondary server. |
-| `10.0.0.224` | Primary PVE | Static host management | Existing host target | Proxmox endpoint for the primary server. |
-| `10.0.0.225` | `talos-worker-02` | Guest-configured static, no router reservation | Active / Ready | VM 103 on secondary PVE; live acceptance passed 2026-09-19. |
-| `10.0.0.226` | `ubuntu-gpu-01` | Existing static Wi-Fi configuration | SSH verified 2026-09-23, not enrolled | Manual desktop power and OS selection; reserved from migration test helpers. |
-| `10.0.0.230` | Existing LAN occupant | Undocumented | Occupied | Do not allocate. Identify and record the owner before changing the static block. |
-| `10.0.0.231` | Talos API | Layer-2 virtual IP | Existing target identity | Not available to MetalLB Services. |
-| `10.0.0.232-10.0.0.253` | Former MetalLB range (`10.0.0.235` = `Server2` smart plug) | Retired service range / DHCP reservation | Live (`.235`) | MetalLB is retired; `10.0.0.235` (`a0:92:08:91:13:09`) is reserved for the **primary** physical server AC mains plug (`eb218c2ded42441f17gez8`). |
+The tailnet is `tail2f646b.ts.net`, with MagicDNS on. App pages are private to the tailnet.
+None are published to the internet through Funnel.
 
-The Rogers DHCP pool ends at `.220`. The lower boundary and every consumer
-DHCP reservation are router-owned facts and must be exported from the Rogers
-router before treating them as a complete inventory.
+### Apps
 
-## Secondary-server and Kubernetes status
+Each app has its own Tailscale device and HTTPS address. They all run on the control plane.
 
-Worker-02 now has 96 GiB allocated on a 112 GiB host after DIMM 9 removal
-(#416). Check live readiness and admission before assigning work.
+| Address | Tag |
+| --- | --- |
+| `chat.tail2f646b.ts.net` | `tag:k8s` |
+| `gemini.tail2f646b.ts.net` | `tag:gemini` |
+| `argo.tail2f646b.ts.net` | `tag:k8s` |
+| `argocd.tail2f646b.ts.net` | `tag:argocd` |
 
-### Original join verification, 2026-09-19
+### Other devices
 
-Both hosts
-booted after the operator's DIMM move; each has 128 GiB installed and zero
-reported corrected/uncorrected EDAC errors. Both PVE endpoints and IMM SSH
-interfaces were reached. All three Talos nodes were Ready through API VIP .231.
-Worker-02 passed cross-node Pod-IP, Service-IP and DNS tests in both directions,
-including a gVisor stateless Pod. Temporary test resources were removed.
-All 17 PVC and 16 PV identities/bindings match the pre-join baseline; protected
-consumers remain on worker-01. See OpenSpec implementation log LOG-0093/0068.
+| Device | Tag | Purpose |
+| --- | --- | --- |
+| `homelab-cp-router` | `tag:k8s` | Subnet router into the home network |
+| `homelab-operator` | `tag:k8s-operator` | Creates and manages the devices above |
+| `pve` | None | Worker 01's Proxmox host |
+| GitHub Actions | `tag:github-ci` | Joins only while a job runs |
 
-Secondary CacheVault CVPM02 reports failed/replacement required. The RAID5
-array is optimal, operating in protective write-through mode with disk cache
-disabled. Replacement remains maintenance work; do not force write-back.
+Personal devices also join the tailnet and are not listed.
 
-The secondary 200-GiB Nexus OCI cache disk and instance, Docker Hub/ECR proxying,
-registry mirrors, Roles Anywhere refresher and `cache-registry.homelab.tfdraw.dev`
-are deferred. No address or endpoint is activated for that cache. Worker-02
-remains stateless with one OS disk; worker-01 retains its 1,200-GiB primary-local
-data disk and existing protected PVC workloads.
+### Subnet routes
 
-## Historical addresses
+`homelab-cp-router` shares only these addresses, not the whole home network:
 
-`10.0.0.63` and `10.0.0.92` are former PVE management addresses. `10.0.0.181`
-is the active Ubuntu control-plane host. Do not reuse the former PVE addresses.
+| Route | Reaches |
+| --- | --- |
+| `10.0.0.221/32` | Control plane |
+| `10.0.0.222/32` | Worker 01 |
+| `10.0.0.224/32` | Worker 01's Proxmox host |
+| `10.0.0.231/32` | Kubernetes API |
 
-## Change control
+Worker 02 (`.225`) and its Proxmox host (`.223`) are not shared, so those two addresses only
+work from the home network.
 
-Before assigning an address, check the router reservation list, current ARP
-neighbours, and the table above. Update this document, the Talos/PVE desired
-configuration, and the OpenSpec record together. Never infer a live
-Kubernetes-node state from a rendered OpenTofu plan.
+### Where it is configured
+
+- **Routes:** `config/environments/kubernetes/homelab/coordinator-values.yaml`. New routes also
+  need approval in the Tailscale admin console.
+- **Operator:** `config/environments/kubernetes/homelab/operator-values.yaml`.
+- **Access policy:** the live policy is in the Tailscale admin console.
+  [`policy.json`](../config/environments/proxmox/homelab/tailscale/README.md) is a proposal, not
+  a copy of it.
+
+## Home router
+
+| Setting | Value |
+| --- | --- |
+| Router | Rogers, `10.0.0.1` |
+| Network | `10.0.0.0/24` |
+| DHCP range | Ends at `.220`. The start is not recorded |
+| Fixed addresses | Above `.220`, set on each machine |
+
+### Fixed addresses
+
+| Address | Used by |
+| --- | --- |
+| `10.0.0.221` | Control plane |
+| `10.0.0.222` | Worker 01 |
+| `10.0.0.223` | Worker 02's Proxmox host |
+| `10.0.0.224` | Worker 01's Proxmox host |
+| `10.0.0.225` | Worker 02 |
+| `10.0.0.231` | Kubernetes API, a virtual address on the control plane |
+
+Do not use `10.0.0.230`. It was recorded as taken by an unknown device.
+
+### Addresses given out by the router
+
+| Address | Used by | Reserved in the router |
+| --- | --- | --- |
+| `10.0.0.7` | Worker 01's server controller | Needed |
+| `10.0.0.19` | Worker 02's server controller | Needed |
+| `10.0.0.90` | Worker 02's smart plug (`a0:92:08:91:13:74`) | Yes |
+| `10.0.0.181` | Control plane laptop, on Wi-Fi | Yes |
+| `10.0.0.235` | Worker 01's smart plug (`a0:92:08:91:13:09`) | Yes |
+
+The reservations come from earlier records and were not checked in the router. Both controller
+addresses changed after the December 2026 outage (#420), so they need reserving.
+
+The control plane has no network connection of its own. The laptop answers for `.221` and
+`.231` over Wi-Fi and passes the traffic on.
