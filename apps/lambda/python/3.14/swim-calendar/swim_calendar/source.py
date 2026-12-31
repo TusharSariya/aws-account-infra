@@ -117,13 +117,10 @@ def equipment_events(payload, day):
     return events
 
 
-def class_events(payload, day, *, yoga=False):
-    pattern = r"\byoga\b" if yoga else r"adult\s+swim(?:ming)?\s+lessons?"
-    category = "Yoga" if yoga else "Adult Lesson"
+def class_events(payload, day):
+    pattern = r"adult\s+swim(?:ming)?\s+lessons?"
+    category = "Adult Lesson"
     description = (
-        "Published yoga class; you are not registered. Book through the My Y Canada app. "
-        "See the YMCA for eligibility, membership requirements, fees and availability."
-        if yoga else
         "Published lesson session; you are not registered. Registration and an active "
         "membership may be required. See the YMCA for eligibility, fees and availability."
     )
@@ -149,8 +146,7 @@ def class_events(payload, day, *, yoga=False):
 
 
 class Upace:
-    def __init__(self, *, yoga=False):
-        self.yoga = yoga
+    def __init__(self):
         self.client = httpx.Client(base_url="https://upace.app/api/", timeout=httpx.Timeout(20, connect=5),
                                    headers={"Origin": "https://embed.upace.app", "Accept": "application/json"})
 
@@ -170,14 +166,12 @@ class Upace:
                 raise TimeoutError("Insufficient time to complete snapshot")
             # Query one date at a time: a weekly response can include templates
             # that expire partway through the week.
-            pool_events = []
-            if not self.yoga:
-                schedule = self.get("equipment/schedules/unauth", dict(university_id=105,
-                                    facility_id=785, start_date=str(day), end_date=str(day)), "SCHEDULE")
-                pool_events = equipment_events(schedule, day)
+            schedule = self.get("equipment/schedules/unauth", dict(university_id=105,
+                                facility_id=785, start_date=str(day), end_date=str(day)), "SCHEDULE")
+            pool_events = equipment_events(schedule, day)
             classes = self.get("classes/list/unauth", dict(university_id=105, gym_id=785,
                                date=str(day)), "EMBED")
-            for item in pool_events + class_events(classes, day, yoga=self.yoga):
+            for item in pool_events + class_events(classes, day):
                 if item["id"] in collected:
                     raise ValueError("Duplicate source identity")
                 collected[item["id"]] = item
@@ -189,8 +183,6 @@ def create_source(name):
     """Each deployed service owns exactly one upstream source."""
     if name == "ymca":
         return Upace()
-    if name == "ymca_yoga":
-        return Upace(yoga=True)
     if name == "paul_reynolds":
         from swim_calendar.city import PaulReynolds
         return PaulReynolds()

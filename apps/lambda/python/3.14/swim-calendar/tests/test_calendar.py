@@ -243,6 +243,26 @@ def test_lesson_wrong_date_and_invalid_season_rejected():
         class_events(payload, DAY)
 
 
+@pytest.mark.parametrize('change', [{'start_day': '2026-09-25'}, {'slot_id': None}, {'end_time': '18:00'}])
+def test_invalid_lesson_occurrence_fails_refresh(change):
+    payload = lesson()
+    payload['classes'][0].update(change)
+    with pytest.raises(ValueError):
+        class_events(payload, DAY)
+
+
+def test_collector_rejects_duplicate_occurrences():
+    source = Upace()
+    classes = lesson()
+    classes['classes'] *= 2
+    source.get = lambda path, params, header: equipment() if 'equipment' in path else classes
+    try:
+        with pytest.raises(ValueError, match='Duplicate source identity'):
+            source.collect(DAY, DAY + timedelta(days=1))
+    finally:
+        source.close()
+
+
 def test_health_check_alerts_on_stale_snapshot(monkeypatch):
     from swim_calendar import handlers
     monkeypatch.setenv('SNAPSHOT_BUCKET', 'test')
