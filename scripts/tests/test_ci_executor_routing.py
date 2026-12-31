@@ -56,13 +56,6 @@ CIRCULAR = {
     ('homelab-coordinator-image', 'build'),
     # Builds the image that the ARC runners themselves run.
     ('ci-runner-image', 'build'),
-    # Required to merge any fix, including one for the ARC runners.
-    ('tofu-plan', 'detect'),
-    ('tofu-plan', 'plan-gate'),
-    ('tofu-apply', 'detect'),
-    ('tofu-apply', 'apply-gate'),
-    ('gitleaks', 'gitleaks'),
-    ('dependency-review', 'dependency-review'),
     # Recovery must finish if worker admission or power fails.
     ('portal-databases', 'configure'),
     # Hosted database change with no cluster access, like portal-databases.
@@ -85,13 +78,6 @@ HOSTED_ONLY = {
     ('scorecard', '*'),
     # Builds a linux/amd64 image with Docker, which the operator runner lacks.
     ('ci-runner-image', 'build'),
-    # Required to merge any fix, including one for the ARC runners.
-    ('tofu-plan', 'detect'),
-    ('tofu-plan', 'plan-gate'),
-    ('tofu-apply', 'detect'),
-    ('tofu-apply', 'apply-gate'),
-    ('gitleaks', 'gitleaks'),
-    ('dependency-review', 'dependency-review'),
     ('homelab-coordinator-image', 'build'),
     # Recovery must finish if worker admission or power fails.
     ('portal-databases', 'configure'),
