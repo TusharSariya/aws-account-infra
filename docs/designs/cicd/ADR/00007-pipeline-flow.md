@@ -25,7 +25,8 @@ cluster does not match, so a failure is visible. OpenTofu runs once and stops.
 
 1. Approval is for one commit and the plans shown for it. Any new push or new plan removes
    the `apply` label.
-2. Apply uses the reviewed plan, and stops if `main` or the state has changed.
+2. Apply uses the reviewed plan. It stops if `main` or the state has changed, or if planning
+   again just before gives a different result.
 3. One apply at a time. The lock is held until the pull request merges or is undone,
    not only while the job runs.
 4. A pull request can merge only when a plan of every state it touched has nothing left to do.
@@ -105,7 +106,9 @@ flowchart TD
     R --> L[apply label]
     L --> U{Up to date with main?}
     U -- no --> X[Stop: update and plan again]
-    U -- yes --> A[Apply saved plans, in dependency order]
+    U -- yes --> S{Planning again gives the same changes?}
+    S -- no --> X
+    S -- yes --> A[Apply saved plans, in dependency order]
     A --> V[Verify]
     V --> M[Merge]
     M --> G[Argo CD syncs the cluster]
@@ -156,6 +159,13 @@ Small pull requests are still better. They are easier to review and to undo.
 - The comment on the pull request lists each plan's ID and checksum. The `apply` label
   approves the plans in the latest comment, and apply uses exactly those files.
 - If the commit, `main` or the state has changed since, apply stops and a new plan is needed.
+- Just before applying a state, CI plans it again and compares the changes with the reviewed
+  plan. If they match, it applies the saved file. If not, it stops and shows the new plan.
+  The checks above miss two cases that this catches: something was changed outside OpenTofu,
+  or the plan read values from another pull request that was later undone. It costs one more
+  plan for each state, and leaves only the moment between that plan and the apply.
+- A state whose plan is different every time, for example because it uses the current time,
+  can never match. Fix the state instead of skipping the comparison.
 - A unit that depends on outputs which do not exist yet is planned after its
   dependency is applied, and shown again before it is applied.
 - The comment on the pull request leaves out sensitive values and highlights anything
