@@ -93,8 +93,7 @@ What it needs:
    It replaces the default rather than adding to it, so leaving out the old address
    would break running pods. The accepted audiences do not change.
 3. An identity provider and a role in AWS that trusts only the operator's service
-   account. This is in OpenTofu and applied by the owner by hand, like the other
-   sign-in roles.
+   account. This is in OpenTofu and applied by CI, after the owner approves it.
 
 The API server restarts for step 2, so it follows the control-plane rules in
 [ADR 00002](00002-on-prem-control-plane.md): owner approval, from the Mac, after a

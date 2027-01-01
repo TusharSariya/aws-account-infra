@@ -33,7 +33,8 @@ Argo CD itself and the first secrets. That includes the platform, not only appli
 | --- | --- |
 | Cilium | OpenTofu, from GitHub-hosted runners |
 | Argo CD: install, settings and upgrades | OpenTofu with the Argo CD Helm chart, from GitHub-hosted runners |
-| First secrets, and the AWS side of the secrets operator's sign-in | The owner, by hand, see [ADR 00005](00005-secrets.md) |
+| First secrets | The owner, by hand, see [ADR 00005](00005-secrets.md) |
+| The AWS side of the secrets operator's sign-in | OpenTofu, applied by CI |
 | Storage, operators, custom resource definitions, namespaces, access rules, quotas, network policies | Argo CD |
 | Runners, Kueue, Tailscale operator, secrets operator, monitoring, observability, applications | Argo CD |
 | Checks, drains, backups and other actions | Python, or jobs in the cluster |
@@ -57,7 +58,7 @@ the cluster stands on.**
 | Control-plane Talos and Kubernetes upgrades (ADR 00002) | The Mac, on the local network |
 | Cilium and Argo CD itself | Hosted runners |
 | A host's own network or Tailscale (ADR 00002) | The Mac, on the local network |
-| The pipeline's AWS roles and the state bucket (ADR 00001) | The owner, by hand |
+| The apply role, its trust, GitHub's identity provider in AWS, the state bucket and lock table (ADR 00001) | The owner, by hand |
 | Everything else in the cluster | Argo CD, in the cluster |
 
 ### Why Argo CD does not get Cilium
@@ -212,7 +213,7 @@ managed from outside.
 | Runners deploy the runners | Argo CD deploys them, and does not run on them | Decided, to build |
 | The runner image is built by runners that use it | Hosted runners | Proposed, ADR 00006 |
 | The pipeline changes the AWS role it signs in with | By hand, with the owner's AWS login | Accepted |
-| The secrets operator needs a login to fetch logins | AWS trusts the cluster's own identity; the owner sets that up by hand | Decided, to test, ADR 00005 |
+| The secrets operator needs a login to fetch logins | AWS trusts the cluster's own identity; CI applies the AWS side | Decided, to test, ADR 00005 |
 | The state bucket cannot hold the state that creates it | By hand | Accepted |
 | Waking workers needs the control plane | Power them on by hand | Accepted |
 | Admission webhooks: if the webhook's pod is down, the pods it guards cannot start | Exclude system namespaces; run it on the control plane | Kueue does both. The planned OpenTelemetry Operator must too |
