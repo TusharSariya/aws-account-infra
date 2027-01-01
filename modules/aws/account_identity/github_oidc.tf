@@ -20,8 +20,7 @@ locals {
   lock_table_arn   = "arn:aws:dynamodb:${var.region}:${var.aws_account_id}:table/${var.lock_table_name}"
 }
 
-# Inline policy: read/write state objects + lock table. Plan needs it (lock + read);
-# apply needs it too.
+# State access both CI roles start from. The plan role's copy adds limits below.
 data "aws_iam_policy_document" "tofu_state_access" {
   statement {
     sid       = "StateBucketList"
@@ -39,6 +38,40 @@ data "aws_iam_policy_document" "tofu_state_access" {
     sid       = "LockTable"
     effect    = "Allow"
     actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"]
+    resources = [local.lock_table_arn]
+  }
+}
+
+# The plan role may write only OpenTofu's own rows in the lock table, whose keys
+# start with the state bucket's name. That keeps it off the apply lock,
+# pipeline/apply (docs/runbooks/apply-lock.md). These are denials, so no other
+# policy on the role can allow the writes again.
+data "aws_iam_policy_document" "plan_state_access" {
+  source_policy_documents = [data.aws_iam_policy_document.tofu_state_access.json]
+
+  # A write with no partition key to check is refused too.
+  statement {
+    sid       = "DenyOtherLockTableRows"
+    effect    = "Deny"
+    actions   = ["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"]
+    resources = [local.lock_table_arn]
+    condition {
+      test     = "ForAllValues:StringNotLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["${var.state_bucket_name}/*"]
+    }
+  }
+
+  # OpenTofu uses none of these, so they are refused for every row.
+  statement {
+    sid    = "DenyBatchAndPartiQLWrites"
+    effect = "Deny"
+    actions = [
+      "dynamodb:BatchWriteItem",
+      "dynamodb:PartiQLDelete",
+      "dynamodb:PartiQLInsert",
+      "dynamodb:PartiQLUpdate",
+    ]
     resources = [local.lock_table_arn]
   }
 }
@@ -79,7 +112,7 @@ resource "aws_iam_role_policy_attachment" "plan_readonly" {
 resource "aws_iam_role_policy" "plan_state" {
   name   = "tofu-state-access"
   role   = aws_iam_role.github_plan.id
-  policy = data.aws_iam_policy_document.tofu_state_access.json
+  policy = data.aws_iam_policy_document.plan_state_access.json
 }
 
 # ---- Apply role (prod environment only): admin + state access -------------
