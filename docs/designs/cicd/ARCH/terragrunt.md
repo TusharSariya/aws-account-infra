@@ -101,7 +101,8 @@ A saved plan can be applied through Terragrunt: `plan -out=<file>`, then `apply 
 | `unapprove --pr <number>` | Removes the `apply` label. Run it when posting a new comment | `pull-requests: write` |
 | `apply --unit <folder>` | Checks the reviewed plan and applies it | Apply role, `GH_TOKEN`, the `labeled` event |
 
-Arguments of `save` after `--` go to `plan`, such as `-- -var aws_profile=`. `apply` does not take the apply lock: take it first with `scripts/apply_lock.py`.
+Arguments of `save` after `--` go to `plan`, such as `-- -var aws_profile=`. `apply` does not
+take the apply lock: take it first with `scripts/apply_lock.py`.
 
 **What apply trusts.** The newest plan comment by `github-actions[bot]`, unchanged since the
 label was added. Its visible text must be what its records produce, and the record must be what
