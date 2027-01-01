@@ -12,7 +12,7 @@ is [ADR 00009](../ADR/00009-opentofu-layout.md).
 | Install and run | `scripts/terragrunt.py`, `.github/actions/setup-terragrunt` |
 | Shared backend settings | `live/root.hcl` |
 | Test unit, owns nothing, never applied | `live/aws/staging/terragrunt-test` |
-| Tests and CI plan (not a required check) | `scripts/tests/test_terragrunt.py`, `.github/workflows/terragrunt.yml` |
+| Tests, CI plan and saved plan check (not a required check) | `scripts/tests/test_terragrunt.py`, `scripts/plan_storage_check.py`, `.github/workflows/terragrunt.yml` |
 
 From a unit folder, with OpenTofu 1.11.5 installed:
 
@@ -91,55 +91,55 @@ A saved plan can be applied through Terragrunt: `plan -out=<file>`, then `apply 
 
 ### Using them
 
-`scripts/saved_plan.py` does all of it. No workflow calls it yet (#610 will). Run `save` and
-`apply` from a pull request's merge commit, in a `pull_request` job.
+`scripts/saved_plan.py` does all of it. Only the `terragrunt` workflow calls `save` and `comment`,
+for the test unit, and it posts nothing. Delivery waits for #610. Run `save` and `apply` from a
+pull request's merge commit, in a `pull_request` job.
 
 | Command | Does | Needs |
 | --- | --- | --- |
 | `save --unit <folder> --record <file>` | Plans, uploads the plan and writes its record | Plan role |
 | `comment <record>...` | Prints the comment for all the plans | Nothing |
 | `unapprove --pr <number>` | Removes the `apply` label. Run it when posting a new comment | `pull-requests: write` |
-| `apply --unit <folder>` | Checks the reviewed plan, plans again, compares and applies | Apply role, `GH_TOKEN`, the `labeled` event |
+| `apply --unit <folder>` | Checks the reviewed plan and applies it | Apply role, `GH_TOKEN`, the `labeled` event |
 
-Arguments after `--` go to `plan`, such as `-- -var aws_profile=`. Give `save` and `apply` the
-same ones. `apply` does not take the apply lock: take it first with `scripts/apply_lock.py`.
+Arguments of `save` after `--` go to `plan`, such as `-- -var aws_profile=`. `apply` does not
+take the apply lock: take it first with `scripts/apply_lock.py`.
 
 **What apply trusts.** The newest plan comment by `github-actions[bot]`, unchanged since the
 label was added. Its visible text must be what its records produce, and the record must be what
-the downloaded file produces. The file must have the reviewed checksum, and hold the same
-configuration as the checkout. **Limit:** any job in this repository that may write comments can
-post as that bot, before the label is added. Read the comment you approve.
+the downloaded file produces. The file must have the reviewed checksum. **Limit:** any job in
+this repository that may write comments can post as that bot, before the label is added. Read
+the comment you approve. Nothing checks that the file was planned from the reviewed commit.
 
-### A plan that differs every time
-
-Tested with OpenTofu 1.11.5, by planning twice:
-
-| Value | In two plans |
-| --- | --- |
-| `timestamp()`, `uuid()`, `bcrypt()` | Unknown while planning, so equal |
-| `plantimestamp()` | Differs |
-| `external` data whose result changes | Differs, and so does what uses it |
-| `archive_file` hash | Differs only if the content differs. A new modification time does not |
-
-Only for what cannot be fixed, add `expected-differences.json` to the unit's folder:
-
-```json
-{"differs": [
-  {"address": "terraform_data.stamp", "attributes": ["input.built_at"], "reason": "Build time"},
-  {"output": "built_at", "reason": "Build time"}
-]}
-```
-
-- A dotted attribute covers everything below it. For a sensitive value, list the whole attribute.
-- The value is not compared at all, so an outside change to a listed attribute is not caught.
-- The saved value is the one applied.
+**A changed state** is refused by OpenTofu itself, with `Saved plan is stale`, also for a plan
+with no changes. It does not plan again, so it does not catch something changed outside OpenTofu
+after the plan, or a value read from another pull request that was later undone.
 
 ### Files built while planning
 
-`save` and `apply` refuse a plan if any file in the checkout, or in Terragrunt's copy of it, was
+`save` refuses a plan if any file in the checkout, or in Terragrunt's copy of it, was
 added or changed by planning. Build files before planning (#638). **Missed:** a file written
 anywhere else, such as `/tmp`, and one that was already there with the same content, such as
 left over from an earlier run on a laptop.
+
+### What the plan role can do
+
+The `terragrunt` workflow checks this on real AWS: it saves a plan of the test unit, then runs
+`scripts/plan_storage_check.py` on it. First passed on pull request #656.
+
+| With the plan role | Answer from AWS |
+| --- | --- |
+| `save` through the S3 backend, and `comment` | Work |
+| List the plan and its versions (the version ID is `null`) | Allowed |
+| Read the plan or its version, or copy it | `AccessDenied`, explicit deny in the bucket policy |
+| Replace it without `If-None-Match`, by one upload or multipart | `AccessDenied`, explicit deny in the bucket policy |
+| Replace it with `If-None-Match`, by one upload or multipart | `PreconditionFailed` |
+| Delete it or its version | `AccessDenied`, explicit deny in the bucket policy |
+| Read the metadata of another unit's state | Allowed |
+| Write to the state bucket | `AccessDenied`, explicit deny in the role's own policy |
+
+The state write uses a name no state uses, with `If-Match`, so S3 cannot write it even if the
+policy allowed it. Each run leaves an unfinished multipart upload, removed after a day.
 
 ## Declared files
 
@@ -184,8 +184,9 @@ OpenTofu takes `s3` as the bucket name and fails.
 ## Not proven
 
 - Applying a saved plan with the S3 backend, or with real providers.
-- `scripts/saved_plan.py` against real S3 and GitHub: both are faked in the tests. That the
-  plan role cannot read, replace or delete a plan.
+- `scripts/saved_plan.py apply` against real S3 and GitHub, and posting the comment: both are
+  faked in the tests.
+- That the plan role cannot delete a state. There is no safe way to try it.
 - Planning on one operating system and applying on another.
 - Modules from our own bucket, with the roles CI uses.
 - The declared files check on a real unit.
