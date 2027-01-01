@@ -164,8 +164,15 @@ Small pull requests are still better. They are easier to review and to undo.
   The checks above miss two cases that this catches: something was changed outside OpenTofu,
   or the plan read values from another pull request that was later undone. It costs one more
   plan for each state, and leaves only the moment between that plan and the apply.
-- A state whose plan is different every time, for example because it uses the current time,
-  can never match. Fix the state instead of skipping the comparison.
+- A state whose plan is different every time, for example because it uses `plantimestamp()`,
+  can list what differs in `expected-differences.json` in its folder: exact resource addresses
+  and attributes, or outputs, each with a reason. The file is reviewed in the pull request. It
+  covers values only. It never hides a create, delete, replacement, move, import or forget, a
+  resource that is not listed, or a change of what is sensitive.
+- A plan that needs a file built while planning is refused. A saved plan must work on a new
+  runner.
+- The comment is the record of what was reviewed. Apply never picks a plan by listing the
+  bucket.
 - A unit that depends on outputs which do not exist yet is planned after its
   dependency is applied, and shown again before it is applied.
 - The comment on the pull request leaves out sensitive values and highlights anything

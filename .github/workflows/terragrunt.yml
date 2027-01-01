@@ -1,6 +1,6 @@
 name: terragrunt
 
-# Proves the Terragrunt setup: the saved plan tests, and a plan of a test unit
+# Proves the Terragrunt setup: the saved plan tests and scripts, and a plan of a test unit
 # that owns no resources. Applies nothing in AWS. Not a required check.
 on:
   pull_request:
@@ -12,7 +12,10 @@ on:
       - "live/aws/staging/terragrunt-test/**"
       - "scripts/terragrunt.py"
       - "scripts/cache_download.py"
+      - "scripts/saved_plan.py"
+      - "scripts/apply_approval.py"
       - "scripts/tests/test_terragrunt.py"
+      - "scripts/tests/test_saved_plan.py"
       - ".github/actions/setup-terragrunt/**"
       - ".github/actions/setup-opentofu/**"
       - ".github/workflows/terragrunt.yml"
@@ -46,7 +49,7 @@ jobs:
       - name: Test settings and saved plans
         env:
           TERRAGRUNT_BIN: ${{ steps.terragrunt.outputs.path }}
-        run: python3 -m unittest -v scripts/tests/test_terragrunt.py
+        run: python3 -m unittest -v scripts/tests/test_terragrunt.py scripts/tests/test_saved_plan.py
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.TOFU_PLAN_ROLE_ARN }}
