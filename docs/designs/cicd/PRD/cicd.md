@@ -4,9 +4,8 @@ Status: Draft
 
 ## Problem
 
-The current CI/CD was built quickly with AI assistance ("vibecoded") and was not
-designed as a whole. It may use the wrong tool for some jobs. Deployment happens
-through OpenTofu, Argo CD, scripts and `kubectl apply`.
+Changes need to be checked, previewed, deployed and recovered by a CI/CD that is designed
+as one whole, with the right tool for each job.
 
 ## Users
 
@@ -27,7 +26,7 @@ The owner and the owner's agents. There are no external users.
 - **Cluster delivery:** platform components and applications in Kubernetes.
 - **Runners:** where jobs run, and what they can reach.
 
-AWS is the main cloud today. GCP and Azure are planned.
+AWS is the main cloud. GCP and Azure are planned.
 
 ## Requirements
 
@@ -69,19 +68,6 @@ AWS is the main cloud today. GCP and Azure are planned.
 17. **Versioned modules.** Modules shared by several states have versions. A new version
     reaches a state only through a pull request for that state, and can be tried from an
     open pull request before it is released.
-
-## Known gaps today
-
-- Requirement 3: AWS, GitHub and Proxmox units plan again during apply.
-- Requirement 6: jobs that change the cluster's runners and network run on runners
-  inside that cluster, and the remote route into the homelab runs in it too. The full
-  list is in [ADR 00004](../ADR/00004-cluster.md).
-- Requirement 15: detection jobs run on every pull request, and unchanged states are
-  applied.
-- Requirement 16: one setting picks the runner for nearly every job.
-- Requirement 17: the one shared module has no versions.
-
-Other requirements have not been checked yet.
 
 ## Non-goals
 

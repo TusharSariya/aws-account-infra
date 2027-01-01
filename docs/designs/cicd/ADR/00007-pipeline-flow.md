@@ -4,70 +4,21 @@ Status: Accepted
 
 ## Context
 
-ADRs 00001 to 00004 choose a tool and a place to run for each layer. This one decides
-how a change moves through them: order, approval, plans, drift and undo.
+Each layer has its own tool ([ADR 00001](00001-cloud.md) to
+[ADR 00004](00004-cluster.md)). A change needs one path through them.
 
-Problems today:
-
-- AWS, GitHub and Proxmox units plan again during apply, so the result can differ
-  from the reviewed plan.
-- Apply runs on the branch merged with `main` as it was when the run started. If `main`
-  has moved since, or another pull request has applied but not merged, the apply can
-  undo that change.
-- The `apply` label stays on the pull request, so a commit pushed after approval is
-  applied without anyone approving it.
-- One job applies every layer, on one runner.
-- Nothing looks for drift.
+- A deployment makes the reviewed change, or stops, and a merged pull request matches
+  what is deployed ([PRD](../PRD/cicd.md) requirements 3 and 4).
+- An OpenTofu apply can fail for reasons a plan cannot show, such as a missing
+  permission or a sleeping server.
 
 ## Decision
 
-### The path of a change
+### Applying before merge
 
-```mermaid
-flowchart TD
-    PR[Pull request] --> C[Checks]
-    C --> P[Plan each changed layer]
-    P --> R[Review the plans]
-    R --> L[apply label]
-    L --> U{Up to date with main?}
-    U -- no --> X[Stop: update and plan again]
-    U -- yes --> A[Apply saved plans, in dependency order]
-    A --> V[Verify]
-    V --> M[Merge]
-    M --> G[Argo CD syncs the cluster]
-    G --> N[Report the result]
-```
-
-| Layer | Preview | Applied | Approval |
-| --- | --- | --- | --- |
-| Cloud, virtual machines, Talos, Cilium, Argo CD itself | Saved OpenTofu plan | Before merge | `apply` label |
-| Host operating systems | Ansible `--check --diff` | Before merge | `apply` label |
-| Control-plane Talos and Kubernetes upgrades | Written in the pull request | Before merge, from the Mac | Owner |
-| The apply role and its trust, GitHub's identity provider in AWS, state bucket, lock table, host network and Tailscale | Plan, or Ansible `--check` | Before merge, by hand | Owner |
-| Cluster resources | Difference in rendered manifests | After merge, by Argo CD | Merge |
-
-Who may approve what is in `AGENTS.md`.
-
-**CI applies whenever it can.** Needing the owner's approval does not mean applying by hand: the
-owner approves, and CI applies. If CI is stuck, work stops and the owner is told. Nobody applies
-by hand to get past it unless the owner says so.
-
-### When to apply: before or after merge
-
-**Before merge**, as now, with rules that close its gaps.
-
-| Option | For | Against | Verdict |
-| --- | --- | --- | --- |
-| **Before merge** | `main` only gets changes that worked. A failed apply is fixed in the same pull request | Until it merges, reality is ahead of `main`. Another apply can undo it | **Use** |
-| After merge | Usual GitOps order. `main` is always the instruction. No branch can apply | A failed apply leaves `main` describing something that does not exist, and needs a second pull request | Only for Argo CD |
-| Merge queue | Tests each change against the latest `main`, one at a time | Not offered for repositories owned by a user, as far as we know | Not available |
-| Before or after, by risk | Low-risk changes are quicker | Two paths to learn and maintain for OpenTofu | Exclude |
-
-Requirement 3 decides it: a merged pull request must match what is deployed. OpenTofu
-applies often fail for reasons a plan cannot show, such as a missing permission or a
-server that is asleep.
-
-Argo CD is the exception because it reads `main`. It keeps retrying and reports when the
+OpenTofu applies before the pull request merges, so `main` only gets changes that
+worked, and a failed apply is fixed in the same pull request. Argo CD is the exception:
+it deploys after merge because it reads `main`. It keeps retrying and reports when the
 cluster does not match, so a failure is visible. OpenTofu runs once and stops.
 
 **Rules that make it safe**
@@ -82,9 +33,8 @@ cluster does not match, so a failure is visible. OpenTofu runs once and stops.
    imports or forgets resources is not empty: it changes state, so it is applied.
 5. It merges automatically as soon as the apply and its checks pass.
 
-**When an apply fails halfway**
-
-What was already changed stays changed. Nothing is rolled back automatically.
+**When an apply fails halfway**, what was already changed stays changed. Nothing is rolled
+back automatically.
 
 1. The pull request stays open and keeps the lock.
 2. Try again, or fix it with another commit. Every state is planned again. Those that finished
@@ -95,37 +45,6 @@ What was already changed stays changed. Nothing is rolled back automatically.
    instead, and the apply destroys what it made.
 
 In an emergency the owner can release the lock by hand and says why on the pull request.
-
-### Order
-
-**Order comes only from declared dependencies, never from the layer.** A state waits for the
-states it really needs, and everything else runs side by side.
-
-Why: making every layer wait for the one before is slow, and it invents dependencies that do
-not exist. Proxmox, for example, uses no output of an AWS state.
-
-- Terragrunt holds the dependencies between OpenTofu states
-  ([ADR 00009](00009-opentofu-layout.md)).
-- Ansible changes to hosts run before the OpenTofu stages, because Terragrunt cannot order
-  them.
-- Argo CD applies cluster resources after the merge.
-- If a state fails, later stages do not start and the pull request does not merge.
-
-Small pull requests are still better. They are easier to review and to undo.
-
-### Saved plans
-
-- The plan job saves the plan file to a private, encrypted S3 prefix, and it is deleted
-  after a few days. It is never a workflow artifact, because the repository is public and
-  plans can contain secrets.
-- Every plan has its own ID, so planning again never replaces a plan that was reviewed.
-- The comment on the pull request lists each plan's ID and checksum. The `apply` label
-  approves the plans in the latest comment, and apply uses exactly those files.
-- If the commit, `main` or the state has changed since, apply stops and a new plan is needed.
-- A unit that depends on outputs which do not exist yet is planned after its
-  dependency is applied, and shown again before it is applied.
-- The comment on the pull request leaves out sensitive values and highlights anything
-  deleted or replaced.
 
 ### The apply lock
 
@@ -173,6 +92,71 @@ with no changes counts as a successful apply. Running `tofu` directly goes aroun
 | A label or issue on GitHub | Easy to see | Two jobs can both believe they have it |
 | A lock for each state | Unrelated pull requests do not wait | Harder to get right when states depend on each other |
 
+### The path of a change
+
+Our own GitHub Actions workflows run it, because they can do every layer, with wake, hold
+and readiness steps.
+
+```mermaid
+flowchart TD
+    PR[Pull request] --> C[Checks]
+    C --> P[Plan each changed layer]
+    P --> R[Review the plans]
+    R --> L[apply label]
+    L --> U{Up to date with main?}
+    U -- no --> X[Stop: update and plan again]
+    U -- yes --> A[Apply saved plans, in dependency order]
+    A --> V[Verify]
+    V --> M[Merge]
+    M --> G[Argo CD syncs the cluster]
+    G --> N[Report the result]
+```
+
+| Layer | Preview | Applied | Approval |
+| --- | --- | --- | --- |
+| Cloud, virtual machines, Talos, Cilium, Argo CD itself | Saved OpenTofu plan | Before merge | `apply` label |
+| Host operating systems | Ansible `--check --diff` | Before merge | `apply` label |
+| Control-plane Talos and Kubernetes upgrades | Written in the pull request | Before merge, from the Mac | Owner |
+| The apply role and its trust, GitHub's identity provider in AWS, state bucket, lock table, host network and Tailscale | Plan, or Ansible `--check` | Before merge, by hand | Owner |
+| Cluster resources | Difference in rendered manifests | After merge, by Argo CD | Merge |
+
+Who may approve what is in `AGENTS.md`.
+
+**CI applies whenever it can.** Needing the owner's approval does not mean applying by hand: the
+owner approves, and CI applies. If CI is stuck, work stops and the owner is told. Nobody applies
+by hand to get past it unless the owner says so.
+
+### Order
+
+**Order comes only from declared dependencies, never from the layer.** A state waits for the
+states it really needs, and everything else runs side by side.
+
+Why: making every layer wait for the one before is slow, and it invents dependencies that do
+not exist. Proxmox, for example, uses no output of an AWS state.
+
+- Terragrunt holds the dependencies between OpenTofu states
+  ([ADR 00009](00009-opentofu-layout.md)).
+- Ansible changes to hosts run before the OpenTofu stages, because Terragrunt cannot order
+  them.
+- Argo CD applies cluster resources after the merge.
+- If a state fails, later stages do not start and the pull request does not merge.
+
+Small pull requests are still better. They are easier to review and to undo.
+
+### Saved plans
+
+- The plan job saves the plan file to a private, encrypted S3 prefix, and it is deleted
+  after a few days. It is never a workflow artifact, because the repository is public and
+  plans can contain secrets.
+- Every plan has its own ID, so planning again never replaces a plan that was reviewed.
+- The comment on the pull request lists each plan's ID and checksum. The `apply` label
+  approves the plans in the latest comment, and apply uses exactly those files.
+- If the commit, `main` or the state has changed since, apply stops and a new plan is needed.
+- A unit that depends on outputs which do not exist yet is planned after its
+  dependency is applied, and shown again before it is applied.
+- The comment on the pull request leaves out sensitive values and highlights anything
+  deleted or replaced.
+
 ### Drift
 
 | Layer | How | When |
@@ -189,25 +173,27 @@ except by Argo CD for stateless applications.
 Revert the commit, and let the same path apply it. That does not bring back deleted
 data, so anything holding data has `prevent_destroy`, or pruning off, and a backup.
 
-## Candidates for the orchestrator
+## Alternatives
 
-| Tool | For | Against | Verdict |
-| --- | --- | --- | --- |
-| Our GitHub Actions workflows | Can do every layer, with wake, hold and readiness steps | We maintain them | **Use** |
-| Atlantis | Made for this flow | OpenTofu only; a server in the homelab | Exclude |
-| Digger, Terrateam | Similar, on Actions | OpenTofu only; our extra steps must fit theirs | Exclude for now |
-| Spacelift, env0, Scalr | Drift, policies, approvals | Cost; a third party with access to everything | Exclude |
-| Argo Workflows | Already in the cluster | Cannot change what it runs on | Exclude |
-| GitHub merge queue | Solves stale branches | Not offered, as far as we know, for repositories owned by a user | Exclude |
+| Option | For | Why not |
+| --- | --- | --- |
+| Apply after merge (used only for Argo CD) | The usual GitOps order: `main` is always the instruction, and no branch can apply | A failed apply leaves `main` describing something that does not exist, and needs a second pull request |
+| Before or after merge, by risk | Low-risk changes are quicker | Two paths to learn and maintain for OpenTofu |
+| GitHub merge queue | Tests each change against the latest `main` | Not offered, as far as we know, for repositories owned by a user |
+| Atlantis | Made for this flow | OpenTofu only, and a server in the homelab |
+| Digger or Terrateam (excluded for now) | Made for this flow, on GitHub Actions | OpenTofu only, and our extra steps must fit theirs |
+| Spacelift, env0 or Scalr | Drift, policies and approvals | Cost, and a third party with access to everything |
+| Argo Workflows | Runs in the cluster already | Cannot change what it runs on |
 
 ## Consequences
 
-- The single apply job is split by state, and most inline script leaves the YAML.
-- `deploy-units.json` shrinks as Terragrunt takes over dependencies.
+- Until a pull request merges, reality is ahead of `main`, and another apply can undo it.
 - A stuck pull request blocks other infrastructure changes until it is fixed or undone.
 - More plans have to be made again, because `main` moves. That is the price of
   requirement 3.
-- Existing safety steps (wake, hold, credential checks) are kept, in their layer.
+- We maintain the workflows.
+- Each OpenTofu state has its own apply job, and most inline script leaves the YAML.
+- `deploy-units.json` shrinks as Terragrunt takes over dependencies.
 
 ## Open questions
 
