@@ -76,7 +76,8 @@ continues.
 
 **One required check.** It passes when no state or module was touched, or when every selected
 state was applied and every changed module was released. A state that the pull request applied
-and then dropped also blocks it ([ADR 00007](00007-pipeline-flow.md)). It blocks the merge in every other case, including when the workflow never starts.
+and then dropped blocks the merge ([ADR 00007](00007-pipeline-flow.md)), and so does every other
+case, including when the workflow never starts.
 
 ### Dependencies between states
 
