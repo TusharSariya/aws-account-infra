@@ -1,9 +1,9 @@
-variable "package" {
-  description = "Checksum of the Lambda package, built before planning."
-  type        = object({ sha256 = string, base64sha256 = string })
+variable "release_zip_key" {
+  description = "Zip to run, as stable/<service name>/<sha256 of the zip>.zip."
+  type        = string
   validation {
-    condition     = can(regex("^[0-9a-f]{64}$", var.package.sha256))
-    error_message = "Give the SHA-256 of the package in hex."
+    condition     = can(regex("^stable/[a-z0-9-]+/[0-9a-f]{64}[.]zip$", var.release_zip_key))
+    error_message = "Use stable/<service name>/<sha256 of the zip>.zip."
   }
 }
 variable "zip_bucket_name" { type = string }

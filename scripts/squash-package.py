@@ -1,4 +1,4 @@
-"""Deterministic, locked Lambda artifact builder, run by scripts/lambda-build.py."""
+"""Deterministic, locked Lambda artifact builder, run by scripts/lambda-build.py in CI."""
 import base64
 import hashlib
 import json

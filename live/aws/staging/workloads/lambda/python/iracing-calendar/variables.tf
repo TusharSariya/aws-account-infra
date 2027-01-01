@@ -34,7 +34,7 @@ variable "auth_maintenance_enabled" {
   default     = false
 }
 
-variable "package" {
-  description = "Checksum of the Lambda package, written by scripts/lambda-build.py."
-  type        = object({ sha256 = string, base64sha256 = string })
+variable "release_zip_key" {
+  description = "Zip to run, from lambda-releases. Set in the unit's tfvars."
+  type        = string
 }

@@ -5,9 +5,32 @@ locals {
   }
 }
 
+# The release to run. lambda-package.yml builds and uploads it; OpenTofu builds nothing.
 locals {
-  # scripts/lambda-build.py puts the package here before OpenTofu applies.
-  release_key = "stable/${var.service_name}/${var.package.sha256}.zip"
+  release_sha256 = regex("([0-9a-f]{64})[.]zip$", var.release_zip_key)[0]
+  # Lambda compares code by the base64 of the zip's SHA-256. OpenTofu cannot decode
+  # hex, so convert the name: every 3 hex digits are 2 base64 digits.
+  base64_digits        = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  release_pairs        = [for i in range(22) : parseint(substr("${local.release_sha256}00", i * 3, 3), 16)]
+  release_base64sha256 = "${substr(join("", [for pair in local.release_pairs : "${substr(local.base64_digits, floor(pair / 64), 1)}${substr(local.base64_digits, pair % 64, 1)}"]), 0, 43)}="
+}
+
+# Stops the plan if the zip is not there.
+data "aws_s3_object" "release" {
+  bucket        = var.zip_bucket_name
+  key           = var.release_zip_key
+  checksum_mode = "ENABLED"
+  lifecycle {
+    precondition {
+      condition     = startswith(var.release_zip_key, "stable/${var.service_name}/")
+      error_message = "release_zip_key must name a zip in stable/${var.service_name}/."
+    }
+    postcondition {
+      # Zips uploaded before #657 have no SHA-256 checksum to compare.
+      condition     = coalesce(self.checksum_sha256, local.release_base64sha256) == local.release_base64sha256
+      error_message = "The zip in the bucket does not match the checksum in its name."
+    }
+  }
 }
 
 # Earlier versions uploaded the package. The live zips stay in the bucket.
@@ -150,8 +173,8 @@ resource "aws_lambda_function" "app" {
   architectures                  = ["arm64"]
   handler                        = var.handlers[each.key]
   s3_bucket                      = var.zip_bucket_name
-  s3_key                         = local.release_key
-  source_code_hash               = var.package.base64sha256
+  s3_key                         = var.release_zip_key
+  source_code_hash               = local.release_base64sha256
   memory_size                    = var.memory_sizes[each.key]
   timeout                        = each.value.timeout
   reserved_concurrent_executions = each.value.concurrency
@@ -310,8 +333,8 @@ output "background_worker" {
   description = "Shared deployment artifact and private resources for workload-specific batch workers."
   value = {
     artifact_bucket = var.zip_bucket_name
-    artifact_key    = local.release_key
-    artifact_hash   = var.package.base64sha256
+    artifact_key    = var.release_zip_key
+    artifact_hash   = local.release_base64sha256
     snapshot_bucket = aws_s3_bucket.snapshot.id
     snapshot_arn    = aws_s3_bucket.snapshot.arn
     failure_queue   = aws_sqs_queue.failures.arn

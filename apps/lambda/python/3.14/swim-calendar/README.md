@@ -68,10 +68,9 @@ control polling and colours; we cannot force Outlook/Google to fetch immediately
 
 ## Deployment
 
-Everything is managed by the three OpenTofu units above. CI builds the zip from
-locked dependencies before planning, and deploys that exact artifact from
-`stable/<service-name>/<content-sha256>.zip`
-([calendar packages](../../../README.md#calendar-packages)).
+Everything is managed by the OpenTofu units above. Each runs the zip that `release_zip_key`
+in its tfvars names. Merging code does not deploy it: see
+[ship a change](../../../README.md#ship-a-change).
 Existing court packaging and schedules are unchanged. Reapplying identical
 inputs is a no-op. Each unit exports `calendar_url` and `sync_function`.
 

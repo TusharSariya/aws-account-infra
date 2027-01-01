@@ -42,50 +42,11 @@ jobs:
         env:
           APPLY_LOCK: read
         run: python3 scripts/ci-relevant-changes.py
-      - name: Check Lambda packages are built before planning
+      - name: Check no unit builds a file while planning
         run: python3 -m unittest discover -s scripts/tests -p test_lambda_build.py
-  # Makes the packages that units name in deploy-units.json, so no plan builds a file.
-  build:
-    needs: detect
-    if: join(fromJSON(needs.detect.outputs.aws_units).*.package) != '' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      id-token: write
-    outputs:
-      packages: ${{ steps.build.outputs.packages }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/talos-runner-setup
-        with:
-          aws: 'true'
-      - uses: ./.github/actions/nexus-dependency-cache
-        with:
-          kind: python
-          toolchain: uv-python-3.14
-          dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
-        with:
-          enable-cache: false
-          cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
-          python-version: "3.14"
-      # May write candidate/ and nothing else in the account's state or services.
-      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
-        with:
-          role-to-assume: arn:aws:iam::992382747916:role/github-ci-lambda-candidate
-          aws-region: us-east-1
-      - name: Build and upload candidates
-        id: build
-        env:
-          UNITS_JSON: ${{ needs.detect.outputs.aws_units }}
-        run: python3 scripts/lambda-build.py candidate "$UNITS_JSON" >> "$GITHUB_OUTPUT"
   plan:
-    # A failed build fails only the plans that need a package.
-    needs: [detect, build]
-    if: ${{ !cancelled() && needs.detect.result == 'success' && needs.detect.outputs.aws_units != '[]' && github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: detect
+    if: needs.detect.outputs.aws_units != '[]' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     strategy:
       fail-fast: false
@@ -132,12 +93,6 @@ jobs:
         run: tofu init -input=false -lockfile=readonly
       - name: validate
         run: tofu validate
-      - name: Give the unit its package checksum
-        if: matrix.unit.package
-        env:
-          PACKAGES: ${{ needs.build.outputs.packages }}
-          UNIT_ID: ${{ matrix.unit.id }}
-        run: python3 "$GITHUB_WORKSPACE/scripts/lambda-build.py" use "$UNIT_ID"
       - name: Validate Chat policies and storage boundaries
         if: matrix.unit.id == 'aws-staging-llm-chat'
         run: |

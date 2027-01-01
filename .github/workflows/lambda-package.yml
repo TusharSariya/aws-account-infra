@@ -4,6 +4,7 @@ name: lambda-package
 # apps/lambda/python/<runtime>/<name> (QEMU ARM helper on x64 runners).
 # PRs upload candidate/<name>/<sha>.zip; main uploads stable/<name>/<sha>.zip.
 # Does not retarget Lambda; set booker_api_zip_key to a stable/ key and apply.
+# Calendars work the same way: release_zip_key, and the zip's checksum as <sha>.
 
 on:
   pull_request:
@@ -267,3 +268,55 @@ jobs:
           mode: save
           password: ${{ secrets.NEXUS_BUILD_CACHE_PASSWORD }}
         if: ${{ success() }}
+
+  # Uploads the zips that a calendar's release_zip_key can name. Never runs
+  # OpenTofu or changes a Lambda.
+  calendar-release:
+    needs: [select, iracing-calendar, zwift-calendar, swim-calendar, squash-calendar]
+    if: >-
+      !cancelled() && !failure() && needs.select.result == 'success' &&
+      contains(needs.select.outputs.applications, '-calendar') &&
+      (github.ref == 'refs/heads/main' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-24.04-arm","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          aws: 'true'
+      - uses: ./.github/actions/nexus-dependency-cache
+        with:
+          kind: python
+          toolchain: uv-python-3.14
+          dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: false
+          cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
+          python-version: "3.14"
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ github.event_name == 'pull_request' && env.LAMBDA_CANDIDATE_ROLE_ARN || env.LAMBDA_STABLE_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Build and upload
+        env:
+          PREFIX: ${{ github.event_name == 'pull_request' && 'candidate' || 'stable' }}
+          APPLICATIONS: ${{ needs.select.outputs.applications }}
+        run: |
+          python3 scripts/lambda-build.py "$PREFIX" "$APPLICATIONS" > "$RUNNER_TEMP/release.md"
+          cat "$RUNNER_TEMP/release.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Comment the lines to set
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const body = require('fs').readFileSync(`${process.env.RUNNER_TEMP}/release.md`, 'utf8');
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });

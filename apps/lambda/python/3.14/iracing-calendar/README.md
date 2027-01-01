@@ -159,6 +159,7 @@ The preview lists additions, removals, start changes, inclusion reasons, unpubli
 special schedules, undated events and source coverage. See `docs/iracing-api-cutover.md`
 in the repository for the initial comparison and rollback references.
 
+Merging code does not deploy it: see [ship a change](../../../README.md#ship-a-change).
 Deployment follows the existing PR `apply` label workflow: checks and OpenTofu plans,
 CI apply, synchronous initialization, then merge. Authentication metadata and hourly
 maintenance remain optional shared-module inputs; swimming defaults are unchanged.

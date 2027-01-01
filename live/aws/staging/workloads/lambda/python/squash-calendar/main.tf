@@ -1,7 +1,7 @@
 module "calendar" {
   source                       = "../../../../../../../modules/aws/swimming-calendar"
   zip_bucket_name              = local.zip_bucket_name
-  package                      = var.package
+  release_zip_key              = var.release_zip_key
   aws_account_id               = var.aws_account_id
   region                       = var.region
   service_name                 = "squash-calendar"

@@ -1,4 +1,4 @@
-"""Lambda packages are built before planning, and only the reviewed one reaches stable/."""
+"""OpenTofu builds nothing, and calendar releases are never overwritten."""
 import contextlib
 import hashlib
 import importlib.util
@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("lambda_build", ROOT / "scripts/lambda-build.py")
 build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build)
-UNITS = json.loads((ROOT / "deploy-units.json").read_text())["units"]
+UNITS = {unit["id"]: unit for unit in json.loads((ROOT / "deploy-units.json").read_text())["units"]}
 
 # Blocks that write a file while OpenTofu plans. A saved plan is applied on a new
 # runner, which does not have that file.
@@ -45,18 +45,17 @@ class NoBuildWhilePlanning(unittest.TestCase):
             self.assertFalse(BUILDS.search(line), line)
 
 
-class Manifest(unittest.TestCase):
-    def test_package_units_are_selected_by_their_code_and_use_their_own_folder(self):
-        units = [unit for unit in UNITS if "package" in unit]
-        self.assertEqual(len(units), 5)
-        for unit in units:
-            with self.subTest(unit=unit["id"]):
-                app = unit["package"].removeprefix("scripts/").removesuffix("-package.py")
-                self.assertIn(unit["package"], unit["watch"])
-                self.assertIn("scripts/lambda-build.py", unit["watch"])
-                self.assertTrue(any(path.startswith(f"apps/lambda/python/3.14/{app}-calendar/") for path in unit["watch"]))
-                main = (ROOT / unit["path"] / "main.tf").read_text()
-                self.assertRegex(main, rf'service_name\s+= "{build.name(unit)}"')
+class Calendars(unittest.TestCase):
+    def test_each_names_a_release_and_only_infrastructure_selects_it(self):
+        for builder, calendars in build.CALENDARS.values():
+            self.assertTrue((ROOT / builder).is_file(), builder)
+            for name in calendars:
+                with self.subTest(calendar=name):
+                    unit = UNITS[f"aws-staging-{name}"]
+                    self.assertEqual(unit["watch"], [
+                        unit["path"] + "/", unit["var_file"], "modules/aws/swimming-calendar/"])
+                    self.assertRegex((ROOT / unit["var_file"]).read_text(),
+                                     rf'(?m)^release_zip_key = "stable/{name}/[0-9a-f]{{64}}\.zip"$')
 
 
 class FakeBucket:
@@ -66,11 +65,9 @@ class FakeBucket:
     def __call__(self, operation, key, *arguments):
         stderr = ""
         if operation == "get-object":
-            if key in self.objects:
-                Path(arguments[0]).write_bytes(self.objects[key])
-            else:
-                stderr = "NoSuchKey"
-        elif "--if-none-match" in arguments and key in self.objects:
+            Path(arguments[0]).write_bytes(self.objects[key])
+        elif key in self.objects:
+            assert "--if-none-match" in arguments
             stderr = "PreconditionFailed"
         else:
             self.objects[key] = Path(arguments[1]).read_bytes()
@@ -85,46 +82,29 @@ class Upload(unittest.TestCase):
         path.write_bytes(b"built")
         self.sha = hashlib.sha256(b"built").hexdigest()
         self.package = {"path": str(path), "sha256": self.sha}
-        self.unit = {"id": "aws-staging-swim-calendar", "environment": "staging"}
-        self.candidate = f"candidate/swim-calendar/{self.sha}.zip"
-        self.stable = f"stable/swim-calendar/{self.sha}.zip"
 
-    def run_step(self, step, bucket):
-        with patch.object(build, "s3", bucket), contextlib.redirect_stderr(io.StringIO()):
-            step(self.unit, self.package)
+    def release(self, bucket, applications):
+        output = io.StringIO()
+        with patch.object(build, "s3", bucket), patch.object(build, "build", return_value=self.package), \
+                patch("sys.argv", ["", "stable", json.dumps(applications)]), contextlib.redirect_stdout(output):
+            build.main()
+        return output.getvalue()
 
-    def test_candidate_is_written_once(self):
+    def test_shared_code_is_released_to_both_swim_calendars_once(self):
         bucket = FakeBucket()
-        self.run_step(build.candidate, bucket)
-        self.run_step(build.candidate, bucket)
-        self.assertEqual(bucket.objects, {self.candidate: b"built"})
+        first = self.release(bucket, ["court-booker", "swim-calendar"])
+        self.assertEqual(self.release(bucket, ["swim-calendar"]), first)
+        keys = {f"stable/{name}/{self.sha}.zip" for name in ("swim-calendar", "paul-reynolds-swim-calendar")}
+        self.assertEqual(set(bucket.objects), keys)
+        for key in keys:
+            self.assertIn(f'release_zip_key = "{key}"', first)
 
-    def test_candidate_that_differs_is_kept_and_refused(self):
-        bucket = FakeBucket({self.candidate: b"other"})
+    def test_an_object_that_differs_is_kept_and_refused(self):
+        key = f"stable/squash-calendar/{self.sha}.zip"
+        bucket = FakeBucket({key: b"other"})
         with self.assertRaisesRegex(SystemExit, "checksum"):
-            self.run_step(build.candidate, bucket)
-        self.assertEqual(bucket.objects, {self.candidate: b"other"})
-
-    def test_stable_gets_the_checked_candidate(self):
-        bucket = FakeBucket({self.candidate: b"built"})
-        self.run_step(build.stable, bucket)
-        self.assertEqual(bucket.objects[self.stable], b"built")
-
-    def test_missing_or_different_candidate_leaves_stable_alone(self):
-        for objects, message in (({}, "NoSuchKey"), ({self.candidate: b"other"}, "checksum")):
-            with self.subTest(message=message):
-                bucket = FakeBucket(objects)
-                with self.assertRaisesRegex(SystemExit, message):
-                    self.run_step(build.stable, bucket)
-                self.assertNotIn(self.stable, bucket.objects)
-
-
-class Workflows(unittest.TestCase):
-    def test_apply_copies_to_stable_before_it_applies(self):
-        apply = (ROOT / ".github/workflows/tofu-apply.yml").read_text()
-        copy = apply.index("lambda-build.py stable")
-        self.assertLess(apply.index("apply_lock.py take"), copy)
-        self.assertLess(copy, apply.index("tofu -chdir"))
+            self.release(bucket, ["squash-calendar"])
+        self.assertEqual(bucket.objects, {key: b"other"})
 
 
 if __name__ == "__main__":

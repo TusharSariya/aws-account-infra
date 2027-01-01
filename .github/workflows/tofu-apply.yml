@@ -172,13 +172,6 @@ jobs:
         with:
           tofu_version: 1.11.5
           tofu_wrapper: false
-      # Copies exactly what the plan run stored, and stops if it is missing or
-      # different. Before any state changes.
-      - name: Put the reviewed Lambda packages in stable
-        if: join(fromJSON(needs.detect.outputs.units).*.package) != ''
-        env:
-          UNITS_JSON: ${{ needs.detect.outputs.units }}
-        run: python3 scripts/lambda-build.py stable "$UNITS_JSON"
       - name: Connect to Proxmox tailnet
         if: runner.os != 'macOS' && (contains(fromJSON(needs.detect.outputs.units).*.id, 'proxmox-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'kubernetes-homelab'))
         uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4

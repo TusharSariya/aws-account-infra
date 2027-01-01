@@ -36,7 +36,6 @@ also stops if the commit, the label or `main` has changed since the approval.
 | Deploy units, dependencies and watched paths | `deploy-units.json` |
 | Change detection | `scripts/ci-relevant-changes.py` |
 | Plan workflow | `.github/workflows/tofu-plan.yml` |
-| Calendar Lambda packages, built before planning | `scripts/lambda-build.py` ([how](../../../../apps/lambda/README.md#calendar-packages)) |
 | Apply workflow | `.github/workflows/tofu-apply.yml` |
 | Talos and application deploys | `.github/actions/talos-deploy`, `.github/actions/kubernetes-deploy` |
 | State | One S3 bucket, one key per root, DynamoDB lock |

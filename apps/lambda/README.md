@@ -1,39 +1,58 @@
 # Lambda zip functions
 
 Python functions that do not need a container image. Layout is
-`apps/lambda/python/<runtime>/<name>/`. GitHub Actions
-(`.github/workflows/lambda-package.yml`) builds an arm64 zip, installs private
-packages from CodeArtifact `sdk-stable`, and uploads an immutable git-sha object
-to `lambda-releases` (`candidate/` on PRs, `stable/` on main). OpenTofu does not
-retarget Lambda until `booker_api_zip_key` in
-`config/environments/aws/staging/court-booker-api.tfvars` is a `stable/` key.
+`apps/lambda/python/<runtime>/<name>/`.
 
-Packaging uses `uv` and the Lambda runtime is `python3.14`.
+Building and deploying are separate. `.github/workflows/lambda-package.yml` builds zips and
+uploads them to `lambda-releases`: `candidate/` on pull requests, `stable/` on main. It never
+changes a Lambda. OpenTofu runs the zip that a tfvars file in `config/environments/aws/staging/`
+names, and builds nothing.
 
-```bash
-./scripts/lambda-package.sh python/3.14/court-booker
-```
+| Application | Deploy units | Line in the unit's tfvars | Zip name |
+| --- | --- | --- | --- |
+| `court-booker` | `court-booker-api` | `booker_api_zip_key` | git sha |
+| `swim-calendar` | `swim-calendar`, `paul-reynolds-swim-calendar` | `release_zip_key` | SHA-256 of the zip |
+| `iracing-calendar`, `squash-calendar`, `zwift-calendar` | Same name | `release_zip_key` | SHA-256 of the zip |
 
-## Calendar packages
+## Ship a change
 
-The five calendars are built before OpenTofu plans, never while it plans. A unit names its
-builder as `package` in `deploy-units.json`.
+1. Open a pull request with the code. It is tested and uploaded to `candidate/`.
+2. Merge. Main uploads the zip to `stable/`. The run's summary shows the line to set.
+3. Open a pull request that sets that line. Review the plan, then add `apply`.
 
-| Step | Where | Writes |
-| --- | --- | --- |
-| Build and upload | `build` job of `tofu-plan` | `candidate/<name>/<sha256>.zip` |
-| Plan | `plan` job, which only gets the checksum | Nothing |
-| Check and copy | `apply` job of `tofu-apply`, before it applies | `stable/<name>/<sha256>.zip` |
+- The two swim calendars share one code base. Each gets its own copy of the zip and has its own
+  line, so they can move together or one at a time.
+- Dependency updates follow the same steps. Merging one does not deploy it.
+- If main did not upload (a cancelled run), run `lambda-package` by hand on main. It uploads
+  every application.
+- Opening the step 3 pull request automatically is an idea. It is not built.
 
-To plan from a laptop (needs `uv`), nothing changes. `infra.sh` builds first:
+## Roll back
+
+Set the line back to the earlier zip, then plan and apply as usual. Git history of the tfvars
+file lists what ran. `stable/` zips are not expired.
+
+## Plan from a laptop
+
+There is nothing to build:
 
 ```bash
 ./scripts/infra.sh aws-staging-swim-calendar plan
 ```
 
-- With `tofu` directly, run `python3 scripts/lambda-build.py local <unit id>` first, and again
-  after a code change.
-- Every file in the app's package folder goes into the zip, ignored ones such as `.DS_Store`
-  too. An unexpected code change in a laptop plan can mean there is one.
-- A laptop apply needs the zip in `stable/` first. If CI has not put it there, copy it:
-  `aws s3 cp build/lambda/<app>/<sha256>.zip s3://lambda-releases-992382747916-us-east-1/stable/<name>/<sha256>.zip`
+The plan fails if the named zip is not in `stable/`. It also compares the checksum, except for
+zips uploaded before the calendars moved to this flow.
+
+The court booker API is packaged with `./scripts/lambda-package.sh python/3.14/court-booker`.
+
+## Add an app in another language
+
+1. Write a builder, run as `python3 <builder>`. It gets `{"root": "<repository>"}` on stdin and
+   prints `{"path": "<zip>", "sha256": "<hex>"}`. It may call any toolchain, but the same sources
+   must give the same bytes.
+2. Add it to `CALENDARS` in `scripts/lambda-build.py`, or a list like it.
+3. In `lambda-package.yml`, add a test job, name it in the release job's `needs`, and install the
+   toolchain there. Add its paths to `APPLICATIONS` in `scripts/ci-relevant-changes.py`.
+4. Add a deploy unit that takes the zip's key and sets its own runtime and handler.
+   `modules/aws/swimming-calendar` is Python only.
+5. Merge the app first. Add the unit's zip line once `stable/` holds it.
