@@ -32,7 +32,7 @@ flowchart TD
     R --> L[apply label]
     L --> U{Up to date with main?}
     U -- no --> X[Stop: update and plan again]
-    U -- yes --> A[Apply saved plans, in layer order]
+    U -- yes --> A[Apply saved plans, in dependency order]
     A --> V[Verify]
     V --> M[Merge]
     M --> G[Argo CD syncs the cluster]
@@ -69,7 +69,8 @@ cluster does not match, so a failure is visible. OpenTofu runs once and stops.
 
 **Rules that make it safe**
 
-1. Approval is for one commit. Any new push removes the `apply` label.
+1. Approval is for one commit and the plans shown for it. Any new push or new plan removes
+   the `apply` label.
 2. Apply uses the reviewed plan, and stops if `main` or the state has changed.
 3. One apply at a time. The lock is held until the pull request merges or is undone,
    not only while the job runs.
@@ -87,30 +88,32 @@ What was already changed stays changed. Nothing is rolled back automatically.
 
 In an emergency the owner can release the lock by hand and says why on the pull request.
 
-### Layer order
+### Order
 
-1. Cloud
-2. Hosts
-3. Virtual machines
-4. Talos
-5. Cilium, then Argo CD itself
-6. Cluster resources, after merge
+**Order comes only from declared dependencies, never from the layer.** A state waits for the
+states it really needs, and everything else runs side by side.
 
-A layer starts when the one before succeeds, and each OpenTofu state has its own runner.
-If one fails, the later ones do not run and the pull request does not merge.
-Within a layer, the order comes from the dependencies declared in Terragrunt.
+Why: making every layer wait for the one before is slow, and it invents dependencies that do
+not exist. Proxmox, for example, uses no output of an AWS state.
 
-Prefer one layer per pull request. It is easier to review and to undo.
-[ADR 00009](00009-opentofu-layout.md) covers how OpenTofu states are ordered and run when
-a change spans layers.
+- Terragrunt holds the dependencies between OpenTofu states
+  ([ADR 00009](00009-opentofu-layout.md)).
+- Ansible changes to hosts run before the OpenTofu stages, because Terragrunt cannot order
+  them.
+- Argo CD applies cluster resources after the merge.
+- If a state fails, later stages do not start and the pull request does not merge.
+
+Small pull requests are still better. They are easier to review and to undo.
 
 ### Saved plans
 
-- The plan job saves the plan file to a private, encrypted S3 prefix. It is named by
-  commit and unit, and deleted after a few days. It is never a workflow artifact,
-  because the repository is public and plans can contain secrets.
-- Apply uses exactly that file. If the commit or the state has changed since, it stops
-  and a new plan is needed.
+- The plan job saves the plan file to a private, encrypted S3 prefix, and it is deleted
+  after a few days. It is never a workflow artifact, because the repository is public and
+  plans can contain secrets.
+- Every plan has its own ID, so planning again never replaces a plan that was reviewed.
+- The comment on the pull request lists each plan's ID and checksum. The `apply` label
+  approves the plans in the latest comment, and apply uses exactly those files.
+- If the commit, `main` or the state has changed since, apply stops and a new plan is needed.
 - A unit that depends on outputs which do not exist yet is planned after its
   dependency is applied, and shown again before it is applied.
 - The comment on the pull request leaves out sensitive values and highlights anything
@@ -145,8 +148,9 @@ started the apply and when.
 
 **Who can change it.** Only the apply role and the owner can change this row. Plan jobs cannot.
 
-**Applies by hand.** `scripts/infra.sh` takes the same lock before it changes anything.
-Running `tofu` directly goes around it.
+**Applies by hand.** `scripts/infra.sh` takes the same lock, in the name of the pull request
+being applied, so it is freed in the same way. Afterwards CI plans the state again, and a plan
+with no changes counts as a successful apply. Running `tofu` directly goes around the lock.
 
 | Option | Pros | Cons |
 | --- | --- | --- |
@@ -185,7 +189,7 @@ data, so anything holding data has `prevent_destroy`, or pruning off, and a back
 
 ## Consequences
 
-- The single apply job is split by layer, and most inline script leaves the YAML.
+- The single apply job is split by state, and most inline script leaves the YAML.
 - `deploy-units.json` shrinks as Terragrunt takes over dependencies.
 - A stuck pull request blocks other infrastructure changes until it is fixed or undone.
 - More plans have to be made again, because `main` moves. That is the price of

@@ -40,7 +40,8 @@ only its folder and declared files. A forgotten file is then missing, and the pl
 ### Workflow
 
 **One workflow delivers every state, started by GitHub's path filter.** The filter is broad:
-it covers `live/` and every file the states declare, and a check fails if it misses one.
+it covers `live/`, the published modules and every file the states declare, and a check fails
+if it misses one.
 
 **A planner job builds the list of jobs.** Terragrunt gives it the changed states and their
 dependencies. It runs on GitHub's runners, so it works when the cluster is down.
@@ -57,12 +58,24 @@ that touches nothing here starts nothing.
 - The workflow has five stages, and unused ones are skipped. The planner stops with an error
   if a change needs more.
 - If a state fails, the rest of its stage finishes and later stages do not start.
-- Dependencies between layers are declared like any other, which gives the layer order of
-  [ADR 00007](00007-pipeline-flow.md).
+- Only real dependencies give order. A whole layer never waits for another
+  ([ADR 00007](00007-pipeline-flow.md)).
+- New module versions are released last, once every state has succeeded
+  ([ADR 00010](00010-module-packages.md)).
 - All applies share one lock.
 
-**One required check.** It passes when no state was touched, or when every selected state
-succeeded. It blocks the merge in every other case, including when the workflow never starts.
+**Hosts are kept awake by their own jobs.** When a change needs the homelab hosts awake, one
+job wakes and holds them before the stages, and another releases them at the end, even after a
+failure. The record of the hold is kept in private S3, because each job has a new runner. Both
+run on GitHub's runners.
+
+**Some changes stop for the owner.** These are states that only the owner applies, and any plan
+that changes the pipeline's AWS roles, their trust policy or the state bucket. The run stops
+before that state, and the owner applies it by hand. The next run finds no changes there and
+continues.
+
+**One required check.** It passes when no state or module was touched, or when every selected
+state was applied and every changed module was released. It blocks the merge in every other case, including when the workflow never starts.
 
 ### Dependencies between states
 
@@ -74,7 +87,8 @@ Why: every changed output means planning again, so the states others depend on m
 
 - A changed state also selects the states that depend on it.
 - If an apply changes an output, the states that read it are planned again. If the new plan
-  differs from the reviewed one, it is reviewed again before it is applied.
+  differs from the reviewed one, the run ends and the `apply` label is removed. Adding the
+  label again approves the new plans and starts a run that applies what is left.
 
 ### Runners
 
@@ -95,8 +109,7 @@ job can be given only the credentials its state needs, and each log covers one s
 | AWS, Supabase, GitHub settings | Ours | Yes, to GitHub's |
 | Proxmox, Talos, cluster base | GitHub's | No |
 
-The CI runner image is always built on GitHub's. The owner applies changes to the pipeline's
-AWS roles, their trust policy and the state bucket by hand ([ADR 00001](00001-cloud.md)).
+The CI runner image is always built on GitHub's.
 
 ## How it works
 
@@ -132,12 +145,13 @@ flowchart TD
     A --> Q{"Did every<br/>state succeed?"}
     Q -- no --> X["Stop, and keep the lock<br/>Fix with a new commit, or undo"]
     Q -- yes --> N{"Any stages<br/>left?"}
-    N -- no --> G["Required check passes"]
-    G --> M["Merge, and release the lock"]
+    N -- no --> E["Release new module versions"]
+    E --> G["Required check passes"]
+    G --> M["Merge, which frees the lock"]
     N -- yes --> D{"Did new outputs<br/>change a later plan?"}
     D -- no --> A
-    D -- yes --> V["Plan those states again<br/>and wait for a new review"]
-    V --> A
+    D -- yes --> V["Plan those states again,<br/>remove the label and end the run"]
+    V --> R
 ```
 
 ### Example of stages

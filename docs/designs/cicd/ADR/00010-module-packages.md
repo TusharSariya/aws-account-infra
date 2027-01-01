@@ -38,16 +38,28 @@ The version is for people. The checksum makes OpenTofu refuse any other content.
 | Minor | New and optional |
 | Major | A setting must change, or a resource is replaced |
 
+A pull request that changes a module must raise its version by one step from the latest
+release. A check fails if the version is unchanged, already released or skips a step. If two
+pull requests pick the same version, the first to release gets it and the other must pick the
+next one.
+
 **Candidates.** An open pull request publishes its module under `candidate/`, named by commit,
-and CI plans a real state with it. After the merge, the tested file is copied to `stable/`
-unchanged, with the same checksum. A state on `main` never uses a candidate.
+and CI plans a real state with it. A state on `main` never uses a candidate.
+
+**Release.** The `apply` label releases a module, as it applies a state. The run uploads the
+tested candidate file to `stable/`, with the same checksum, while it holds the apply lock. The
+pull request merges only after that.
+
+Why: a merged pull request then means the version exists, as it means a state is applied.
 
 **Updates.** A release opens upgrade pull requests for the states whose policy accepts it:
 `patch`, `minor` or `none`. One state goes first, then the rest. Major versions are never
 proposed automatically. Upgrades are approved like any other change.
 
-**Releases are permanent.** The bucket policy refuses to overwrite a file. A release is never
-deleted while a state uses it. Publishing runs on GitHub's runners.
+**Releases are permanent.** The bucket policy for the module folders accepts a file only if its
+name is new, and refuses deletion. This holds for every role, so a fix always needs a new
+version. The release uploads the file again instead of using S3's copy, which such a policy
+refuses. Publishing runs on GitHub's runners.
 
 **Shared app code is not packaged.** States declare it
 ([ADR 00009](00009-opentofu-layout.md)).
@@ -79,6 +91,7 @@ The chosen option is in bold.
 ## Consequences
 
 - A module change takes two pull requests: release it, then use it.
+- A version released by a pull request that is then abandoned stays used up.
 - States can run different versions of the same module.
 - Checks that download modules need read access to the bucket.
 - We maintain the publishing and upgrade workflows.
@@ -88,4 +101,7 @@ The chosen option is in bold.
 
 ## Open questions
 
+- Who opens the upgrade pull requests? With GitHub's built-in token, their checks wait until
+  someone approves them. With a GitHub App of our own, they start by themselves, but the App
+  is another credential to look after.
 - Does the OpenTofu version we pin read S3 modules with a checksum? Version 1.13 does.
