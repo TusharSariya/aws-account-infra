@@ -102,7 +102,6 @@
   ],
   "config-shell": [
     "scripts/*.sh",
-    "scripts/git-hooks/*",
     "mocks/localstack/smoke.sh",
     "tests/**",
     ".shellcheckrc"

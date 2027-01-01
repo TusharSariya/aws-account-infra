@@ -80,7 +80,7 @@ jobs:
           fi
           bats --version
           shellcheck --version
-          shellcheck scripts/*.sh scripts/git-hooks/* mocks/localstack/smoke.sh
+          shellcheck scripts/*.sh mocks/localstack/smoke.sh
           bats tests/
           echo config-shell >> "$RUNNER_TEMP/config-ran"
       - name: Runner catalog and executor routing

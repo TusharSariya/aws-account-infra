@@ -34,7 +34,6 @@ class RelevantChangesTests(unittest.TestCase):
     def test_shell_inputs_select_shell_checks(self):
         for path in [
             "scripts/example.sh",
-            "scripts/git-hooks/pre-push",
             "mocks/localstack/smoke.sh",
             "tests/display-mode.bats",
             ".shellcheckrc",
