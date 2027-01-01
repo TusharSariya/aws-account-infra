@@ -96,13 +96,13 @@ In an emergency the owner can release the lock by hand and says why on the pull 
 5. Cilium, then Argo CD itself
 6. Cluster resources, after merge
 
-Each layer is its own job on its own runner, and starts when the one before succeeds.
+A layer starts when the one before succeeds, and each OpenTofu state has its own runner.
 If one fails, the later ones do not run and the pull request does not merge.
-Within a layer, Terragrunt decides the order.
+Within a layer, the order comes from the dependencies declared in Terragrunt.
 
 Prefer one layer per pull request. It is easier to review and to undo.
-[ADR 00009](00009-opentofu-layout.md) proposes making this a rule for OpenTofu, and gives
-each group of states its own workflow.
+[ADR 00009](00009-opentofu-layout.md) covers how OpenTofu states are ordered and run when
+a change spans layers.
 
 ### Saved plans
 

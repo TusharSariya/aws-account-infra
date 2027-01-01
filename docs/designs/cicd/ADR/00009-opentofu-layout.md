@@ -11,7 +11,9 @@ each state must be able to run on our runners or GitHub's
 - GitHub's path filters work on whole workflows, not on single jobs.
 - Separate workflows cannot wait for each other.
 - A required workflow that a path filter skips blocks the merge.
-- Terragrunt orders states, but only inside one run.
+- GitHub cannot add jobs to a graph while it runs, but a job can output the list of jobs for
+  a later matrix, with a runner for each.
+- Terragrunt knows the order of states, but runs them all on one runner.
 - States use files that other states or tools also use, such as app code, charts and scripts.
 - A saved plan is out of date once an output it used has changed.
 
@@ -35,22 +37,32 @@ Why: selection is exact, and shared files stay where other tools expect them.
 **CI proves the list.** It plans each selected state in a copy of the repository that holds
 only its folder and declared files. A forgotten file is then missing, and the plan fails.
 
-### Workflows
+### Workflow
 
-**Each group of states has one workflow, started by GitHub's path filter.** The filter is
-broad: it covers the group's folders and every file its states declare, and a check fails if
-it misses one. Terragrunt then selects the exact states and runs them in dependency order.
-Only states whose plan has changes are applied.
+**One workflow delivers every state, started by GitHub's path filter.** The filter is broad:
+it covers `live/` and every file the states declare, and a check fails if it misses one.
 
-Why: path filters start nothing for untouched groups, and Terragrunt gives the order that
-GitHub cannot.
+**A planner job builds the list of jobs.** Terragrunt gives it the changed states and their
+dependencies. It runs on GitHub's runners, so it works when the cluster is down.
 
-**One group per pull request.** A change that spans groups is a stack, merged in the layer
-order of [ADR 00007](00007-pipeline-flow.md).
+- **Plans** all start at once. A state that needs an output that does not exist yet is
+  planned after its dependency is applied.
+- **Applies** run in stages. A state's stage comes after the stages of all the selected states
+  it depends on, and every state in a stage is applied at the same time. Only states whose
+  plan has changes are applied.
 
-**One required check.** A single status covers every group. It passes when no group was
-touched, or when the touched group succeeded. It blocks the merge in every other case,
-including when a workflow never starts.
+Why: independent states run side by side on both kinds of runner, order is kept, and a change
+that touches nothing here starts nothing.
+
+- The workflow has five stages, and unused ones are skipped. The planner stops with an error
+  if a change needs more.
+- If a state fails, the rest of its stage finishes and later stages do not start.
+- Dependencies between layers are declared like any other, which gives the layer order of
+  [ADR 00007](00007-pipeline-flow.md).
+- All applies share one lock.
+
+**One required check.** It passes when no state was touched, or when every selected state
+succeeded. It blocks the merge in every other case, including when the workflow never starts.
 
 ### Dependencies between states
 
@@ -60,22 +72,31 @@ fixed names.
 
 Why: every changed output means planning again, so the states others depend on must be stable.
 
-- A changed state also selects the states in its group that depend on it.
-- If an apply changes an output, the states that read it are planned again and reviewed
-  again before they are applied.
+- A changed state also selects the states that depend on it.
+- If an apply changes an output, the states that read it are planned again. If the new plan
+  differs from the reviewed one, it is reviewed again before it is applied.
 
 ### Runners
 
-The group sets the runner.
+**Every plan and every apply gets its own new runner, for one state.** A runner is never
+shared or used again.
 
-| Group | Runner | Can be moved with the `hosted-runners` label |
+Why: nothing is left behind for the next state, one state cannot use up another's memory, a
+job can be given only the credentials its state needs, and each log covers one state.
+
+- **Size.** The runner is sized for one state, from measured use. A state that needs more
+  names a larger size.
+- **Start-up.** Tools are in the runner image and providers come from a cache, because every
+  job pays for its own setup.
+- **Kind.** Each state names whose runner it uses.
+
+| States | Runner | Can be moved with the `hosted-runners` label |
 | --- | --- | --- |
 | AWS, Supabase, GitHub settings | Ours | Yes, to GitHub's |
-| Proxmox, Talos, cluster base, CI runner image | GitHub's | No |
+| Proxmox, Talos, cluster base | GitHub's | No |
 
-A state that needs a different runner gets its own workflow. The owner applies changes to the
-pipeline's AWS roles, their trust policy and the state bucket by hand
-([ADR 00001](00001-cloud.md)).
+The CI runner image is always built on GitHub's. The owner applies changes to the pipeline's
+AWS roles, their trust policy and the state bucket by hand ([ADR 00001](00001-cloud.md)).
 
 ## Alternatives
 
@@ -90,14 +111,23 @@ The chosen option is in bold.
 | Compare each state's final inputs | Ignores a shared value that the state does not use | Our own script. Does not see changes in code |
 | Plan every state | Cannot miss one | Slow, and every pull request touches everything |
 
-### Starting the work
+### Running the work
 
 | Option | Pros | Cons |
 | --- | --- | --- |
-| **A workflow per group** | Untouched groups start nothing. Order is kept inside a group | A filter per group, and no order between groups |
-| A workflow per state | Simplest filters. A runner per state | Nothing orders one state before another |
-| One workflow with a detection job and a matrix | One place to look. A runner per state | Starts on every pull request, and a matrix has no order |
-| Terragrunt without path filters | No filters to maintain | Starts a runner to find out there is nothing to do |
+| **One workflow, with a planner and stages** | Order across every state and both kinds of runner. One lock | A script to maintain, a fixed number of stages, and a stage waits for the whole one before it |
+| A workflow per group of states | No script. Untouched groups start nothing | No order between groups, so a change that spans them must be split |
+| A workflow per state | Simplest filters | Nothing orders one state before another |
+| One matrix without stages | Simple, and as parallel as possible | No order |
+| A workflow engine in the cluster | Builds any graph while it runs | Cannot change what it runs on |
+
+### Sharing runners
+
+| Option | Pros | Cons |
+| --- | --- | --- |
+| **A new runner for each state** | Clean, separate and easy to size. The most parallel | Every job waits for a runner and repeats the setup |
+| Several states on one runner | One wait and one setup | States compete for memory, share credentials and mix their logs |
+| Runners that stay on | No wait, and tools are ready | Leftovers reach the next job, and idle runners use memory |
 
 ### When an output changes
 
@@ -120,15 +150,17 @@ The chosen option is in bold.
 ## Consequences
 
 - Only a small status job runs on every pull request.
-- A broad filter sometimes starts a workflow that finds nothing to do.
-- A change to a base state plans every state in its group that depends on it, and most will
-  show no changes.
-- States in other groups are not planned when a base changes. The drift check in ADR 00007
-  finds those.
-- A change to the shared root configuration plans every state in the groups it covers.
+- A broad filter sometimes starts a planner that finds nothing to do.
+- A wide change needs many runners at once. If the cluster has no room, jobs wait, so small
+  runners and enough quota matter more than runner speed.
+- Every stage adds a wait for new runners, so dependencies are declared only where one state
+  really needs another.
+- A change to a base state plans every state that depends on it, and most will show no changes.
+- A change to the shared root configuration plans every state.
 - Deleting a state takes two pull requests: destroy, then remove the folder.
 
 ## Open questions
 
 - Does the missing-file check catch enough? Code that only lists a folder sees a forgotten
   one as empty, and the plan does not fail.
+- What runner size does each state need?
