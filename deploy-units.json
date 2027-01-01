@@ -290,9 +290,7 @@
       "ci": true,
       "watch": [
         "live/aws/staging/workloads/lambda/python/swim-calendar/",
-        "apps/lambda/python/3.14/swim-calendar/",
         "config/environments/aws/staging/swim-calendar.tfvars",
-        "scripts/swim-package.py",
         "modules/aws/swimming-calendar/"
       ]
     },
@@ -310,9 +308,7 @@
       "ci": true,
       "watch": [
         "live/aws/staging/workloads/lambda/python/paul-reynolds-swim-calendar/",
-        "apps/lambda/python/3.14/swim-calendar/",
         "config/environments/aws/staging/paul-reynolds-swim-calendar.tfvars",
-        "scripts/swim-package.py",
         "modules/aws/swimming-calendar/"
       ]
     },
@@ -330,12 +326,8 @@
       "ci": true,
       "watch": [
         "live/aws/staging/workloads/lambda/python/iracing-calendar/",
-        "modules/aws/swimming-calendar/",
-        "apps/lambda/python/3.14/iracing-calendar/iracing_calendar/",
-        "apps/lambda/python/3.14/iracing-calendar/pyproject.toml",
-        "apps/lambda/python/3.14/iracing-calendar/uv.lock",
         "config/environments/aws/staging/iracing-calendar.tfvars",
-        "scripts/iracing-package.py"
+        "modules/aws/swimming-calendar/"
       ]
     },
     {
@@ -352,10 +344,8 @@
       "ci": true,
       "watch": [
         "live/aws/staging/workloads/lambda/python/zwift-calendar/",
-        "modules/aws/swimming-calendar/",
-        "apps/lambda/python/3.14/zwift-calendar/",
         "config/environments/aws/staging/zwift-calendar.tfvars",
-        "scripts/zwift-package.py"
+        "modules/aws/swimming-calendar/"
       ]
     },
     {
@@ -372,10 +362,8 @@
       "ci": true,
       "watch": [
         "live/aws/staging/workloads/lambda/python/squash-calendar/",
-        "modules/aws/swimming-calendar/",
-        "apps/lambda/python/3.14/squash-calendar/",
         "config/environments/aws/staging/squash-calendar.tfvars",
-        "scripts/squash-package.py"
+        "modules/aws/swimming-calendar/"
       ]
     },
     {

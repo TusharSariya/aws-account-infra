@@ -87,6 +87,21 @@ class FullDiffTests(unittest.TestCase):
         self.assertEqual(changes.selection(['README.md'])['checks'], [])
         self.assertEqual(changes.selection(['README.md'])['units'], [])
 
+    def test_each_changed_calendar_gets_its_own_job(self):
+        def calendars(*paths):
+            return changes.selection(list(paths))['calendars']
+
+        self.assertEqual(calendars('apps/lambda/python/3.14/iracing-calendar/uv.lock'), ['iracing-calendar'])
+        self.assertEqual(calendars('scripts/zwift-package.py'), ['zwift-calendar'])
+        self.assertEqual(calendars('apps/lambda/python/3.14/court-booker/x.py'), [])
+        self.assertEqual(changes.selection(['scripts/lambda-build.py'])['applications'], list(changes.CALENDARS))
+        workflow = (changes.ROOT / '.github/workflows/lambda-package.yml').read_text()
+        job = workflow[workflow.index('\n  calendar:\n'):]
+        self.assertIn('app: ${{ fromJSON(needs.select.outputs.calendars) }}', job)
+        self.assertIn("if: needs.select.outputs.calendars != '[]' &&", job)
+        self.assertIn('fail-fast: false', job)
+        self.assertIn('calendars: ${{ steps.select.outputs.calendars }}', workflow)
+
     def test_suite_dependencies_always_select_executable_children(self):
         children = {name for name in changes.SCOPES if name.startswith('apps-')}
         for paths in [
