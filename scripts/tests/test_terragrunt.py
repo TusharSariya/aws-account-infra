@@ -29,6 +29,9 @@ include "root" {
 }
 
 terraform {
+  # Like a real unit: run from a copy of the whole repository.
+  source = "${get_terragrunt_dir()}/..//unit"
+
   extra_arguments "var_files" {
     commands           = get_terraform_commands_that_need_vars()
     required_var_files = ["${get_terragrunt_dir()}/../values.tfvars"]
@@ -171,6 +174,18 @@ class Settings(unittest.TestCase):
                         (unit / 'state.hcl').write_text(state)
                     failed = terragrunt(unit, 'render', expect=1)
                     self.assertIn('state.hcl' if state is None else 'null value', failed.stderr)
+
+    def test_every_var_file_is_declared(self):
+        # Terragrunt does not count a var file as read, so a change to one that
+        # is not marked would select nothing.
+        found = json.loads(terragrunt(ROOT, 'find', '--json', '--reading').stdout)
+        self.assertTrue(found)
+        for unit in found:
+            config = (ROOT / unit['path'] / 'terragrunt.hcl').read_text()
+            used = re.findall(r'config/environments/[\w./-]+\.tfvars', config)
+            with self.subTest(unit=unit['path']):
+                self.assertLessEqual(set(used), set(unit['reading']))
+                self.assertNotIn('optional_var_files', config)
 
     def test_test_unit_is_not_deployed(self):
         units = json.loads((ROOT / 'deploy-units.json').read_text())['units']
