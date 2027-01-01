@@ -39,6 +39,16 @@ on:
       - 'scripts/tests/test_kueue_*.py'
       - 'scripts/tests/kueue_cel/**'
       - '.github/workflows/homelab-ci-admission.yml'
+      - 'scripts/runner_apply.py'
+      - 'scripts/tests/test_runner_apply.py'
+  # tofu-apply plans and applies a pull request's runner changes through this
+  # (docs/runbooks/runner-apply.md).
+  workflow_call:
+    inputs:
+      pr_mode:
+        description: plan or apply
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       mode:
@@ -55,7 +65,8 @@ permissions:
 concurrency:
   # Only mutations share the deployment lock. PR plans must not cancel the
   # pending tofu-apply acceptance workflow (or be cancelled by it).
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'apply' && 'tofu-apply' || format('homelab-ci-plan-{0}', github.ref) }}
+  # A caller that applies already holds tofu-apply, so its group is per run.
+  group: ${{ inputs.pr_mode == 'apply' && format('homelab-ci-apply-{0}', github.run_id) || inputs.pr_mode == 'plan' && format('homelab-ci-pr-{0}', github.ref) || github.event_name == 'workflow_dispatch' && inputs.mode == 'apply' && 'tofu-apply' || format('homelab-ci-plan-{0}', github.ref) }}
   cancel-in-progress: false
 jobs:
   contracts:
@@ -63,13 +74,23 @@ jobs:
     # Respect the same maintenance routing as other PR suites. A deliberate
     # ARC acceptance run still exercises the physical pool. Dispatch stays independent of ARC.
     # it runs on the off-cluster operator runners, or hosted when they are unset.
-    runs-on: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'homelab-talos-checks' || fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[vars.CI_EXECUTOR || 'talos']) || (vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest') }}
+    # Before an apply it runs off the cluster, so that it keeps no runner busy.
+    runs-on: ${{ !inputs.pr_mode && github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'homelab-talos-checks' || fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[vars.CI_EXECUTOR || 'talos']) || (vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest') }}
     environment: prod
     # The Go CEL contract tests compile under Rosetta on the operator containers.
     timeout-minutes: 30
+    outputs:
+      runners: ${{ steps.select.outputs.runners }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/talos-runner-setup
+      # tofu-apply plans a pull request that changes these units, so the job
+      # below does not plan it a second time.
+      - id: select
+        if: github.event_name == 'pull_request' && !inputs.pr_mode
+        run: python3 scripts/ci-relevant-changes.py
       - uses: ./.github/actions/nexus-dependency-cache
         with:
           kind: python
@@ -105,7 +126,7 @@ jobs:
         run: |
           uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py setup
           uv run --with pytest --with PyYAML==6.0.3 --project controllers/homelab-capacity python -m pytest controllers/homelab-capacity/tests -q
-          PYTHONPATH=scripts uv run --with pytest --with PyYAML==6.0.3 python -m pytest scripts/tests/test_homelab_node_readiness.py scripts/tests/test_homelab_power_hold.py scripts/tests/test_ci_management_preflight.py -q
+          PYTHONPATH=scripts uv run --with pytest --with PyYAML==6.0.3 python -m pytest scripts/tests/test_homelab_node_readiness.py scripts/tests/test_homelab_power_hold.py scripts/tests/test_ci_management_preflight.py scripts/tests/test_runner_apply.py -q
           uv run --with PyYAML==6.0.3 python scripts/runner_catalog.py
           uv run --with PyYAML==6.0.3 python scripts/kueue-feasibility.py
           PYTHONPATH=scripts uv run --with PyYAML==6.0.3 python -m unittest discover -s scripts/tests -p 'test_kueue_*.py'
@@ -147,7 +168,8 @@ jobs:
       id-token: write
       # To see whether the holder of the apply lock has finished.
       actions: read
-      pull-requests: read
+      # To list a pull request's plan and remove the apply label.
+      pull-requests: write
     strategy:
       max-parallel: 1
       matrix:
@@ -155,16 +177,23 @@ jobs:
           - {scope: management, root: homelab-management}
           - {scope: cache, root: homelab-ci}
     needs: contracts
-    if: (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    if: (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (inputs.pr_mode != '' || needs.contracts.outputs.runners != 'true')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     # Bootstrap, upgrade and recovery cannot depend on ARC or CI_EXECUTOR: the
     # macOS operator runner when vars.CI_OPERATOR == 'mac', else hosted.
     runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
     environment: prod
-    timeout-minutes: 45
+    # A pull request apply may also wait for busy runners.
+    timeout-minutes: ${{ inputs.pr_mode == 'apply' && 75 || 45 }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - name: Stop if the approval is out of date
+        if: inputs.pr_mode == 'apply'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/apply_approval.py check
       - name: Check apply confirmation
         env:
           MODE: ${{ inputs.mode }}
@@ -184,7 +213,7 @@ jobs:
           version: v3.19.0
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ inputs.mode == 'apply' && vars.TOFU_APPLY_ROLE_ARN || vars.TOFU_PLAN_ROLE_ARN }}
+          role-to-assume: ${{ (inputs.mode == 'apply' || inputs.pr_mode == 'apply') && vars.TOFU_APPLY_ROLE_ARN || vars.TOFU_PLAN_ROLE_ARN }}
           aws-region: us-east-1
       - uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8
         if: runner.os != 'macOS'
@@ -236,6 +265,18 @@ jobs:
           uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py setup --scope "${{ matrix.scope }}"
           tofu -chdir=live/kubernetes/${{ matrix.root }} init -input=false -lockfile=readonly
           tofu -chdir=live/kubernetes/${{ matrix.root }} validate
+      # The pull request keeps this one until it merges or is undone.
+      - name: Take the apply lock for the pull request
+        if: inputs.pr_mode == 'apply'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          STATE: kubernetes-homelab-${{ matrix.scope == 'cache' && 'ci' || 'management' }}
+        run: |
+          python3 scripts/apply_lock.py take --pr "$PR_NUMBER" --sha "$HEAD_SHA" "$STATE"
+          # A push while the lock was being taken may not have seen it.
+          python3 scripts/apply_approval.py check
       # Both scopes take it under the same run, and the unlock job frees it, so it
       # is held between them. A dispatched plan only holds capacity and skips it.
       - name: Take the apply lock
@@ -247,7 +288,7 @@ jobs:
           role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}
           state: kubernetes-homelab-${{ matrix.scope == 'cache' && 'ci' || 'management' }}
       - name: Hold application capacity during infrastructure work
-        if: inputs.mode == 'apply' || matrix.scope == 'cache'
+        if: inputs.mode == 'apply' || inputs.pr_mode == 'apply' || matrix.scope == 'cache'
         env:
           PRIVATE: ${{ steps.private.outputs.path }}
           SCOPE: ${{ matrix.scope }}
@@ -259,8 +300,23 @@ jobs:
         env:
           PRIVATE: ${{ steps.private.outputs.path }}
         run: uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py plan --scope "${{ matrix.scope }}" --private "$PRIVATE"
+      - name: List the plan on the pull request
+        if: inputs.pr_mode == 'plan'
+        env:
+          PRIVATE: ${{ steps.private.outputs.path }}
+          GH_TOKEN: ${{ github.token }}
+          SCOPE: ${{ matrix.scope }}
+        run: python3 scripts/runner_apply.py publish --scope "$SCOPE" --private "$PRIVATE"
+      - name: Compare with the reviewed plan and wait for the runners
+        id: ready
+        if: inputs.pr_mode == 'apply'
+        env:
+          PRIVATE: ${{ steps.private.outputs.path }}
+          GH_TOKEN: ${{ github.token }}
+          SCOPE: ${{ matrix.scope }}
+        run: uv run --with PyYAML==6.0.3 python scripts/runner_apply.py ready --scope "$SCOPE" --private "$PRIVATE"
       - name: Preserve existing ARC identity or enroll supplied bootstrap credentials
-        if: inputs.mode == 'apply' && matrix.scope == 'cache'
+        if: (inputs.mode == 'apply' || steps.ready.outputs.apply == 'true') && matrix.scope == 'cache'
         env:
           PRIVATE: ${{ steps.private.outputs.path }}
           ARC_GITHUB_APP_JSON_B64: ${{ secrets.ARC_GITHUB_APP_JSON_B64 }}
@@ -277,10 +333,22 @@ jobs:
           uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py enroll --scope "${{ matrix.scope }}" --private "$PRIVATE" --app-json "$PRIVATE/github-app.json"
           rm "$PRIVATE/github-app.json"
       - name: Apply saved plan and require fresh empty post-plan
-        if: inputs.mode == 'apply'
+        if: inputs.mode == 'apply' || steps.ready.outputs.apply == 'true'
         env:
           PRIVATE: ${{ steps.private.outputs.path }}
         run: uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py apply --scope "${{ matrix.scope }}" --private "$PRIVATE"
+      - name: Say what is applied
+        if: inputs.pr_mode == 'apply' && (failure() || cancelled())
+        env:
+          SCOPE: ${{ matrix.scope }}
+        run: |
+          if [[ "$SCOPE" == cache ]]; then
+            state='kubernetes-homelab-management is applied. This run did not finish kubernetes-homelab-ci.'
+          else
+            state='This run did not finish kubernetes-homelab-management and did not start kubernetes-homelab-ci.'
+          fi
+          echo "::error::$state The pull request keeps the apply lock and cannot merge. See docs/runbooks/runner-apply.md."
+          echo "$state See docs/runbooks/runner-apply.md." >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve non-secret execution receipt
         if: always() && steps.private.outputs.path != ''
         env:

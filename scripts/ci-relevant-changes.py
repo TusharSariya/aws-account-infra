@@ -200,6 +200,16 @@ def sdk_required(paths):
     )
 
 
+# "ci": false in deploy-units.json, but applied from a pull request by
+# homelab-ci-admission (docs/runbooks/runner-apply.md).
+RUNNER_UNITS = ("kubernetes-homelab-management", "kubernetes-homelab-ci")
+
+
+def runner_units_changed(deploy, paths, units):
+    return bool(deploy.select_units(
+        paths, [{**u, "ci": True} for u in units if u["id"] in RUNNER_UNITS]))
+
+
 def load_script(name):
     spec = importlib.util.spec_from_file_location(
         name.replace("-", "_"), ROOT / f"scripts/{name}.py"
@@ -226,7 +236,9 @@ def held_states(event, paths, lock=None):
             cwd=ROOT, text=True,
         ).split()
         deploy = load_script("deploy-units")
-        if deploy.select_units(paths + history, deploy.load_units()):
+        units = deploy.load_units()
+        if (deploy.select_units(paths + history, units)
+                or runner_units_changed(deploy, paths + history, units)):
             raise SystemExit(f"::error::{error}") from None
         print("::warning::Could not read the apply lock. No state is touched here.")
         return []
@@ -249,10 +261,11 @@ def selection(paths, held=()):
         if paths is None
         else deploy.select_units(paths, units)
     )
+    runners = paths is None or runner_units_changed(deploy, paths, units)
     # Applied states are planned until the lock is freed, even if the pull
     # request no longer changes them. CI cannot plan the ones it never applies.
     for unit in units:
-        if unit["id"] in held and not unit["ci"]:
+        if unit["id"] in held and not unit["ci"] and unit["id"] not in RUNNER_UNITS:
             print("::warning::Applied by hand and not planned by CI: " + unit["id"])
     selected = [u for u in units if u in changed or (u["ci"] and u["id"] in held)]
     for unit in selected:
@@ -308,7 +321,8 @@ def selection(paths, held=()):
         "images": ecr_images(paths),
         "sdk_required": str(sdk_required(paths)).lower(),
         # Every change to an applied state was reverted.
-        "undo": str(bool(held) and not changed).lower(),
+        "undo": str(bool(held) and not changed and not runners).lower(),
+        "runners": str(runners or bool(set(held) & set(RUNNER_UNITS))).lower(),
     }
 
 

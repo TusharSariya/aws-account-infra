@@ -510,7 +510,7 @@ class Contracts(unittest.TestCase):
                     continue
                 if name == 'homelab-ci-admission' and job_id == 'contracts':
                     routing = job['runs-on']
-                    self.assertTrue(routing.startswith("${{ github.event_name == 'pull_request' && ("))
+                    self.assertTrue(routing.startswith("${{ !inputs.pr_mode && github.event_name == 'pull_request' && ("))
                     pr, dispatch = routing.split(" || (vars.CI_OPERATOR == 'mac' && ")
                     self.assertIn("vars.CI_EXECUTOR", pr)
                     self.assertIn("'arc-acceptance') && 'homelab-talos-checks'", pr)
@@ -537,7 +537,8 @@ class Contracts(unittest.TestCase):
         apply = yaml.load((ROOT/'.github/workflows/tofu-apply.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertNotIn('concurrency', apply)
         locked = {name for name, job in apply['jobs'].items() if 'concurrency' in job}
-        self.assertEqual(locked, {'apply', 'worker-maintenance', 'acceptance'})
+        self.assertEqual(locked, {'apply', 'worker-maintenance', 'runner-apply', 'acceptance',
+                                  'runner-undo-release'})
         for name in locked:
             self.assertEqual(apply['jobs'][name]['concurrency'], lock, name)
         sdk = yaml.load((ROOT/'.github/workflows/sdk-publish-stable.yml').read_text(), Loader=yaml.BaseLoader)

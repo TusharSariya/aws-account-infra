@@ -14,6 +14,7 @@ The plan role can read the lock but not change it
 | When | What happens |
 | --- | --- |
 | `tofu-apply` starts on a pull request | It takes the lock before it changes anything, and records every state it selected |
+| `tofu-apply` applies the [runner units](runner-apply.md) | It takes the same lock and records each state before its apply |
 | The same pull request applies again | It continues. Recorded states are never dropped |
 | Another pull request applies | It stops and names the holder |
 | The holder has merged into `main` | The next apply takes the lock over |
@@ -43,8 +44,9 @@ APPLY_PR=123 ./scripts/infra.sh aws-staging-account apply
   GitHub limits unsigned requests.
 - Afterwards, push or add the `apply` label again before merging. Checks that were already
   green do not know about the change.
-- CI does not plan states with `"ci": false` in `deploy-units.json`. Check those are empty
-  yourself before merging.
+- CI does not plan states with `"ci": false` in `deploy-units.json`, except
+  `kubernetes-homelab-management` and `kubernetes-homelab-ci`
+  ([runner apply](runner-apply.md)). Check the others are empty yourself before merging.
 - Running `tofu` directly goes around the lock.
 - The lock does not stop a CI apply and a hand apply of the same pull request from running
   together. Only OpenTofu's state locks do. Wait for CI to finish first.
@@ -95,7 +97,7 @@ in with the apply role, limited to the lock row, and keeps those credentials to 
 | Workflow | What it changes | Takes the lock |
 | --- | --- | --- |
 | `gemini-storage-rollout` | Applies or refreshes the `homelab-recovery` state | `apply`, `refresh-apply` |
-| `homelab-ci-admission` | Applies the `homelab-management` and `homelab-ci` states | Dispatched `apply`. The `unlock` job frees it |
+| `homelab-ci-admission` | Applies the `homelab-management` and `homelab-ci` states | Dispatched `apply`. The `unlock` job frees it. From a pull request, [the pull request holds it](runner-apply.md) |
 | `retained-power-deploy` | Applies freeze RBAC and deploys the power coordinator | Every dispatch. Pull requests only run the tests |
 | `homelab-worker-maintenance` | Reboots a worker | On dispatch. When `tofu-apply` calls it, the pull request holds it |
 | `homelab-quota-acceptance` | Test fixtures, then reboots a worker | Always, `resume_verify` included |

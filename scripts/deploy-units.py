@@ -83,11 +83,20 @@ def acceptance_gate(needs, apply_requested, reboot_requested, already_applied=Fa
     units = json.loads(outputs['units'])
     if outputs.get('storage') == 'true' and needs.get('storage-foundation', {}).get('result') != 'success':
         raise ValueError('Selected storage checks must succeed, including test-only changes')
-    if units and not apply_requested and already_applied and needs['apply']['result'] == 'skipped':
+    # The runner and queue units, applied by the runner-apply job.
+    runners = outputs.get('runners') == 'true'
+    runner_apply = needs.get('runner-apply', {}).get('result', 'skipped')
+    changed = bool(units) or runners
+    if (changed and not apply_requested and already_applied
+            and needs['apply']['result'] == 'skipped' and runner_apply == 'skipped'):
         # That run passed this gate for the same commit, acceptance included.
         return
-    if units and not apply_requested:
+    if changed and not apply_requested:
         raise ValueError('Infrastructure changes require the apply label and a successful CI apply before merge')
+    if runners and apply_requested and runner_apply != 'success':
+        raise ValueError('Requested runner and queue apply must succeed')
+    if runner_apply not in ('success', 'skipped'):
+        raise ValueError('Runner and queue apply failed or was cancelled')
     apply_expected = bool(units) and apply_requested
     if apply_expected and needs['apply']['result'] != 'success':
         raise ValueError('Requested apply must succeed')

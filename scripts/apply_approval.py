@@ -42,11 +42,14 @@ def applied(runs, jobs_of, head, since, current, reboot):
             continue
         jobs = jobs_of(run["id"])
         results = {job["name"]: job["conclusion"] for job in jobs}
-        if results.get("apply", "skipped") == "skipped":
+        # runner-apply is a called workflow: "runner-apply / <job>" for each job.
+        applying = {result for name, result in results.items()
+                    if name == "apply" or name.split(" / ")[0] == "runner-apply"}
+        if applying <= {"skipped"}:
             continue
         return (
             run["head_sha"] == head
-            and results["apply"] == "success"
+            and applying <= {"success", "skipped"}
             and results.get("apply-gate") == "success"
             and (not reboot or any(
                 name.startswith("worker-maintenance") and result == "success"

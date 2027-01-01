@@ -99,7 +99,9 @@ class ApplyLockWorkflows(unittest.TestCase):
                     permissions = job['permissions']
                     self.assertEqual(permissions['id-token'], 'write')
                     # Without these a finished holder could not be recognised.
-                    self.assertEqual((permissions['actions'], permissions['pull-requests']), ('read', 'read'))
+                    # The admission job also lists a pull request's plan on it.
+                    pulls = 'write' if workflow == 'homelab-ci-admission' else 'read'
+                    self.assertEqual((permissions['actions'], permissions['pull-requests']), ('read', pulls))
 
     def test_freed_when_the_run_ends(self):
         for workflow, jobs in LOCKED.items():

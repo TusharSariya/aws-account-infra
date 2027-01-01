@@ -64,6 +64,7 @@ jobs:
       suite: ${{ steps.units.outputs.suite }}
       storage: ${{ steps.units.outputs.storage }}
       undo: ${{ steps.units.outputs.undo }}
+      runners: ${{ steps.units.outputs.runners }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -375,14 +376,58 @@ jobs:
       confirm: talos-worker-01
     secrets: inherit
 
+  # The runner and queue units (docs/runbooks/runner-apply.md). A push plans
+  # them, and the apply label applies them after every other unit.
+  runner-plan:
+    needs: detect
+    if: >-
+      ${{ needs.detect.outputs.runners == 'true' &&
+      github.event.action != 'labeled' && github.event.action != 'unlabeled' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' }}
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: write
+    uses: ./.github/workflows/homelab-ci-admission.yml
+    with:
+      pr_mode: plan
+    secrets: inherit
+
+  runner-apply:
+    needs: [detect, apply, worker-maintenance, storage-foundation]
+    if: >-
+      ${{ !cancelled() && needs.detect.result == 'success' && needs.detect.outputs.runners == 'true' &&
+      (needs.apply.result == 'success' || (needs.apply.result == 'skipped' && needs.detect.outputs.units == '[]')) &&
+      (needs.worker-maintenance.result == 'success' || needs.worker-maintenance.result == 'skipped') &&
+      (needs.storage-foundation.result == 'success' || needs.storage-foundation.result == 'skipped') &&
+      contains(github.event.pull_request.labels.*.name, 'apply') &&
+      github.event.action == 'labeled' && github.event.label.name == 'apply' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' }}
+    concurrency:
+      group: tofu-apply
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: write
+    uses: ./.github/workflows/homelab-ci-admission.yml
+    with:
+      pr_mode: apply
+    secrets: inherit
+
   acceptance:
-    needs: [detect, apply, worker-maintenance]
+    needs: [detect, apply, worker-maintenance, runner-apply]
     if: >-
       ${{ !cancelled() && needs.detect.result == 'success' && needs.detect.outputs.suite != 'none' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       (needs.apply.result == 'success' ||
        (needs.apply.result == 'skipped' && (!contains(github.event.pull_request.labels.*.name, 'apply') || needs.detect.outputs.units == '[]'))) &&
-      (needs.worker-maintenance.result == 'success' || needs.worker-maintenance.result == 'skipped') }}
+      (needs.worker-maintenance.result == 'success' || needs.worker-maintenance.result == 'skipped') &&
+      (needs.runner-apply.result == 'success' || needs.runner-apply.result == 'skipped') }}
     # Acceptance runs even without the apply label and mutates the cluster
     # (holds, fixture namespaces), so it takes the lock too.
     concurrency:
@@ -399,7 +444,7 @@ jobs:
     uses: ./.github/workflows/storage-foundation.yml
 
   apply-gate:
-    needs: [detect, apply, worker-maintenance, acceptance, storage-foundation]
+    needs: [detect, apply, worker-maintenance, runner-apply, acceptance, storage-foundation]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     steps:
@@ -408,7 +453,7 @@ jobs:
       - name: Look for an earlier apply of this commit
         # Adding or removing another label starts a new run without an apply.
         id: earlier
-        if: needs.detect.result == 'success' && needs.detect.outputs.units != '[]' && !(github.event.action == 'labeled' && github.event.label.name == 'apply')
+        if: needs.detect.result == 'success' && (needs.detect.outputs.units != '[]' || needs.detect.outputs.runners == 'true') && !(github.event.action == 'labeled' && github.event.label.name == 'apply')
         env:
           GH_TOKEN: ${{ github.token }}
           REBOOT_REQUIRED: ${{ contains(github.event.pull_request.labels.*.name, 'worker-reboot') && contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab') }}
@@ -422,8 +467,8 @@ jobs:
         run: python3 scripts/deploy-units.py acceptance-gate
 
   enable-auto-merge:
-    needs: [apply, apply-gate, acceptance, worker-maintenance]
-    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.apply.result == 'success' && needs.apply-gate.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    needs: [apply, apply-gate, acceptance, worker-maintenance, runner-apply]
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (needs.apply.result == 'success' || needs.runner-apply.result == 'success') && needs.apply-gate.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     # API-only completion on the light ARC runner; the owner removed routine
     # hosted-runner dependence, so the deployment lock waits for this allocation.
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
@@ -439,3 +484,33 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh pr merge "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}" --auto --squash
+
+  # The apply job cannot free the lock after an undo of the runner units, because
+  # it does not apply them. Freed here, once everything has passed.
+  runner-undo-release:
+    needs: [detect, apply, runner-apply, apply-gate]
+    if: >-
+      ${{ !cancelled() && needs.detect.outputs.undo == 'true' && needs.detect.outputs.runners == 'true' &&
+      needs.runner-apply.result == 'success' && needs.apply-gate.result == 'success' &&
+      github.event.pull_request.head.repo.full_name == github.repository }}
+    concurrency:
+      group: tofu-apply
+      cancel-in-progress: false
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    environment: prod
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          aws: 'true'
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.TOFU_APPLY_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Free the apply lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLIED_UNITS: ${{ needs.detect.outputs.units }}
+        run: python3 scripts/runner_apply.py release
