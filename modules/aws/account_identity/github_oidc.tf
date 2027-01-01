@@ -62,6 +62,15 @@ data "aws_iam_policy_document" "plan_state_access" {
     }
   }
 
+  # A plan reads state and never writes it. Pull request jobs use this role, so
+  # without this any of them could overwrite a state file.
+  statement {
+    sid       = "DenyStateWrites"
+    effect    = "Deny"
+    actions   = ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
+    resources = ["${local.state_bucket_arn}/*"]
+  }
+
   # OpenTofu uses none of these, so they are refused for every row.
   statement {
     sid    = "DenyBatchAndPartiQLWrites"
