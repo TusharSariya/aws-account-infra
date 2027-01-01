@@ -37,7 +37,9 @@ back automatically.
 1. The pull request stays open and keeps the lock.
 2. Fix it with another commit, which is planned and approved again.
 3. Or give up: apply `main` again for the same units, review that plan like any other,
-   then close the pull request. This does not bring back deleted data.
+   then close the pull request. This does not bring back deleted data. `main` has no folder
+   for a brand new state, so the pull request empties that folder instead, and the apply
+   destroys what it made.
 
 In an emergency the owner can release the lock by hand and says why on the pull request.
 
@@ -56,7 +58,7 @@ both take the lock. The table exists, and the pipeline's roles can already use i
 | Prevents | Two writes damaging one file | Pull requests undoing each other, or using half-finished changes |
 
 Both stay on. The row is named `pipeline/apply` and records the pull request, the commit, who
-started the apply and when.
+started the apply, when, and every state the pull request has started to apply.
 
 1. The first apply adds the row, only if there is none.
 2. An apply for the pull request that holds the lock continues, so fixes and later stages are
@@ -67,6 +69,9 @@ started the apply and when.
    made with its built-in token.
 5. Closing without merging does not free it. A successful undo removes the row.
 6. The lock never expires, because a half-finished apply must keep others out.
+7. A pull request cannot merge if it no longer changes a state listed in the row. The state
+   must be put back in the pull request or undone first. Otherwise its change would be live
+   but missing from `main`.
 
 **Who can change it.** Only the apply role and the owner can change this row. Plan jobs cannot.
 
