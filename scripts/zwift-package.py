@@ -1,4 +1,4 @@
-"""Deterministic, locked Lambda artifact builder for OpenTofu external data."""
+"""Deterministic, locked Lambda artifact builder, run by scripts/lambda-build.py."""
 import base64
 import hashlib
 import json

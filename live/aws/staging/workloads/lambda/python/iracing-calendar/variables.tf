@@ -33,3 +33,8 @@ variable "auth_maintenance_enabled" {
   type        = bool
   default     = false
 }
+
+variable "package" {
+  description = "Checksum of the Lambda package, written by scripts/lambda-build.py."
+  type        = object({ sha256 = string, base64sha256 = string })
+}

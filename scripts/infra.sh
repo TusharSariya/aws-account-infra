@@ -21,6 +21,8 @@ fi
 
 case "$SUBCOMMAND" in
   plan | apply | destroy | refresh | import | console)
+    # Units with a Lambda package need its checksum first. Others build nothing.
+    python3 "$REPO_ROOT/scripts/lambda-build.py" local "$UNIT_ID"
     set -- "$SUBCOMMAND" -var-file="$REPO_ROOT/$VAR_FILE" "$@"
     ;;
   *)

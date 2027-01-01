@@ -22,3 +22,8 @@ variable "default_tags" {
   default = {}
 }
 
+
+variable "package" {
+  description = "Checksum of the Lambda package, written by scripts/lambda-build.py."
+  type        = object({ sha256 = string, base64sha256 = string })
+}

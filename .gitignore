@@ -8,6 +8,8 @@ crash.*.log
 
 # Local var files with secrets/overrides (commit *.tfvars.example instead)
 *.auto.tfvars
+# Written by scripts/lambda-build.py.
+package.auto.tfvars.json
 *.local.tfvars
 override.tf
 override.tf.json

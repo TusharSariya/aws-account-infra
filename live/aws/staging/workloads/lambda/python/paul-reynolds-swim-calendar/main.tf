@@ -1,7 +1,7 @@
 module "calendar" {
   source          = "../../../../../../../modules/aws/swimming-calendar"
-  app_root        = abspath("${path.module}/../../../../../../..")
   zip_bucket_name = local.zip_bucket_name
+  package         = var.package
   aws_account_id  = var.aws_account_id
   region          = var.region
   service_name    = "paul-reynolds-swim-calendar"

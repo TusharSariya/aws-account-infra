@@ -1,4 +1,11 @@
-variable "app_root" { type = string }
+variable "package" {
+  description = "Checksum of the Lambda package, built before planning."
+  type        = object({ sha256 = string, base64sha256 = string })
+  validation {
+    condition     = can(regex("^[0-9a-f]{64}$", var.package.sha256))
+    error_message = "Give the SHA-256 of the package in hex."
+  }
+}
 variable "zip_bucket_name" { type = string }
 variable "aws_account_id" { type = string }
 variable "region" { type = string }
@@ -45,10 +52,6 @@ variable "schedule_enabled" {
   default     = true
 }
 
-variable "package_builder" {
-  type    = string
-  default = "scripts/swim-package.py"
-}
 variable "handlers" {
   type    = map(string)
   default = { sync = "swim_calendar.handlers.sync", feed = "swim_calendar.handlers.feed" }

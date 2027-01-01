@@ -67,3 +67,8 @@ variable "default_power_curve" {
     error_message = "Provide at least two positive points with increasing duration and non-increasing power."
   }
 }
+
+variable "package" {
+  description = "Checksum of the Lambda package, written by scripts/lambda-build.py."
+  type        = object({ sha256 = string, base64sha256 = string })
+}
