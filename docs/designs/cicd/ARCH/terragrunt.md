@@ -12,7 +12,7 @@ is [ADR 00009](../ADR/00009-opentofu-layout.md).
 | Install and run | `scripts/terragrunt.py`, `.github/actions/setup-terragrunt` |
 | Shared backend settings | `live/root.hcl` |
 | Test unit, owns nothing, never applied | `live/aws/staging/terragrunt-test` |
-| Tests and CI plan (not a required check) | `scripts/tests/test_terragrunt.py`, `.github/workflows/terragrunt.yml` |
+| Tests, CI plan and saved plan check (not a required check) | `scripts/tests/test_terragrunt.py`, `scripts/plan_storage_check.py`, `.github/workflows/terragrunt.yml` |
 
 From a unit folder, with OpenTofu 1.11.5 installed:
 
@@ -91,8 +91,9 @@ A saved plan can be applied through Terragrunt: `plan -out=<file>`, then `apply 
 
 ### Using them
 
-`scripts/saved_plan.py` does all of it. No workflow calls it yet (#610 will). Run `save` and
-`apply` from a pull request's merge commit, in a `pull_request` job.
+`scripts/saved_plan.py` does all of it. Only the `terragrunt` workflow calls `save` and `comment`,
+for the test unit, and it posts nothing. Delivery waits for #610. Run `save` and `apply` from a
+pull request's merge commit, in a `pull_request` job.
 
 | Command | Does | Needs |
 | --- | --- | --- |
@@ -120,6 +121,25 @@ after the plan, or a value read from another pull request that was later undone.
 added or changed by planning. Build files before planning (#638). **Missed:** a file written
 anywhere else, such as `/tmp`, and one that was already there with the same content, such as
 left over from an earlier run on a laptop.
+
+### What the plan role can do
+
+The `terragrunt` workflow checks this on real AWS: it saves a plan of the test unit, then runs
+`scripts/plan_storage_check.py` on it. First passed on pull request #656.
+
+| With the plan role | Answer from AWS |
+| --- | --- |
+| `save` through the S3 backend, and `comment` | Work |
+| List the plan and its versions (the version ID is `null`) | Allowed |
+| Read the plan or its version, or copy it | `AccessDenied`, explicit deny in the bucket policy |
+| Replace it without `If-None-Match`, by one upload or multipart | `AccessDenied`, explicit deny in the bucket policy |
+| Replace it with `If-None-Match`, by one upload or multipart | `PreconditionFailed` |
+| Delete it or its version | `AccessDenied`, explicit deny in the bucket policy |
+| Read the metadata of another unit's state | Allowed |
+| Write to the state bucket | `AccessDenied`, explicit deny in the role's own policy |
+
+The state write uses a name no state uses, with `If-Match`, so S3 cannot write it even if the
+policy allowed it. Each run leaves an unfinished multipart upload, removed after a day.
 
 ## Declared files
 
@@ -164,8 +184,9 @@ OpenTofu takes `s3` as the bucket name and fails.
 ## Not proven
 
 - Applying a saved plan with the S3 backend, or with real providers.
-- `scripts/saved_plan.py` against real S3 and GitHub: both are faked in the tests. That the
-  plan role cannot read, replace or delete a plan.
+- `scripts/saved_plan.py apply` against real S3 and GitHub, and posting the comment: both are
+  faked in the tests.
+- That the plan role cannot delete a state. There is no safe way to try it.
 - Planning on one operating system and applying on another.
 - Modules from our own bucket, with the roles CI uses.
 - The declared files check on a real unit.
