@@ -1,0 +1,16 @@
+[project]
+name = "court-booker-alerter"
+version = "0.1.0"
+description = "Mails court booker and calendar alarms through SES"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+# boto3 comes with the Lambda runtime, so it is not in the zip.
+dev = ["boto3>=1.40,<2", "pytest>=8,<10"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

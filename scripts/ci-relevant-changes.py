@@ -47,14 +47,22 @@ SCOPES.update(
 )
 # Shared runner and selection changes invalidate every suite. Dependencies for
 # application suites are explicit, including packaging helpers and lockfiles.
-# A calendar app: its builder, and the calendars that run its zip. Each calendar is
-# a folder in lambda-releases, a deploy unit and a tfvars file of the same name.
-# lambda-package.yml runs one job for each app selected here.
-CALENDARS = {
-    "iracing-calendar": ("scripts/iracing-package.py", ["iracing-calendar"]),
-    "squash-calendar": ("scripts/squash-package.py", ["squash-calendar"]),
-    "swim-calendar": ("scripts/swim-package.py", ["swim-calendar", "paul-reynolds-swim-calendar"]),
-    "zwift-calendar": ("scripts/zwift-package.py", ["zwift-calendar"]),
+# A package in apps/lambda/python/<python>/<app>: its Python, the tfvars variable that
+# names a zip, and its releases. A release is a folder in lambda-releases, named after
+# its functions, and the tfvars file that names the zip. lambda-package.yml runs one
+# job for each package selected here.
+PACKAGES = {
+    "court-booker-alerter": ("3.12", "alerter_zip_key", {
+        "court-booker-alerter": "court-booker",
+        "court-booker-api-alerter": "court-booker-api",
+    }),
+    "iracing-calendar": ("3.14", "release_zip_key", {"iracing-calendar": "iracing-calendar"}),
+    "squash-calendar": ("3.14", "release_zip_key", {"squash-calendar": "squash-calendar"}),
+    "swim-calendar": ("3.14", "release_zip_key", {
+        "swim-calendar": "swim-calendar",
+        "paul-reynolds-swim-calendar": "paul-reynolds-swim-calendar",
+    }),
+    "zwift-calendar": ("3.14", "release_zip_key", {"zwift-calendar": "zwift-calendar"}),
 }
 APPLICATIONS = {
     "court-booker": [
@@ -64,8 +72,8 @@ APPLICATIONS = {
         "apps/platform/ci_runner/arm-package/**",
     ],
     **{
-        app: [f"apps/lambda/python/3.14/{app}/**", builder, "scripts/lambda-build.py"]
-        for app, (builder, _) in CALENDARS.items()
+        app: [f"apps/lambda/python/{python}/{app}/**", "scripts/lambda-build.py"]
+        for app, (python, _, _) in PACKAGES.items()
     },
 }
 SHARED = [
@@ -300,7 +308,7 @@ def selection(paths, held=()):
         "storage": str(deploy.storage_checks_required(paths or [], selected)).lower(),
         "checks": checks,
         "applications": apps,
-        "calendars": [app for app in apps if app in CALENDARS],
+        "packages": [{"app": app, "python": PACKAGES[app][0]} for app in apps if app in PACKAGES],
         "units": selected,
         "aws_units": [u for u in selected if u["cloud"] == "aws"],
         "images": ecr_images(paths),

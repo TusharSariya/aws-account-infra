@@ -13,12 +13,16 @@ names, and builds nothing.
 | `court-booker` | `court-booker-api` | `booker_api_zip_key` | git sha |
 | `swim-calendar` | `swim-calendar`, `paul-reynolds-swim-calendar` | `release_zip_key` | SHA-256 of the zip |
 | `iracing-calendar`, `squash-calendar`, `zwift-calendar` | Same name | `release_zip_key` | SHA-256 of the zip |
+| `court-booker-alerter` | `court-booker`, `court-booker-api` | `alerter_zip_key` | SHA-256 of the zip |
+
+The alerter is built but not yet deployed from here: both court booker units still zip their own
+`alerter.py`. Until they read `alerter_zip_key`, change the API unit's copy and this app together.
 
 ## Ship a change
 
 1. Open a pull request with the code. It is tested and uploaded to `candidate/`.
 2. Merge. Main uploads the zip to `stable/`. The run's summary shows the line to set.
-   Each changed calendar app has its own job, so one failure does not stop the others.
+   Each changed package has its own job, so one failure does not stop the others.
 3. Open a pull request that sets that line. Review the plan, then add `apply`.
 
 - The two swim calendars share one code base. Each gets its own copy of the zip and has its own
@@ -45,15 +49,21 @@ The plan fails if the named zip is not in `stable/`.
 
 The court booker API is packaged with `./scripts/lambda-package.sh python/3.14/court-booker`.
 
-## Add an app in another language
+## Add a package
 
-1. Write a builder, run as `python3 <builder>`. It gets `{"root": "<repository>"}` on stdin and
-   prints `{"path": "<zip>", "sha256": "<hex>"}`. It may call any toolchain, but the same sources
-   must give the same bytes.
-2. Add one entry to `CALENDARS` in `scripts/ci-relevant-changes.py`. A Python calendar in
-   `apps/lambda/python/3.14/<name>/` needs nothing else: it gets its own job with pytest and ruff.
-3. For another language, add its own paths to `APPLICATIONS` there, and give the `calendar` job in
-   `lambda-package.yml` its toolchain and test command.
+A Python app in `apps/lambda/python/<version>/<name>/` needs one entry in `PACKAGES` in
+`scripts/ci-relevant-changes.py`. It gets its own job with tests, ruff and a zip. The code is
+the `<name_with_underscores>/` folder, or else the modules next to `pyproject.toml`.
+
+For another language:
+
+1. Give `build` in `scripts/lambda-build.py` a way to make its zip. The same sources must give
+   the same bytes.
+2. Give the `build` job in `lambda-package.yml` its toolchain and test command.
+3. Add its paths to `APPLICATIONS` in `scripts/ci-relevant-changes.py`.
+
+Then:
+
 4. Add a deploy unit that takes the zip's key and sets its own runtime and handler.
    `modules/aws/swimming-calendar` is Python only.
 5. Merge the app first. Add the unit's zip line once `stable/` holds it.

@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[6]
 APP = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
-    "package_builder", ROOT / "scripts/iracing-package.py"
+    "package_builder", ROOT / "scripts/lambda-build.py"
 )
 builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)

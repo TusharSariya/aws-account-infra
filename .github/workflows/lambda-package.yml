@@ -4,7 +4,8 @@ name: lambda-package
 # apps/lambda/python/<runtime>/<name> (QEMU ARM helper on x64 runners).
 # PRs upload candidate/<name>/<sha>.zip; main uploads stable/<name>/<sha>.zip.
 # Does not retarget Lambda; set booker_api_zip_key to a stable/ key and apply.
-# Calendars work the same way: release_zip_key, and the zip's checksum as <sha>.
+# The packages in scripts/ci-relevant-changes.py work the same way, with the zip's
+# checksum as <sha>.
 
 on:
   pull_request:
@@ -147,7 +148,7 @@ jobs:
     outputs:
       checks: ${{ steps.select.outputs.checks }}
       applications: ${{ steps.select.outputs.applications }}
-      calendars: ${{ steps.select.outputs.calendars }}
+      packages: ${{ steps.select.outputs.packages }}
       units: ${{ steps.select.outputs.units }}
     steps:
       - uses: actions/checkout@v4
@@ -156,19 +157,20 @@ jobs:
       - uses: ./.github/actions/talos-runner-setup
       - id: select
         run: python3 scripts/ci-relevant-changes.py
-  # One runner for each changed calendar app: test, build, upload. Never runs
-  # OpenTofu or changes a Lambda. An empty matrix is an error, hence the '[]' test.
-  calendar:
+  # One runner for each changed package: test, build, upload. Never runs OpenTofu
+  # or changes a Lambda. An empty matrix is an error, hence the '[]' test.
+  build:
     needs: select
-    if: needs.select.outputs.calendars != '[]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: needs.select.outputs.packages != '[]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ fromJSON(needs.select.outputs.calendars) }}
+        package: ${{ fromJSON(needs.select.outputs.packages) }}
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-24.04-arm","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     timeout-minutes: 15
     env:
-      APP: ${{ matrix.app }}
+      APP: ${{ matrix.package.app }}
+      APP_DIR: apps/lambda/python/${{ matrix.package.python }}/${{ matrix.package.app }}
       # A run started by hand on another branch only tests.
       UPLOAD: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
     steps:
@@ -181,28 +183,28 @@ jobs:
       - uses: ./.github/actions/nexus-dependency-cache
         with:
           kind: python
-          toolchain: uv-python-3.14
+          toolchain: uv-python-${{ matrix.package.python }}
           dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
-          scope: ${{ matrix.app }}
+          scope: ${{ matrix.package.app }}
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           enable-cache: false
           cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
-          python-version: "3.14"
+          python-version: ${{ matrix.package.python }}
       - name: Tests
-        run: uv run --frozen --directory "apps/lambda/python/3.14/$APP" pytest
+        run: uv run --frozen --directory "$APP_DIR" pytest
       - name: Ruff
-        # The swim calendar has no ruff and is not formatted with it.
-        if: matrix.app != 'swim-calendar'
+        # These are not formatted with ruff yet.
+        if: ${{ !contains(fromJSON('["court-booker-alerter","swim-calendar"]'), matrix.package.app) }}
         run: |
-          uv run --frozen --directory "apps/lambda/python/3.14/$APP" ruff check .
-          uv run --frozen --directory "apps/lambda/python/3.14/$APP" ruff format --check .
+          uv run --frozen --directory "$APP_DIR" ruff check .
+          uv run --frozen --directory "$APP_DIR" ruff format --check .
       - uses: ./.github/actions/nexus-dependency-cache
         with:
           kind: python
-          toolchain: uv-python-3.14
+          toolchain: uv-python-${{ matrix.package.python }}
           dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
-          scope: ${{ matrix.app }}
+          scope: ${{ matrix.package.app }}
           mode: save
           password: ${{ secrets.NEXUS_BUILD_CACHE_PASSWORD }}
         if: ${{ success() }}
@@ -217,4 +219,4 @@ jobs:
           PREFIX: ${{ github.event_name == 'pull_request' && 'candidate' || 'stable' }}
         run: |
           python3 scripts/lambda-build.py "$PREFIX" "$APP" > "$RUNNER_TEMP/release.md"
-          cat "$RUNNER_TEMP/release.md" >> "$GITHUB_STEP_SUMMARY"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/release.md"

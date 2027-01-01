@@ -20,6 +20,7 @@ updates:
   # Python services managed by uv (pyproject.toml + uv.lock)
   - package-ecosystem: "uv"
     directories:
+      - "/apps/lambda/python/3.12/court-booker-alerter"
       - "/apps/lambda/python/3.14/court-booker"
       - "/apps/lambda/python/3.14/iracing-calendar"
       - "/apps/lambda/python/3.14/squash-calendar"

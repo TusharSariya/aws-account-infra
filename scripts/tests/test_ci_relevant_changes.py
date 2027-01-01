@@ -87,20 +87,22 @@ class FullDiffTests(unittest.TestCase):
         self.assertEqual(changes.selection(['README.md'])['checks'], [])
         self.assertEqual(changes.selection(['README.md'])['units'], [])
 
-    def test_each_changed_calendar_gets_its_own_job(self):
-        def calendars(*paths):
-            return changes.selection(list(paths))['calendars']
+    def test_each_changed_package_gets_its_own_job(self):
+        def packages(*paths):
+            return [(p['app'], p['python']) for p in changes.selection(list(paths))['packages']]
 
-        self.assertEqual(calendars('apps/lambda/python/3.14/iracing-calendar/uv.lock'), ['iracing-calendar'])
-        self.assertEqual(calendars('scripts/zwift-package.py'), ['zwift-calendar'])
-        self.assertEqual(calendars('apps/lambda/python/3.14/court-booker/x.py'), [])
-        self.assertEqual(changes.selection(['scripts/lambda-build.py'])['applications'], list(changes.CALENDARS))
+        self.assertEqual(packages('apps/lambda/python/3.14/iracing-calendar/uv.lock'), [('iracing-calendar', '3.14')])
+        self.assertEqual(packages('apps/lambda/python/3.12/court-booker-alerter/alerter.py'), [('court-booker-alerter', '3.12')])
+        self.assertEqual(packages('apps/lambda/python/3.14/court-booker/x.py'), [])
+        self.assertEqual(changes.selection(['scripts/lambda-build.py'])['applications'], list(changes.PACKAGES))
+        for app, (python, _, _) in changes.PACKAGES.items():
+            self.assertTrue((changes.ROOT / f'apps/lambda/python/{python}/{app}/uv.lock').is_file(), app)
         workflow = (changes.ROOT / '.github/workflows/lambda-package.yml').read_text()
-        job = workflow[workflow.index('\n  calendar:\n'):]
-        self.assertIn('app: ${{ fromJSON(needs.select.outputs.calendars) }}', job)
-        self.assertIn("if: needs.select.outputs.calendars != '[]' &&", job)
+        job = workflow[workflow.index('\n  build:\n'):]
+        self.assertIn('package: ${{ fromJSON(needs.select.outputs.packages) }}', job)
+        self.assertIn("if: needs.select.outputs.packages != '[]' &&", job)
         self.assertIn('fail-fast: false', job)
-        self.assertIn('calendars: ${{ steps.select.outputs.calendars }}', workflow)
+        self.assertIn('packages: ${{ steps.select.outputs.packages }}', workflow)
 
     def test_suite_dependencies_always_select_executable_children(self):
         children = {name for name in changes.SCOPES if name.startswith('apps-')}

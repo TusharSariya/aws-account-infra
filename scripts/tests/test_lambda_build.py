@@ -47,15 +47,24 @@ class NoBuildWhilePlanning(unittest.TestCase):
 
 class Calendars(unittest.TestCase):
     def test_each_names_a_release_and_only_infrastructure_selects_it(self):
-        for builder, calendars in build.CALENDARS.values():
-            self.assertTrue((ROOT / builder).is_file(), builder)
-            for name in calendars:
+        for _, variable, releases in build.PACKAGES.values():
+            if variable != "release_zip_key":
+                continue
+            for name in releases:
                 with self.subTest(calendar=name):
                     unit = UNITS[f"aws-staging-{name}"]
                     self.assertEqual(unit["watch"], [
                         unit["path"] + "/", unit["var_file"], "modules/aws/swimming-calendar/"])
                     self.assertRegex((ROOT / unit["var_file"]).read_text(),
                                      rf'(?m)^release_zip_key = "stable/{name}/[0-9a-f]{{64}}\.zip"$')
+
+
+class Alerter(unittest.TestCase):
+    def test_the_package_matches_the_code_the_api_unit_still_zips(self):
+        # Remove this test with the unit's copy, when the unit takes alerter_zip_key.
+        copy = ROOT / "live/aws/staging/workloads/lambda/python/court-booker/alerter.py"
+        package = ROOT / "apps/lambda/python/3.12/court-booker-alerter/alerter.py"
+        self.assertEqual(package.read_bytes(), copy.read_bytes())
 
 
 class Module(unittest.TestCase):
