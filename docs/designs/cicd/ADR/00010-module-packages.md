@@ -56,6 +56,9 @@ Why: a merged pull request then means the version exists, as it means a state is
 `patch`, `minor` or `none`. One state goes first, then the rest. Major versions are never
 proposed automatically. Upgrades are approved like any other change.
 
+GitHub's built-in token opens these pull requests, so their checks start only after someone
+approves them on the pull request. That is one click, and it avoids another credential.
+
 **Releases are permanent.** The bucket policy for the module folders accepts a file only if its
 name is new, and refuses deletion. This holds for every role, so a fix always needs a new
 version. The release uploads the file again instead of using S3's copy, which such a policy
@@ -101,7 +104,4 @@ The chosen option is in bold.
 
 ## Open questions
 
-- Who opens the upgrade pull requests? With GitHub's built-in token, their checks wait until
-  someone approves them. With a GitHub App of our own, they start by themselves, but the App
-  is another credential to look after.
 - Does the OpenTofu version we pin read S3 modules with a checksum? Version 1.13 does.
