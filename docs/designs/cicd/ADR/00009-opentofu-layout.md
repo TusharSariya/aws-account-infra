@@ -98,6 +98,73 @@ job can be given only the credentials its state needs, and each log covers one s
 The CI runner image is always built on GitHub's. The owner applies changes to the pipeline's
 AWS roles, their trust policy and the state bucket by hand ([ADR 00001](00001-cloud.md)).
 
+## How it works
+
+### From pull request to plans
+
+```mermaid
+flowchart TD
+    PR["Pull request"] --> F{"Path filter:<br/>infrastructure<br/>file changed?"}
+    F -- no --> OK["Required check passes"]
+    F -- yes --> TG
+
+    subgraph planner["Planner job on a GitHub runner"]
+        TG["Terragrunt selects the changed states<br/>and those that depend on them"]
+        TG --> L["Script lists the jobs:<br/>state, stage, runner kind and size"]
+    end
+
+    L --> P1["Plan state A<br/>new runner of ours"]
+    L --> P2["Plan state B<br/>new runner of ours"]
+    L --> P3["Plan state C<br/>new GitHub runner"]
+
+    P1 --> O["Plan files saved to private S3<br/>Plans shown on the pull request"]
+    P2 --> O
+    P3 --> O
+    O --> R["Ready for review"]
+```
+
+### From approval to merge
+
+```mermaid
+flowchart TD
+    R["Plans reviewed, apply label added"] --> K["Take the apply lock"]
+    K --> A["Apply the next stage from the saved plans<br/>a new runner for each state, all at once"]
+    A --> Q{"Did every<br/>state succeed?"}
+    Q -- no --> X["Stop, and keep the lock<br/>Fix with a new commit, or undo"]
+    Q -- yes --> N{"Any stages<br/>left?"}
+    N -- no --> G["Required check passes"]
+    G --> M["Merge, and release the lock"]
+    N -- yes --> D{"Did new outputs<br/>change a later plan?"}
+    D -- no --> A
+    D -- yes --> V["Plan those states again<br/>and wait for a new review"]
+    V --> A
+```
+
+### Example of stages
+
+A pull request changes a base state and Proxmox. Two services depend on the base state, and
+Talos depends on Proxmox, so those are selected too. All five are planned at once, then
+applied in two stages:
+
+```mermaid
+flowchart LR
+    subgraph s1["Stage 1, at the same time"]
+        A["Base state<br/>our runner 1"]
+        X["Proxmox<br/>GitHub runner 1"]
+    end
+    subgraph s2["Stage 2, at the same time"]
+        B["Service 1<br/>our runner 2"]
+        D["Service 2<br/>our runner 3"]
+        T["Talos<br/>GitHub runner 2"]
+    end
+    A --> B
+    A --> D
+    X --> T
+```
+
+Arrows are dependencies. Stage 2 starts when all of stage 1 has finished. Every box is a new
+runner that applies one state and is then thrown away.
+
 ## Alternatives
 
 The chosen option is in bold.
