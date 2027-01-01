@@ -145,10 +145,14 @@ Small pull requests are still better. They are easier to review and to undo.
 
 ### Saved plans
 
-- The plan job saves the plan file to a private, encrypted S3 prefix, and it is deleted
-  after a few days. It is never a workflow artifact, because the repository is public and
+- The plan job saves the plan file to a private, encrypted S3 bucket, and it is deleted
+  after seven days. It is never a workflow artifact, because the repository is public and
   plans can contain secrets.
 - Every plan has its own ID, so planning again never replaces a plan that was reviewed.
+  Its key is `<pull request>/<commit>/<unit>/<plan id>.tfplan`, and key names and metadata
+  hold nothing sensitive.
+- The plan role can add a plan, but cannot replace, delete or read one. The bucket accepts
+  an upload only with `If-None-Match: *`.
 - The comment on the pull request lists each plan's ID and checksum. The `apply` label
   approves the plans in the latest comment, and apply uses exactly those files.
 - If the commit, `main` or the state has changed since, apply stops and a new plan is needed.
