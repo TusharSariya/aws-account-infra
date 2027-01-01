@@ -64,7 +64,8 @@ cd ../../../..
 ```
 
 CI plans changed deploy units using AWS GitHub OIDC. Adding the `apply` label runs the
-serialized, gated apply-before-merge workflow. Bootstrap is never run in CI. Changes
+serialized, gated apply-before-merge workflow. The label approves one commit: a push
+removes it, and the new plan needs a new label. Bootstrap is never run in CI. Changes
 under `apps/ecr/` are built and pushed to ECR by `.github/workflows/ecr-push.yml`;
 update `booker_image_tag` in `config/environments/aws/staging/court-booker.tfvars` and apply to retarget the Playwright Lambda. Changes under
 `apps/lambda/` are zipped by `.github/workflows/lambda-package.yml` into

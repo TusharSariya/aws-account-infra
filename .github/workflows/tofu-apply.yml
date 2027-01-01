@@ -4,6 +4,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
+# One `apply` label approves one commit. Only adding that label starts an apply,
+# a push removes it, and the apply stops if the commit or main has moved since.
+#
 # The shared tofu-apply lock is held per job, not per run: apply,
 # worker-maintenance, acceptance and lifecycle-maintenance take it, while
 # detect, storage-foundation, apply-gate and enable-auto-merge do not. A no-op
@@ -27,6 +30,32 @@ permissions:
   pull-requests: read
 
 jobs:
+  remove-approval:
+    # A push needs a new review. The apply job never starts on a push, so a
+    # label left behind by a failure here cannot deploy anything.
+    if: >-
+      ${{ (github.event.action == 'synchronize' || github.event.action == 'reopened') &&
+      contains(github.event.pull_request.labels.*.name, 'apply') &&
+      github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Remove the apply label
+        uses: actions/github-script@v7
+        with:
+          script: |
+            try {
+              await github.rest.issues.removeLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                name: 'apply',
+              });
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            core.notice('Removed the apply label. Review the new plan, then add it again.');
   detect:
     if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
@@ -50,6 +79,7 @@ jobs:
       ((needs.detect.outputs.storage == 'true' && needs.storage-foundation.result == 'success') ||
        (needs.detect.outputs.storage == 'false' && needs.storage-foundation.result == 'skipped')) &&
       needs.detect.outputs.units != '[]' && contains(github.event.pull_request.labels.*.name, 'apply') &&
+      github.event.action == 'labeled' && github.event.label.name == 'apply' &&
       github.event.pull_request.head.repo.full_name == github.repository }}
     concurrency:
       group: tofu-apply
@@ -71,6 +101,10 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - name: Stop if the approval is out of date
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/apply_approval.py check
       - uses: ./.github/actions/talos-runner-setup
         with:
           aws: 'true'
@@ -340,10 +374,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/talos-runner-setup
+      - name: Look for an earlier apply of this commit
+        # Adding or removing another label starts a new run without an apply.
+        id: earlier
+        if: needs.detect.result == 'success' && needs.detect.outputs.units != '[]' && !(github.event.action == 'labeled' && github.event.label.name == 'apply')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REBOOT_REQUIRED: ${{ contains(github.event.pull_request.labels.*.name, 'worker-reboot') && contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab') }}
+        run: python3 scripts/apply_approval.py earlier
       - name: Require requested deployment and all selected acceptance
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          APPLY_REQUESTED: ${{ contains(github.event.pull_request.labels.*.name, 'apply') }}
+          APPLY_REQUESTED: ${{ github.event.action == 'labeled' && github.event.label.name == 'apply' }}
+          ALREADY_APPLIED: ${{ steps.earlier.outputs.applied == 'true' }}
           REBOOT_REQUESTED: ${{ contains(github.event.pull_request.labels.*.name, 'worker-reboot') }}
         run: python3 scripts/deploy-units.py acceptance-gate
 
