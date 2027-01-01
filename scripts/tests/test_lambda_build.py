@@ -58,6 +58,14 @@ class Calendars(unittest.TestCase):
                                      rf'(?m)^release_zip_key = "stable/{name}/[0-9a-f]{{64}}\.zip"$')
 
 
+class Module(unittest.TestCase):
+    def test_uploaded_zips_leave_state_without_being_deleted(self):
+        # Without this block a plan destroys the live zips. Remove it, and this test,
+        # once all five calendars have applied.
+        module = (ROOT / "modules/aws/swimming-calendar/main.tf").read_text()
+        self.assertRegex(module, r"removed \{\s*from = aws_s3_object\.release\s*lifecycle \{\s*destroy = false")
+
+
 class FakeBucket:
     def __init__(self, objects=None):
         self.objects = dict(objects or {})

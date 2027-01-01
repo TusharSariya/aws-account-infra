@@ -40,8 +40,7 @@ There is nothing to build:
 ./scripts/infra.sh aws-staging-swim-calendar plan
 ```
 
-The plan fails if the named zip is not in `stable/`. It also compares the checksum, except for
-zips uploaded before the calendars moved to this flow.
+The plan fails if the named zip is not in `stable/`.
 
 The court booker API is packaged with `./scripts/lambda-package.sh python/3.14/court-booker`.
 

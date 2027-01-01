@@ -45,8 +45,7 @@ def s3(operation, key, *arguments):
 
 def upload(key, package):
     """Never replaces an object. One that exists must already hold this zip."""
-    # With the SHA-256 checksum stored, a plan can check the object without reading it.
-    done = s3("put-object", key, "--body", package["path"], "--checksum-algorithm", "SHA256", "--if-none-match", "*")
+    done = s3("put-object", key, "--body", package["path"], "--if-none-match", "*")
     if not done.returncode:
         return
     if "PreconditionFailed" not in done.stderr:
