@@ -14,7 +14,9 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: lambda-package-${{ github.ref }}
+  # Each run on main has its own group. GitHub keeps one waiting run in a group,
+  # so a shared group could drop a run and never upload its zips.
+  group: lambda-package-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -145,6 +147,7 @@ jobs:
     outputs:
       checks: ${{ steps.select.outputs.checks }}
       applications: ${{ steps.select.outputs.applications }}
+      calendars: ${{ steps.select.outputs.calendars }}
       units: ${{ steps.select.outputs.units }}
     steps:
       - uses: actions/checkout@v4
@@ -153,133 +156,21 @@ jobs:
       - uses: ./.github/actions/talos-runner-setup
       - id: select
         run: python3 scripts/ci-relevant-changes.py
-  iracing-calendar:
+  # One runner for each changed calendar app: test, build, upload. Never runs
+  # OpenTofu or changes a Lambda. An empty matrix is an error, hence the '[]' test.
+  calendar:
     needs: select
-    if: contains(fromJSON(needs.select.outputs.applications), 'iracing-calendar') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-24.04-arm","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/talos-runner-setup
-      - uses: ./.github/actions/nexus-dependency-cache
-        with:
-          kind: python
-          toolchain: uv-python-3.14
-          dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: false
-          cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
-          python-version: '3.14'
-      - name: iRacing calendar tests
-        run: |
-          uv run --frozen --directory apps/lambda/python/3.14/iracing-calendar pytest
-          uv run --frozen --directory apps/lambda/python/3.14/iracing-calendar ruff check .
-          uv run --frozen --directory apps/lambda/python/3.14/iracing-calendar ruff format --check .
-      - uses: ./.github/actions/nexus-dependency-cache
-        with:
-          kind: python
-          toolchain: uv-python-3.14
-          dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
-          mode: save
-          password: ${{ secrets.NEXUS_BUILD_CACHE_PASSWORD }}
-        if: ${{ success() }}
-  zwift-calendar:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.applications), 'zwift-calendar') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-24.04-arm","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/talos-runner-setup
-      - uses: ./.github/actions/nexus-dependency-cache
-        with:
-          kind: python
-          toolchain: uv-python-3.14
-          dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: false
-          cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
-          python-version: '3.14'
-      - name: Zwift calendar tests
-        run: |
-          uv run --frozen --directory apps/lambda/python/3.14/zwift-calendar pytest
-          uv run --frozen --directory apps/lambda/python/3.14/zwift-calendar ruff check .
-          uv run --frozen --directory apps/lambda/python/3.14/zwift-calendar ruff format --check .
-      - uses: ./.github/actions/nexus-dependency-cache
-        with:
-          kind: python
-          toolchain: uv-python-3.14
-          dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
-          mode: save
-          password: ${{ secrets.NEXUS_BUILD_CACHE_PASSWORD }}
-        if: ${{ success() }}
-  swim-calendar:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.applications), 'swim-calendar') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-24.04-arm","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/talos-runner-setup
-      - uses: ./.github/actions/nexus-dependency-cache
-        with:
-          kind: python
-          toolchain: uv-python-3.14
-          dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: false
-          cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
-          python-version: '3.14'
-      - name: Swimming calendar tests
-        run: uv run --frozen --directory apps/lambda/python/3.14/swim-calendar pytest
-      - uses: ./.github/actions/nexus-dependency-cache
-        with:
-          kind: python
-          toolchain: uv-python-3.14
-          dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
-          mode: save
-          password: ${{ secrets.NEXUS_BUILD_CACHE_PASSWORD }}
-        if: ${{ success() }}
-
-  squash-calendar:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.applications), 'squash-calendar') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-24.04-arm","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/talos-runner-setup
-      - uses: ./.github/actions/nexus-dependency-cache
-        with:
-          kind: python
-          toolchain: uv-python-3.14
-          dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: false
-          cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
-          python-version: '3.14'
-      - name: Squash calendar tests
-        run: uv run --frozen --directory apps/lambda/python/3.14/squash-calendar pytest
-      - uses: ./.github/actions/nexus-dependency-cache
-        with:
-          kind: python
-          toolchain: uv-python-3.14
-          dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
-          mode: save
-          password: ${{ secrets.NEXUS_BUILD_CACHE_PASSWORD }}
-        if: ${{ success() }}
-
-  # Uploads the zips that a calendar's release_zip_key can name. Never runs
-  # OpenTofu or changes a Lambda.
-  calendar-release:
-    needs: [select, iracing-calendar, zwift-calendar, swim-calendar, squash-calendar]
-    if: >-
-      !cancelled() && !failure() && needs.select.result == 'success' &&
-      contains(needs.select.outputs.applications, '-calendar') &&
-      (github.ref == 'refs/heads/main' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    if: needs.select.outputs.calendars != '[]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.select.outputs.calendars) }}
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-24.04-arm","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     timeout-minutes: 15
+    env:
+      APP: ${{ matrix.app }}
+      # A run started by hand on another branch only tests.
+      UPLOAD: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -292,31 +183,38 @@ jobs:
           kind: python
           toolchain: uv-python-3.14
           dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
+          scope: ${{ matrix.app }}
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           enable-cache: false
           cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
           python-version: "3.14"
+      - name: Tests
+        run: uv run --frozen --directory "apps/lambda/python/3.14/$APP" pytest
+      - name: Ruff
+        # The swim calendar has no ruff and is not formatted with it.
+        if: matrix.app != 'swim-calendar'
+        run: |
+          uv run --frozen --directory "apps/lambda/python/3.14/$APP" ruff check .
+          uv run --frozen --directory "apps/lambda/python/3.14/$APP" ruff format --check .
+      - uses: ./.github/actions/nexus-dependency-cache
+        with:
+          kind: python
+          toolchain: uv-python-3.14
+          dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
+          scope: ${{ matrix.app }}
+          mode: save
+          password: ${{ secrets.NEXUS_BUILD_CACHE_PASSWORD }}
+        if: ${{ success() }}
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        if: env.UPLOAD == 'true'
         with:
           role-to-assume: ${{ github.event_name == 'pull_request' && env.LAMBDA_CANDIDATE_ROLE_ARN || env.LAMBDA_STABLE_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
       - name: Build and upload
+        if: env.UPLOAD == 'true'
         env:
           PREFIX: ${{ github.event_name == 'pull_request' && 'candidate' || 'stable' }}
-          APPLICATIONS: ${{ needs.select.outputs.applications }}
         run: |
-          python3 scripts/lambda-build.py "$PREFIX" "$APPLICATIONS" > "$RUNNER_TEMP/release.md"
+          python3 scripts/lambda-build.py "$PREFIX" "$APP" > "$RUNNER_TEMP/release.md"
           cat "$RUNNER_TEMP/release.md" >> "$GITHUB_STEP_SUMMARY"
-      - name: Comment the lines to set
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
-        with:
-          script: |
-            const body = require('fs').readFileSync(`${process.env.RUNNER_TEMP}/release.md`, 'utf8');
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              body,
-            });

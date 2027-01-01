@@ -1,30 +1,28 @@
 #!/usr/bin/env python3
-"""Build calendar zips and upload them to lambda-releases. It never deploys.
+"""Build one calendar app's zip and upload it to lambda-releases. It never deploys.
 
-    lambda-build.py candidate|stable <applications>
+    lambda-build.py candidate|stable <app>
 
-<applications> is the JSON list that scripts/ci-relevant-changes.py selects. A zip is
+<app> is a key of CALENDARS in scripts/ci-relevant-changes.py. A zip is
 named by its checksum. A calendar runs the one that release_zip_key in its tfvars
 names. Prints the lines to set, as Markdown.
 """
 
 import hashlib
+import importlib.util
 import json
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUCKET = "lambda-releases-992382747916-us-east-1"
-# application: (builder, calendars that run it). A calendar is a folder in the
-# bucket, and has a deploy unit and a tfvars file of the same name.
-CALENDARS = {
-    "iracing-calendar": ("scripts/iracing-package.py", ["iracing-calendar"]),
-    "squash-calendar": ("scripts/squash-package.py", ["squash-calendar"]),
-    "swim-calendar": ("scripts/swim-package.py", ["swim-calendar", "paul-reynolds-swim-calendar"]),
-    "zwift-calendar": ("scripts/zwift-package.py", ["zwift-calendar"]),
-}
+spec = importlib.util.spec_from_file_location("ci_changes", ROOT / "scripts/ci-relevant-changes.py")
+changes = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(changes)
+CALENDARS = changes.CALENDARS
 
 
 def build(builder):
@@ -45,7 +43,12 @@ def s3(operation, key, *arguments):
 
 def upload(key, package):
     """Never replaces an object. One that exists must already hold this zip."""
-    done = s3("put-object", key, "--body", package["path"], "--if-none-match", "*")
+    for attempt in range(1, 6):
+        done = s3("put-object", key, "--body", package["path"], "--if-none-match", "*")
+        # Another run is writing this key. S3 says to try again.
+        if "ConditionalRequestConflict" not in done.stderr:
+            break
+        time.sleep(attempt)
     if not done.returncode:
         return
     if "PreconditionFailed" not in done.stderr:
@@ -60,21 +63,19 @@ def upload(key, package):
 
 
 def main():
-    prefix, applications = sys.argv[1:]
-    if prefix not in ("candidate", "stable"):
+    prefix, app = sys.argv[1:]
+    if prefix not in ("candidate", "stable") or app not in CALENDARS:
         raise SystemExit(__doc__)
-    print("### Calendar releases\n")
+    builder, calendars = CALENDARS[app]
+    package = build(builder)
+    print(f"### {app}\n")
     print("Uploaded to `stable/`. To deploy, set the line in a pull request.\n" if prefix == "stable" else
           "Uploaded to `candidate/`. After the merge, `main` uploads the zip to `stable/`. "
           "To deploy it, set the line in another pull request.\n")
-    for application, (builder, calendars) in CALENDARS.items():
-        if application not in json.loads(applications):
-            continue
-        package = build(builder)
-        for calendar in calendars:
-            path = f"{calendar}/{package['sha256']}.zip"
-            upload(f"{prefix}/{path}", package)
-            print(f'`config/environments/aws/staging/{calendar}.tfvars`\n\n```hcl\nrelease_zip_key = "stable/{path}"\n```\n')
+    for calendar in calendars:
+        path = f"{calendar}/{package['sha256']}.zip"
+        upload(f"{prefix}/{path}", package)
+        print(f'`config/environments/aws/staging/{calendar}.tfvars`\n\n```hcl\nrelease_zip_key = "stable/{path}"\n```\n')
 
 
 if __name__ == "__main__":

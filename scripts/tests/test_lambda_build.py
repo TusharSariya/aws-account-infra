@@ -91,17 +91,17 @@ class Upload(unittest.TestCase):
         self.sha = hashlib.sha256(b"built").hexdigest()
         self.package = {"path": str(path), "sha256": self.sha}
 
-    def release(self, bucket, applications):
+    def release(self, bucket, app):
         output = io.StringIO()
         with patch.object(build, "s3", bucket), patch.object(build, "build", return_value=self.package), \
-                patch("sys.argv", ["", "stable", json.dumps(applications)]), contextlib.redirect_stdout(output):
+                patch("sys.argv", ["", "stable", app]), contextlib.redirect_stdout(output):
             build.main()
         return output.getvalue()
 
     def test_shared_code_is_released_to_both_swim_calendars_once(self):
         bucket = FakeBucket()
-        first = self.release(bucket, ["court-booker", "swim-calendar"])
-        self.assertEqual(self.release(bucket, ["swim-calendar"]), first)
+        first = self.release(bucket, "swim-calendar")
+        self.assertEqual(self.release(bucket, "swim-calendar"), first)
         keys = {f"stable/{name}/{self.sha}.zip" for name in ("swim-calendar", "paul-reynolds-swim-calendar")}
         self.assertEqual(set(bucket.objects), keys)
         for key in keys:
@@ -111,8 +111,21 @@ class Upload(unittest.TestCase):
         key = f"stable/squash-calendar/{self.sha}.zip"
         bucket = FakeBucket({key: b"other"})
         with self.assertRaisesRegex(SystemExit, "checksum"):
-            self.release(bucket, ["squash-calendar"])
+            self.release(bucket, "squash-calendar")
         self.assertEqual(bucket.objects, {key: b"other"})
+
+    def test_two_runs_writing_one_key_retry_until_one_zip_is_there(self):
+        key = f"stable/squash-calendar/{self.sha}.zip"
+        bucket = FakeBucket({key: b"built"})
+        busy = [subprocess.CompletedProcess([], 1, "", "ConditionalRequestConflict")]
+
+        def s3(operation, *arguments):
+            return busy.pop() if busy and operation == "put-object" else bucket(operation, *arguments)
+
+        with patch.object(build.time, "sleep") as sleep:
+            self.release(s3, "squash-calendar")
+        sleep.assert_called_once_with(1)
+        self.assertEqual(bucket.objects, {key: b"built"})
 
 
 if __name__ == "__main__":
