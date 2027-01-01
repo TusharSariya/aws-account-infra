@@ -15,7 +15,7 @@ flowchart TD
     PD --> PLANS[Plan jobs: AWS, Proxmox, Talos, applications, GitHub, Supabase]
     PLANS --> PG[plan-gate]
     AD --> SF[storage-foundation, if selected]
-    SF --> LABEL{apply label?}
+    SF --> LABEL{apply label just added?}
     AD --> LABEL
     LABEL -- yes --> APPLY[apply]
     APPLY --> REBOOT[worker maintenance, with worker-reboot label]
@@ -25,6 +25,9 @@ flowchart TD
 ```
 
 Acceptance can also run without the `apply` label.
+
+One label approves one commit. A push removes the label and never starts an apply. The apply
+also stops if the commit, the label or `main` has changed since the approval.
 
 ## Parts
 

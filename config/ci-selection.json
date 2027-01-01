@@ -14,6 +14,7 @@
     ".github/workflows/homelab-acceptance.yml",
     ".github/workflows/homelab-worker-maintenance.yml",
     "deploy-units.json",
+    "scripts/apply_approval.py",
     "scripts/deploy-units.py",
     "scripts/tests/test_deploy_units.py",
     "scripts/tests/test_talos*.py",
@@ -62,6 +63,7 @@
     "kubernetes/platform/main/dashboard.py",
     "scripts/tests/test_homelab_apps.py",
     "scripts/tests/test_deploy_units.py",
+    "scripts/apply_approval.py",
     "scripts/deploy-units.py",
     "deploy-units.json",
     ".github/actions/kubernetes-deploy/**",
@@ -152,6 +154,7 @@
     "scripts/homelab-*.sh",
     "scripts/tests/test_proxmox_access.py",
     "deploy-units.json",
+    "scripts/apply_approval.py",
     "scripts/deploy-units.py"
   ],
   "config-talos": [
@@ -165,6 +168,7 @@
     "scripts/homelab-*",
     "scripts/proxmox-*",
     "scripts/tests/test_deploy_units.py",
+    "scripts/apply_approval.py",
     "scripts/deploy-units.py",
     "deploy-units.json",
     "config/ci-python-pins.txt",
@@ -215,6 +219,7 @@
     "scripts/tests/test_homelab_apps.py",
     "scripts/tests/test_deploy_units.py",
     "deploy-units.json",
+    "scripts/apply_approval.py",
     "scripts/deploy-units.py"
   ]
 }
