@@ -1,0 +1,19 @@
+name: Set up pinned Terragrunt
+description: Install the version in .terragrunt-version, checked against config/terragrunt.sha256. Set up OpenTofu separately.
+# An output, not GITHUB_PATH, which zizmor rejects.
+outputs:
+  path:
+    description: Full path of the verified terragrunt binary
+    value: ${{ steps.install.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - name: Install verified Terragrunt
+      id: install
+      shell: bash
+      run: |
+        set -euo pipefail
+        install_dir=$(mktemp -d "$RUNNER_TEMP/terragrunt.XXXXXXXX")
+        python3 "$GITHUB_ACTION_PATH/../../../scripts/terragrunt.py" install "$install_dir"
+        "$install_dir/terragrunt" --version
+        printf 'path=%s\n' "$install_dir/terragrunt" >> "$GITHUB_OUTPUT"
