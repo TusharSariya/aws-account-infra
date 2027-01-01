@@ -155,7 +155,8 @@ jobs:
           - {scope: management, root: homelab-management}
           - {scope: cache, root: homelab-ci}
     needs: contracts
-    if: (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    # By hand only, for when CI cannot apply. tofu-plan and tofu-apply cover pull requests.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     # Bootstrap, upgrade and recovery cannot depend on ARC or CI_EXECUTOR: the
     # macOS operator runner when vars.CI_OPERATOR == 'mac', else hosted.
     runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
@@ -255,7 +256,8 @@ jobs:
           hosts=primary
           if [[ "$SCOPE" == management ]]; then hosts=primary,secondary; fi
           python3 scripts/homelab-power-hold.py acquire --kubeconfig "$PRIVATE/kubeconfig" --receipt "$PRIVATE/power-hold.json" --hosts "$hosts" --wait
-      - name: Guard exact plan and capacity
+      - name: Guard plan and capacity
+        if: inputs.mode != 'apply'
         env:
           PRIVATE: ${{ steps.private.outputs.path }}
         run: uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py plan --scope "${{ matrix.scope }}" --private "$PRIVATE"
@@ -276,23 +278,11 @@ jobs:
           PY
           uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py enroll --scope "${{ matrix.scope }}" --private "$PRIVATE" --app-json "$PRIVATE/github-app.json"
           rm "$PRIVATE/github-app.json"
-      - name: Apply saved plan and require fresh empty post-plan
+      - name: Plan, guard and apply
         if: inputs.mode == 'apply'
         env:
           PRIVATE: ${{ steps.private.outputs.path }}
         run: uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py apply --scope "${{ matrix.scope }}" --private "$PRIVATE"
-      - name: Preserve non-secret execution receipt
-        if: always() && steps.private.outputs.path != ''
-        env:
-          PRIVATE: ${{ steps.private.outputs.path }}
-        run: |
-          if [[ -f "$PRIVATE/ci-record.json" ]]; then cp "$PRIVATE/ci-record.json" ci-record.json; fi
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: homelab-ci-receipt-${{ matrix.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ci-record.json
-          if-no-files-found: ignore
       - name: Release only this run's maintenance hold
         if: always() && steps.private.outputs.path != ''
         env:

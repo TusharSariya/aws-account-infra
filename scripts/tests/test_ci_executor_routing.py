@@ -171,6 +171,12 @@ class ExecutorRouting(unittest.TestCase):
                         self.assertNotIn('homelab-operator', runs_on)
         self.assertEqual(seen, HOSTED_ONLY, 'stale HOSTED_ONLY entry')
 
+    def test_runner_units_are_never_applied_from_the_runners_they_manage(self):
+        runs_on = next(value for workflow, job, value in jobs() if (workflow, job) == ('tofu-apply', 'apply'))
+        off_cluster = runs_on.split('(' + OPERATOR + ')')[0]
+        for unit in ('kubernetes-homelab-management', 'kubernetes-homelab-ci'):
+            self.assertIn("contains(fromJSON(needs.detect.outputs.units).*.id, '" + unit + "')", off_cluster)
+
     def test_operator_jobs_require_the_prod_environment(self):
         # prod holds the operator secrets and OIDC trust; it is unrestricted because PR
         # plans and apply-before-merge deploy from refs/pull/N/merge. See

@@ -86,6 +86,15 @@ class ApplicationSelectionTests(unittest.TestCase):
         for path in ['live/kubernetes/homelab/main.tf', 'config/environments/kubernetes/homelab/pihole-values.yaml', '.github/actions/kubernetes-deploy/action.yml']:
             self.assertEqual([u['id'] for u in units.select_units([path], units.ordered(units.load_units()))], ['kubernetes-homelab'])
 
+    def test_runner_units_are_planned_and_applied_by_ci(self):
+        ordered = units.ordered(units.load_units())
+        selected = units.select_units(['config/environments/kubernetes/homelab-ci/pool-values.yaml'], ordered)
+        self.assertEqual([u['id'] for u in selected], ['kubernetes-homelab-management', 'kubernetes-homelab-ci'])
+        # The apply job checks its stages against this order.
+        tail = [u['id'] for u in ordered if u['cloud'] in ('talos', 'kubernetes')]
+        workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/tofu-apply.yml').read_text()
+        self.assertIn('order = (' + ', '.join(repr(name) for name in tail) + ')', workflow)
+
     def test_order_places_applications_after_foundation(self):
         ordered = [u['id'] for u in units.ordered(units.load_units())]
         self.assertLess(ordered.index('talos-homelab'), ordered.index('kubernetes-homelab'))

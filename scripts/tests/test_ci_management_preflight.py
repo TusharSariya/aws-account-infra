@@ -1,4 +1,4 @@
-"""Planning is read-only; deployment must wait for assigned or gated runners."""
+"""Planning is read-only, and every apply runs behind the guards."""
 import importlib.util
 import json
 from pathlib import Path
@@ -54,15 +54,6 @@ def test_management_plan_rejects_unknown_or_reduced_worker_storage(scratch):
         ci.management_preflight(['kubectl'])
 
 
-def test_apply_idle_guard_ignores_listeners_but_rejects_running_and_gated_jobs():
-    ci.require_idle_runners([pod('AutoscalingListener'), pod('EphemeralRunner', 'Succeeded')])
-    for phase in ('Running', 'Pending'):
-        with pytest.raises(ValueError, match='runners'):
-            ci.require_idle_runners([pod('EphemeralRunner', phase)])
-    with pytest.raises(ValueError, match='runners'):
-        ci.require_idle_runners([pod('UnknownOwner')])
-
-
 def test_existing_arc_identity_is_verified_without_mutation():
     import base64
     data = {key: base64.b64encode(value.encode()).decode() for key, value in {
@@ -94,3 +85,30 @@ def test_management_guard_allows_deleting_retired_pihole_and_lifecycle_only():
         ]}
         with pytest.raises(ValueError, match='Unexpected CI infrastructure change'):
             ci.guard(bad)
+
+
+@pytest.mark.parametrize('operation', ['plan', 'apply'])
+def test_guards_run_before_an_apply_and_a_plan_changes_nothing(operation, tmp_path, monkeypatch):
+    tmp_path.chmod(0o700)
+    (tmp_path / 'kubeconfig').touch(mode=0o600)
+    # main() sets these; restore them afterwards.
+    for name in ('HOMELAB_CI_LOG_DIR', 'TF_VAR_kubeconfig_path'):
+        monkeypatch.setenv(name, '')
+        monkeypatch.delenv(name)
+    calls = []
+    monkeypatch.setattr('sys.argv', ['homelab-ci.py', operation, '--scope', 'cache', '--private', str(tmp_path)])
+    monkeypatch.setattr(ci, 'TF', ci.TF)
+    monkeypatch.setattr(ci, 'artifacts', lambda: None)
+    monkeypatch.setattr(ci, 'preflight', lambda kube: calls.append('disk') or {})
+    monkeypatch.setattr(ci, 'guard', lambda plan: calls.append('guard') or [])
+    monkeypatch.setattr(ci, 'run', lambda command: calls.append(command[2]) or b'{}')
+    monkeypatch.setattr('runner_catalog.catalog', lambda: None)
+    monkeypatch.setattr('runner_catalog.validate_workflows', lambda: None)
+    monkeypatch.setattr('main_cluster_guard.require_primary_ready', lambda kube: calls.append('database'))
+    umask = __import__('os').umask(0o077)
+    try:
+        ci.main()
+    finally:
+        __import__('os').umask(umask)
+    expected = ['disk', 'plan', 'show', 'guard']
+    assert calls == expected + (['database', 'apply'] if operation == 'apply' else [])
