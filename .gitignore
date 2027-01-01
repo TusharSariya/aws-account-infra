@@ -69,3 +69,7 @@ pilot-*.tar.partial
 pilot-recovery*/
 etcd.snapshot
 kubeconfig
+
+# Written by Terragrunt on every run (live/root.hcl).
+.terragrunt-cache/
+backend.terragrunt.tf
