@@ -1,7 +1,6 @@
 # ADR 00007: Pipeline flow
 
-Status: Applying before merge, and its rules, accepted 2026-12-28. The rest is still
-proposed.
+Status: Accepted
 
 ## Context
 
@@ -53,7 +52,7 @@ Who may approve what is in `AGENTS.md`.
 owner approves, and CI applies. If CI is stuck, work stops and the owner is told. Nobody applies
 by hand to get past it unless the owner says so.
 
-### When to apply: before or after merge (accepted)
+### When to apply: before or after merge
 
 **Before merge**, as now, with rules that close its gaps.
 
@@ -128,7 +127,7 @@ Small pull requests are still better. They are easier to review and to undo.
 - The comment on the pull request leaves out sensitive values and highlights anything
   deleted or replaced.
 
-### The apply lock (proposed)
+### The apply lock
 
 **The lock is one row in the `tofu-locks` DynamoDB table, next to OpenTofu's state locks.**
 
