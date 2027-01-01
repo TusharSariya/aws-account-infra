@@ -99,44 +99,23 @@ A saved plan can be applied through Terragrunt: `plan -out=<file>`, then `apply 
 | `save --unit <folder> --record <file>` | Plans, uploads the plan and writes its record | Plan role |
 | `comment <record>...` | Prints the comment for all the plans | Nothing |
 | `unapprove --pr <number>` | Removes the `apply` label. Run it when posting a new comment | `pull-requests: write` |
-| `apply --unit <folder>` | Checks the reviewed plan, plans again, compares and applies | Apply role, `GH_TOKEN`, the `labeled` event |
+| `apply --unit <folder>` | Checks the reviewed plan and applies it | Apply role, `GH_TOKEN`, the `labeled` event |
 
-Arguments after `--` go to `plan`, such as `-- -var aws_profile=`. Give `save` and `apply` the
-same ones. `apply` does not take the apply lock: take it first with `scripts/apply_lock.py`.
+Arguments of `save` after `--` go to `plan`, such as `-- -var aws_profile=`. `apply` does not take the apply lock: take it first with `scripts/apply_lock.py`.
 
 **What apply trusts.** The newest plan comment by `github-actions[bot]`, unchanged since the
 label was added. Its visible text must be what its records produce, and the record must be what
-the downloaded file produces. The file must have the reviewed checksum, and hold the same
-configuration as the checkout. **Limit:** any job in this repository that may write comments can
-post as that bot, before the label is added. Read the comment you approve.
+the downloaded file produces. The file must have the reviewed checksum. **Limit:** any job in
+this repository that may write comments can post as that bot, before the label is added. Read
+the comment you approve. Nothing checks that the file was planned from the reviewed commit.
 
-### A plan that differs every time
-
-Tested with OpenTofu 1.11.5, by planning twice:
-
-| Value | In two plans |
-| --- | --- |
-| `timestamp()`, `uuid()`, `bcrypt()` | Unknown while planning, so equal |
-| `plantimestamp()` | Differs |
-| `external` data whose result changes | Differs, and so does what uses it |
-| `archive_file` hash | Differs only if the content differs. A new modification time does not |
-
-Only for what cannot be fixed, add `expected-differences.json` to the unit's folder:
-
-```json
-{"differs": [
-  {"address": "terraform_data.stamp", "attributes": ["input.built_at"], "reason": "Build time"},
-  {"output": "built_at", "reason": "Build time"}
-]}
-```
-
-- A dotted attribute covers everything below it. For a sensitive value, list the whole attribute.
-- The value is not compared at all, so an outside change to a listed attribute is not caught.
-- The saved value is the one applied.
+**A changed state** is refused by OpenTofu itself, with `Saved plan is stale`, also for a plan
+with no changes. It does not plan again, so it does not catch something changed outside OpenTofu
+after the plan, or a value read from another pull request that was later undone.
 
 ### Files built while planning
 
-`save` and `apply` refuse a plan if any file in the checkout, or in Terragrunt's copy of it, was
+`save` refuses a plan if any file in the checkout, or in Terragrunt's copy of it, was
 added or changed by planning. Build files before planning (#638). **Missed:** a file written
 anywhere else, such as `/tmp`, and one that was already there with the same content, such as
 left over from an earlier run on a laptop.

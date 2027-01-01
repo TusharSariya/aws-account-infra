@@ -7,7 +7,6 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from unittest import mock
 import urllib.error
@@ -42,10 +41,6 @@ def data(name, value='var.value', extra=''):
     return f'resource "terraform_data" "{name}" {{\n  input = {value}\n{extra}}}\n'
 
 
-def override(*entries):
-    return json.dumps({'differs': list(entries)})
-
-
 class Fixture(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -66,7 +61,7 @@ class Fixture(unittest.TestCase):
         self.number = 0
         self.output = io.StringIO()
 
-    def copy(self, main, value='one', files=None, state=None):
+    def copy(self, main, value='one', state=None):
         """A fresh checkout of a pull request's merge commit, like each CI job gets."""
         self.number += 1
         root = self.tmp / f'copy{self.number}'
@@ -75,8 +70,6 @@ class Fixture(unittest.TestCase):
         (root / 'values.tfvars').write_text(f'value = "{value}"\n')
         (root / UNIT / 'terragrunt.hcl').write_text(test_terragrunt.UNIT_HCL)
         (root / UNIT / 'main.tf').write_text(test_terragrunt.VARIABLE + main)
-        for name, content in (files or {}).items():
-            (root / UNIT / name).write_text(content)
 
         def git(*arguments):
             return subprocess.run(['git', '-C', str(root), '-c', 'user.name=t', '-c', 'user.email=t@t',
@@ -139,7 +132,22 @@ class Fixture(unittest.TestCase):
             self.apply(root)
         self.assertIn(message, str(stopped.exception))
         self.assertEqual(self.state.read_text() if self.state.exists() else None, before)
-        return self.output.getvalue()
+
+    def stale(self, root):
+        """OpenTofu itself must refuse the saved plan. It writes to the real stderr."""
+        before = self.state.read_text()
+        with tempfile.TemporaryFile('w+') as errors:
+            stderr = os.dup(2)
+            os.dup2(errors.fileno(), 2)
+            try:
+                with self.assertRaisesRegex(SystemExit, 'failed with exit code 1'):
+                    self.apply(root)
+            finally:
+                os.dup2(stderr, 2)
+                os.close(stderr)
+            errors.seek(0)
+            self.assertIn('Saved plan is stale', errors.read())
+        self.assertEqual(self.state.read_text(), before)
 
     def deploy(self, main, **options):
         """Apply without a review, to set up what exists before the pull request."""
@@ -169,32 +177,19 @@ class SaveAndApply(Fixture):
             saved_plan.s3('put-object', saved_plan.key_of(first), '--body', str(self.tmp / 'aws'),
                           '--if-none-match', '*')
 
-    def test_a_resource_changed_outside_opentofu_stops_the_apply(self):
-        self.deploy(data('first'))
-        self.review(self.copy(data('first'), value='two'))
-        state = json.loads(self.state.read_text())
-        # As a refresh would find it: the object differs, the state serial does not.
-        for name in ('input', 'output'):
-            state['resources'][0]['instances'][0]['attributes'][name]['value'] = 'by hand'
-        self.state.write_text(json.dumps(state))
-        report = self.refused(self.copy(data('first'), value='two'), 'Nothing was applied')
-        self.assertIn('`terraform_data.first` differs in `input`, `output`', report)
-        self.assertNotIn('by hand', report)
+    def test_a_changed_state_is_refused_by_opentofu(self):
+        # The state does not exist when the plan is made.
+        self.review(self.copy(data('first')))
+        self.deploy(data('unrelated'))
+        self.stale(self.copy(data('first')))
 
-    def test_a_value_from_another_state_that_was_undone_stops_the_apply(self):
-        other = self.tmp / 'other/terraform.tfstate'
-        producer = 'output "shared" { value = var.value }\n'
-        self.deploy(producer, value='unreviewed', state=other)
-        consumer = (f'data "terraform_remote_state" "other" {{\n  backend = "local"\n'
-                    f'  config  = {{ path = "{other}" }}\n}}\n'
-                    + data('reader', 'data.terraform_remote_state.other.outputs.shared'))
-        self.review(self.copy(consumer))
-        self.deploy(producer, value='undone', state=other)
-        report = self.refused(self.copy(consumer), 'Nothing was applied')
-        self.assertIn('`terraform_data.reader` differs in', report)
-        self.assertNotIn('unreviewed', report)
+        # It exists, and the plan changes nothing.
+        self.comments.clear()
+        self.assertEqual(self.review(self.copy(data('unrelated')))['lines'], [])
+        self.deploy(data('unrelated'), value='two')
+        self.stale(self.copy(data('unrelated')))
 
-    def test_the_state_the_commit_main_and_the_file_must_not_change(self):
+    def test_the_commit_main_and_the_file_must_not_change(self):
         record = self.review(self.copy(data('first')))
         root = self.copy(data('first'))
 
@@ -210,20 +205,9 @@ class SaveAndApply(Fixture):
         self.refused(root, 'another commit or an older `main`')
 
         self.comment(record)
-        self.deploy(data('unrelated'))
-        self.refused(root, 'Nothing was applied')
-        self.assertIn('The state has changed', self.output.getvalue())
-
         stored = self.tmp / 's3' / saved_plan.key_of(record)
         stored.write_bytes(stored.read_bytes() + b'x')
         self.refused(root, 'reviewed checksum')
-
-    def test_a_saved_plan_with_other_code_is_refused(self):
-        # The same resource change, but a provisioner that the reviewed commit does not have.
-        other = data('first', extra='  provisioner "local-exec" { command = "true" }\n')
-        self.review(self.copy(other))
-        report = self.refused(self.copy(data('first')), 'Nothing was applied')
-        self.assertIn('configuration in the saved plan', report)
 
     def test_a_move_only_plan_is_applied(self):
         self.deploy(data('first'))
@@ -251,12 +235,11 @@ class SaveAndApply(Fixture):
         self.apply(self.copy(trigger + forgotten, value='two'))
         self.assertEqual(self.inputs(), {'first': 'two'})
 
-    def test_an_empty_plan_is_not_applied(self):
+    def test_an_empty_plan_changes_nothing(self):
         self.deploy(data('first'))
         self.assertEqual(self.review(self.copy(data('first')))['lines'], [])
         before = self.state.read_text()
         self.apply(self.copy(data('first')))
-        self.assertIn('nothing to apply', self.output.getvalue())
         self.assertEqual(self.state.read_text(), before)
 
     def test_a_plan_that_builds_a_file_is_refused(self):
@@ -270,133 +253,23 @@ class SaveAndApply(Fixture):
         self.assertFalse((self.tmp / 's3').exists())
 
 
-class Override(Fixture):
-    STAMP = data('stamp', '{ at = plantimestamp(), value = var.value }')
-
-    def review_later(self, main, files=None, **options):
-        """Review a plan, then wait for plantimestamp() to move on."""
-        record = self.review(self.copy(main, files=files, **options))
-        time.sleep(1.1)
-        return record
-
-    def test_a_time_stops_the_apply_unless_listed(self):
-        self.review_later(self.STAMP)
-        report = self.refused(self.copy(self.STAMP), 'Nothing was applied')
-        self.assertIn('`terraform_data.stamp` differs in `input.at`', report)
-
-    def test_a_listed_attribute_and_output_may_differ(self):
-        main = self.STAMP + 'output "when" { value = plantimestamp() }\n'
-        files = {saved_plan.OVERRIDE: override(
-            {'address': 'terraform_data.stamp', 'attributes': ['input.at'], 'reason': 'build time'},
-            {'output': 'when', 'reason': 'build time'},
-            {'address': 'terraform_data.gone', 'attributes': ['input'], 'reason': 'stale'})}
-        record = self.review_later(main, files)
-        self.assertEqual(record['unmatched'], ['terraform_data.gone'])
-        self.assertIn('matches nothing', self.comments[-1]['body'])
-        self.assertIn('May differ when planned again', self.comments[-1]['body'])
-        self.apply(self.copy(main, files=files))
-        self.assertIn('stamp', self.inputs())
-
-    def test_it_does_not_cover_another_attribute_or_resource(self):
-        main = self.STAMP + data('other', 'plantimestamp()')
-        files = {saved_plan.OVERRIDE: override(
-            {'address': 'terraform_data.stamp', 'attributes': ['input.value'], 'reason': 'wrong one'})}
-        self.review_later(main, files)
-        report = self.refused(self.copy(main, files=files), 'Nothing was applied')
-        self.assertIn('`terraform_data.stamp` differs in `input.at`', report)
-        self.assertIn('`terraform_data.other` differs in `input`', report)
-
-    def test_a_bad_file_is_refused(self):
-        for bad in (override({'address': 'terraform_data.stamp', 'attributes': ['input']}),
-                    override({'address': 'terraform_data.stamp', 'attributes': [], 'reason': 'all'}),
-                    override({'output': 'when', 'reason': ' '}), '{}'):
-            with self.subTest(bad=bad), self.assertRaises(SystemExit) as stopped:
-                self.save(self.copy(self.STAMP, files={saved_plan.OVERRIDE: bad}))
-            self.assertIn('expected form', str(stopped.exception))
+def plan(*resources, outputs=None):
+    return {'resource_changes': list(resources), 'output_changes': outputs or {}}
 
 
-def plan(*resources, outputs=None, **extra):
-    return {'json': {'resource_changes': list(resources), 'output_changes': outputs or {}, **extra},
-            'config': {}, 'serial': 1, 'lineage': 'x'}
-
-
-def change(actions=('update',), before=None, after=None, address='a.b', **extra):
-    fields = {name: extra.pop(name) for name in ('previous_address',) if name in extra}
-    return {'address': address, **fields,
-            'change': {'actions': list(actions), 'before': before, 'after': after, **extra}}
-
-
-LISTED = {('resource', 'a.b'): (['x'], 'r'), ('output', 'o'): ([], 'r')}
-
-
-class Comparing(unittest.TestCase):
-    def differs(self, old, new, overrides=LISTED):
-        return ' '.join(saved_plan.compare(plan(old), plan(new), overrides))
-
-    def test_the_override_never_hides_what_happens_to_a_resource(self):
-        base = change(before={'x': 1}, after={'x': 2})
-        for other in (change(['create'], after={'x': 2}), change(['delete'], before={'x': 1}),
-                      change(['delete', 'create'], {'x': 1}, {'x': 2}), change(['forget'], {'x': 1}),
-                      change(['no-op'], {'x': 1}, {'x': 1}),
-                      change(before={'x': 1}, after={'x': 2}, previous_address='a.old'),
-                      change(before={'x': 1}, after={'x': 2}, importing={'id': 'i'}),
-                      change(before={'x': 1}, after={'x': 2}, replace_paths=[['x']]),
-                      change(before={'x': 1}, after={'x': 2}, after_sensitive={'x': True}),
-                      change(before={'x': 1}, after={'x': 2}, before_sensitive={'x': True})):
-            with self.subTest(other=other):
-                self.assertTrue(self.differs(base, other))
-        self.assertFalse(self.differs(base, change(before={'x': 1}, after={'x': 3})))
-
-    def test_outputs(self):
-        def outputs(**fields):
-            return plan(outputs={'o': {'actions': ['update'], 'before': 1, 'after': 2, **fields}})
-
-        self.assertTrue(saved_plan.compare(outputs(), outputs(after=3), {}))
-        self.assertFalse(saved_plan.compare(outputs(), outputs(after=3), LISTED))
-        self.assertTrue(saved_plan.compare(outputs(), outputs(actions=['delete']), LISTED))
-        self.assertTrue(saved_plan.compare(outputs(), outputs(after_sensitive=True), LISTED))
-        self.assertTrue(saved_plan.compare(outputs(), plan(), LISTED))
-
-    def test_variables(self):
-        secret = {'root_module': {'variables': {'token': {'sensitive': True}}}}
-
-        def planned(token, name):
-            return plan(configuration=secret, variables={'token': {'value': token}, 'name': {'value': name}})
-
-        self.assertFalse(saved_plan.compare(planned('1', 'n'), planned('2', 'n'), {}))
-        self.assertTrue(saved_plan.compare(planned('1', 'n'), planned('1', 'm'), {}))
-
-    def test_what_is_not_a_change(self):
-        old = plan(change(['no-op'], {'seen': 1}, {'seen': 1}), timestamp='1')
-        new = plan(change(['no-op'], {'seen': 2}, {'seen': 2}), timestamp='2')
-        self.assertFalse(saved_plan.compare(old, new, {}))
-
-    def test_no_sensitive_value_or_key_is_printed(self):
-        secret = {'env': {'SECRET-KEY': 'SECRET-VALUE'}, 'list': ['SECRET-ITEM']}
-        changed = {'env': {'SECRET-OTHER': 'SECRET-NEW'}, 'list': ['SECRET-TWO']}
-        # Marked sensitive in only one of the two plans.
-        old = change(after=secret, after_sensitive={'env': True, 'list': [True]})
-        new = change(after=changed)
-        for first, second in ((old, new), (new, old)):
-            report = self.differs(first, second, {})
-            self.assertIn('`env`', report)
-            self.assertNotIn('SECRET', report)
-        loaded = plan(old, outputs={'o': {'actions': ['create'], 'after': 'SECRET'}})
-        loaded['json']['resource_changes'][0]['change']['replace_paths'] = [['env', 'SECRET-KEY']]
-        record = saved_plan.describe(loaded, 'f', {})
-        self.assertNotIn('SECRET', json.dumps(record))
+def change(actions, address, **extra):
+    return {'address': address, 'change': {'actions': list(actions), **extra}}
 
 
 class Comment(Fixture):
     def record(self, **fields):
         return {'unit': 'live/x', 'pr': 7, 'commit': HEAD, 'main': 'b' * 40, 'id': 'c' * 32,
-                'sha256': 'd' * 64, 'serial': 0, 'lineage': '', 'lines': [], 'hidden': 0,
-                'allowed': [], 'unmatched': [], **fields}
+                'sha256': 'd' * 64, 'lines': [], 'hidden': 0, **fields}
 
     def test_ids_checksums_and_deletes_stand_out(self):
         loaded = plan(change(['delete'], address='z.gone'), change(['create', 'delete'], address='z.new'),
                       change(['create'], address='a.made'), change(['forget'], address='z.left'))
-        body = saved_plan.render([self.record(**saved_plan.describe(loaded, 'd' * 64, {}))])
+        body = saved_plan.render([self.record(**saved_plan.describe(loaded, 'd' * 64))])
         for expected in ('c' * 32, 'd' * 64, '**3 to delete, replace or forget**, other changes: 1',
                          '- **DELETE** `z.gone`', '- **REPLACE** `z.new`', '- **FORGET** `z.left`'):
             self.assertIn(expected, body)
@@ -405,9 +278,15 @@ class Comment(Fixture):
     def test_a_long_list_keeps_every_delete(self):
         loaded = plan(*[change(['create'], address=f'a.r{i:03}') for i in range(80)],
                       change(['delete'], address='z.gone'))
-        record = saved_plan.describe(loaded, 'd', {})
+        record = saved_plan.describe(loaded, 'd')
         self.assertEqual((len(record['lines']), record['hidden']), (51, 30))
         self.assertEqual(record['lines'][0][1], 'z.gone')
+
+    def test_no_value_is_listed(self):
+        loaded = plan(change(['update'], 'a.b', after={'SECRET-KEY': 'SECRET'},
+                             replace_paths=[['SECRET-KEY']]),
+                      outputs={'o': {'actions': ['create'], 'after': 'SECRET'}})
+        self.assertNotIn('SECRET', json.dumps(saved_plan.describe(loaded, 'd')))
 
     def test_names_are_not_read_as_markdown(self):
         name = 'a.b["`\n- <!-- --> @someone **x**"]'

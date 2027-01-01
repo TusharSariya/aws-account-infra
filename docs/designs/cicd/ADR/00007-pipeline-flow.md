@@ -25,8 +25,7 @@ cluster does not match, so a failure is visible. OpenTofu runs once and stops.
 
 1. Approval is for one commit and the plans shown for it. Any new push or new plan removes
    the `apply` label.
-2. Apply uses the reviewed plan. It stops if `main` or the state has changed, or if planning
-   again just before gives a different result.
+2. Apply uses the reviewed plan. It stops if `main` or the state has changed.
 3. One apply at a time. The lock is held until the pull request merges or is undone,
    not only while the job runs.
 4. A pull request can merge only when a plan of every state it touched has nothing left to do.
@@ -106,7 +105,7 @@ flowchart TD
     R --> L[apply label]
     L --> U{Up to date with main?}
     U -- no --> X[Stop: update and plan again]
-    U -- yes --> S{Planning again gives the same changes?}
+    U -- yes --> S{State unchanged since the plan?}
     S -- no --> X
     S -- yes --> A[Apply saved plans, in dependency order]
     A --> V[Verify]
@@ -158,17 +157,11 @@ Small pull requests are still better. They are easier to review and to undo.
   an upload only with `If-None-Match: *`.
 - The comment on the pull request lists each plan's ID and checksum. The `apply` label
   approves the plans in the latest comment, and apply uses exactly those files.
-- If the commit, `main` or the state has changed since, apply stops and a new plan is needed.
-- Just before applying a state, CI plans it again and compares the changes with the reviewed
-  plan. If they match, it applies the saved file. If not, it stops and shows the new plan.
-  The checks above miss two cases that this catches: something was changed outside OpenTofu,
-  or the plan read values from another pull request that was later undone. It costs one more
-  plan for each state, and leaves only the moment between that plan and the apply.
-- A state whose plan is different every time, for example because it uses `plantimestamp()`,
-  can list what differs in `expected-differences.json` in its folder: exact resource addresses
-  and attributes, or outputs, each with a reason. The file is reviewed in the pull request. It
-  covers values only. It never hides a create, delete, replacement, move, import or forget, a
-  resource that is not listed, or a change of what is sensitive.
+- If the commit or `main` has changed since, apply stops and a new plan is needed.
+- Apply applies the saved file without planning again. OpenTofu refuses it if the state has
+  changed, and that check is enough.
+- Not caught: something changed outside OpenTofu after the plan, and a plan that read values
+  from another pull request that was later undone.
 - A plan that needs a file built while planning is refused. A saved plan must work on a new
   runner.
 - The comment is the record of what was reviewed. Apply never picks a plan by listing the
@@ -198,6 +191,7 @@ data, so anything holding data has `prevent_destroy`, or pruning off, and a back
 
 | Option | For | Why not |
 | --- | --- | --- |
+| Plan again before applying, and compare | Catches changes made outside OpenTofu and values that were undone | One more plan for each state, our own comparison, and a list of values that differ every time |
 | Apply after merge (used only for Argo CD) | The usual GitOps order: `main` is always the instruction, and no branch can apply | A failed apply leaves `main` describing something that does not exist, and needs a second pull request |
 | Before or after merge, by risk | Low-risk changes are quicker | Two paths to learn and maintain for OpenTofu |
 | GitHub merge queue | Tests each change against the latest `main` | Not offered, as far as we know, for repositories owned by a user |
