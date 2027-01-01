@@ -96,9 +96,9 @@ jobs:
     concurrency:
       group: tofu-apply
       cancel-in-progress: false
-    # Proxmox/Talos units mutate the hosts ARC runs on: operator Mac when
+    # Proxmox, Talos and the runner units change what ARC runs on: operator Mac when
     # vars.CI_OPERATOR == 'mac', else hosted. Everything else follows CI_EXECUTOR.
-    runs-on: ${{ (contains(fromJSON(needs.detect.outputs.units).*.id, 'proxmox-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab')) && (vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest') || fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    runs-on: ${{ (contains(fromJSON(needs.detect.outputs.units).*.id, 'proxmox-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'kubernetes-homelab-management') || contains(fromJSON(needs.detect.outputs.units).*.id, 'kubernetes-homelab-ci')) && (vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest') || fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     environment: prod
     # Only the production apply job may retain reviewed merge commits.
     permissions:
@@ -173,7 +173,7 @@ jobs:
           tofu_version: 1.11.5
           tofu_wrapper: false
       - name: Connect to Proxmox tailnet
-        if: runner.os != 'macOS' && (contains(fromJSON(needs.detect.outputs.units).*.id, 'proxmox-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'kubernetes-homelab'))
+        if: runner.os != 'macOS' && (contains(fromJSON(needs.detect.outputs.units).*.id, 'proxmox-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab') || contains(fromJSON(needs.detect.outputs.units).*.cloud, 'kubernetes'))
         uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4
         with:
           use-cache: false
@@ -183,7 +183,7 @@ jobs:
           version: 1.102.4
           hostname: gh-proxmox-apply-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Accept homelab subnet route
-        if: runner.os != 'macOS' && (contains(fromJSON(needs.detect.outputs.units).*.id, 'proxmox-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'kubernetes-homelab'))
+        if: runner.os != 'macOS' && (contains(fromJSON(needs.detect.outputs.units).*.id, 'proxmox-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab') || contains(fromJSON(needs.detect.outputs.units).*.cloud, 'kubernetes'))
         run: |
           # Resolve from the tailnet map, not the OS resolver which we opt out below.
           if [[ '${{ contains(fromJSON(needs.detect.outputs.units).*.id, 'proxmox-homelab') }}' == true ]]; then
@@ -194,7 +194,7 @@ jobs:
       - name: Require the operator Mac's tailnet session and MagicDNS
         # Never edits the persistent Mac's /etc/hosts: the Mac keeps MagicDNS,
         # so the Proxmox name must already resolve through the tailnet.
-        if: runner.os == 'macOS' && (contains(fromJSON(needs.detect.outputs.units).*.id, 'proxmox-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'kubernetes-homelab'))
+        if: runner.os == 'macOS' && (contains(fromJSON(needs.detect.outputs.units).*.id, 'proxmox-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab') || contains(fromJSON(needs.detect.outputs.units).*.cloud, 'kubernetes'))
         env:
           NEED_PVE: ${{ contains(fromJSON(needs.detect.outputs.units).*.id, 'proxmox-homelab') }}
         run: |
@@ -209,7 +209,7 @@ jobs:
         with:
           enable-cache: false
           cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
-        if: contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'kubernetes-homelab')
+        if: contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab') || contains(fromJSON(needs.detect.outputs.units).*.cloud, 'kubernetes')
       - name: Wake and hold retained hosts before Proxmox changes
         if: contains(fromJSON(needs.detect.outputs.units).*.id, 'proxmox-homelab')
         id: power_hold
@@ -238,7 +238,8 @@ jobs:
           units = json.loads(os.environ["UNITS_JSON"])
           # Foundation then applications execute as visible stages after the loop.
           tail = [u['id'] for u in units if u['cloud'] in ('talos', 'kubernetes')]
-          expected = [name for name in ('talos-homelab', 'kubernetes-homelab') if name in tail]
+          order = ('talos-homelab', 'kubernetes-homelab-management', 'kubernetes-homelab', 'kubernetes-homelab-ci')
+          expected = [name for name in order if name in tail]
           non_aws = [u['id'] for u in units if u['cloud'] != 'aws']
           if tail != expected or (tail and non_aws[-len(tail):] != tail):
               raise SystemExit('Unsupported foundation/application dependency order')
@@ -315,6 +316,14 @@ jobs:
         uses: ./.github/actions/talos-deploy
         with:
           mode: apply
+          secrets-b64: ${{ secrets.TALOS_SECRETS_B64 }}
+
+      - name: Deploy the runner and queue units
+        if: contains(fromJSON(needs.detect.outputs.units).*.id, 'kubernetes-homelab-management') || contains(fromJSON(needs.detect.outputs.units).*.id, 'kubernetes-homelab-ci')
+        uses: ./.github/actions/runner-units
+        with:
+          mode: apply
+          units: ${{ needs.detect.outputs.units }}
           secrets-b64: ${{ secrets.TALOS_SECRETS_B64 }}
 
       - name: Deploy Kubernetes applications

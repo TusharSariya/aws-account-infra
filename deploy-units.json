@@ -217,13 +217,11 @@
       "dependencies": [
         "kubernetes-homelab-management"
       ],
-      "ci": false,
+      "ci": true,
       "watch": [
         "live/kubernetes/homelab-ci/",
         "config/environments/kubernetes/homelab-ci/",
-        "charts/homelab-queue/",
         "scripts/homelab-ci.py",
-        "scripts/kueue-postrender.py",
         "scripts/kueue_capacity.py",
         ".github/workflows/homelab-ci-admission.yml",
         "scripts/runner_catalog.py",
@@ -231,7 +229,8 @@
         "scripts/cache_capacity.py",
         "apps/platform/cache/",
         "kubernetes/platform/main/placement/",
-        "scripts/main_cluster_guard.py"
+        "scripts/main_cluster_guard.py",
+        ".github/actions/runner-units/"
       ]
     },
     {
@@ -256,24 +255,27 @@
       "dependencies": [
         "talos-homelab"
       ],
-      "ci": false,
+      "ci": true,
       "watch": [
         "live/kubernetes/homelab-management/",
-        "controllers/homelab-capacity/",
-        "apps/containers/homelab-coordinator/",
-        "platform/automatic-power/",
+        "controllers/homelab-capacity/src/homelab_capacity/gateway.py",
+        "platform/automatic-power/gateways.json",
         "config/environments/kubernetes/homelab/gemini-values.yaml",
+        "config/environments/kubernetes/homelab/gemini-cutover.yaml",
+        "config/environments/kubernetes/homelab/coordinator-values.yaml",
+        "config/environments/kubernetes/homelab/operator-values.yaml",
+        "config/environments/kubernetes/homelab/argo-values.yaml",
+        "config/environments/kubernetes/homelab/artifacts.json",
         "kubernetes/platform/main/placement/",
         "charts/homelab-queue/",
         "charts/homelab-always-on/",
         "charts/homelab-jobs/",
-        "config/environments/kubernetes/homelab/",
         "config/environments/kubernetes/homelab-ci/",
         "apps/platform/jobs/",
-        "apps/platform/storage/",
         "scripts/homelab-ci.py",
         "scripts/kueue-postrender.py",
-        "scripts/runner_catalog.py"
+        "scripts/runner_catalog.py",
+        ".github/actions/runner-units/"
       ]
     },
     {

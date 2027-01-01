@@ -260,6 +260,8 @@ def selection(paths, held=()):
             ("proxmox", "proxmox-homelab"),
             ("talos", "talos-homelab"),
             ("kubernetes", "kubernetes-homelab"),
+            ("kubernetes", "kubernetes-homelab-management"),
+            ("kubernetes", "kubernetes-homelab-ci"),
         }:
             raise ValueError("No deployment gate for selected unit: " + unit["id"])
     checks = [name for name in SCOPES if paths is None or relevant(name, paths)]
