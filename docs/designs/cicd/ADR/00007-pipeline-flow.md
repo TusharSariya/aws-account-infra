@@ -28,18 +28,21 @@ cluster does not match, so a failure is visible. OpenTofu runs once and stops.
 2. Apply uses the reviewed plan, and stops if `main` or the state has changed.
 3. One apply at a time. The lock is held until the pull request merges or is undone,
    not only while the job runs.
-4. A pull request that changes infrastructure cannot merge without a successful apply.
+4. A pull request can merge only when a plan of every state it touched has nothing left to do.
+   If the first plan is already empty, it merges without an apply. A plan that only moves,
+   imports or forgets resources is not empty: it changes state, so it is applied.
 5. It merges automatically as soon as the apply and its checks pass.
 
 **When an apply fails halfway**, what was already changed stays changed. Nothing is rolled
 back automatically.
 
 1. The pull request stays open and keeps the lock.
-2. Fix it with another commit, which is planned and approved again.
-3. Or give up: apply `main` again for the same units, review that plan like any other,
-   then close the pull request. This does not bring back deleted data. `main` has no folder
-   for a brand new state, so the pull request empties that folder instead, and the apply
-   destroys what it made.
+2. Try again, or fix it with another commit. Every state is planned again. Those that finished
+   have nothing left to do, and the rest is approved again.
+3. Or give up: revert the commits in the same pull request. CI plans the states it had applied
+   and applies them back to `main`, which frees the lock. This does not bring back deleted
+   data. `main` has no folder for a brand new state, so the pull request empties that folder
+   instead, and the apply destroys what it made.
 
 In an emergency the owner can release the lock by hand and says why on the pull request.
 
@@ -69,9 +72,11 @@ started the apply, when, and every state the pull request has started to apply.
    made with its built-in token.
 5. Closing without merging does not free it. A successful undo removes the row.
 6. The lock never expires, because a half-finished apply must keep others out.
-7. A pull request cannot merge if it no longer changes a state listed in the row. The state
-   must be put back in the pull request or undone first. Otherwise its change would be live
-   but missing from `main`.
+7. Every state in the row is planned on each later run, even if the pull request no longer
+   changes it. The pull request cannot merge until they have nothing left to do. Otherwise a
+   change could be live but missing from `main`.
+8. A workflow started by hand has no pull request, so its run holds the lock and frees it when
+   it ends. If the run died, the next apply sees that it has finished and takes over.
 
 **Who can change it.** Only the apply role and the owner can change this row. Plan jobs cannot.
 
