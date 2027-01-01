@@ -28,6 +28,7 @@ def load(name):
 
 
 changes = load('ci-relevant-changes')
+homelab = load('homelab-ci')
 deploy = load('deploy-units')
 MANAGEMENT, CACHE = 'kubernetes-homelab-management', 'kubernetes-homelab-ci'
 HEAD, MAIN = 'a' * 40, 'b' * 40
@@ -56,7 +57,8 @@ class PlanFlow(unittest.TestCase):
         (self.tmp / 'aws').write_text(AWS)
         (self.tmp / 'aws').chmod(0o755)
         environment = mock.patch.dict(os.environ, {
-            'PATH': f'{self.tmp}{os.pathsep}{os.environ["PATH"]}', 'GITHUB_REPOSITORY': REPOSITORY})
+            'PATH': f'{self.tmp}{os.pathsep}{os.environ["PATH"]}', 'GITHUB_REPOSITORY': REPOSITORY,
+            'TF_VAR_kubeconfig_path': 'unused'})
         environment.start()
         self.addCleanup(environment.stop)
         os.environ.pop('GITHUB_STEP_SUMMARY', None)
@@ -64,17 +66,21 @@ class PlanFlow(unittest.TestCase):
         self.directory = self.tmp / 'live/kubernetes/homelab-management'
         self.directory.mkdir(parents=True)
         self.private = self.tmp / 'private'
-        self.private.mkdir()
+        self.private.mkdir(mode=0o700)
+        (self.private / 'kubeconfig').write_text('stand-in')
+        (self.private / 'kubeconfig').chmod(0o600)
         self.configure('one')
         self.tofu('init', '-input=false')
         self.event = {'action': 'labeled', 'label': {'name': 'apply'}, 'pull_request': {
             'number': 5, 'head': {'sha': HEAD}, 'updated_at': '2027-01-02T00:00:00Z'}}
         self.live = {'state': 'open', 'head': {'sha': HEAD, 'repo': {'full_name': REPOSITORY}},
                      'labels': [{'name': 'apply'}], 'user': {'login': 'owner'}}
-        self.main, self.holder, self.comments, self.deleted, self.waits = MAIN, 'pr/5', [], [], 0
+        self.main, self.holder, self.comments, self.deleted = MAIN, 'pr/5', [], []
 
     def configure(self, value):
         (self.directory / 'main.tf').write_text(
+            # Like the real roots: a variable the saved plan does not keep.
+            'variable "kubeconfig_path" {\n  type = string\n  ephemeral = true\n}\n'
             f'resource "terraform_data" "runner" {{\n  input = "{value}"\n}}\n')
 
     def tofu(self, *arguments):
@@ -82,12 +88,10 @@ class PlanFlow(unittest.TestCase):
                               capture_output=True, text=True).stdout
 
     def plan(self):
-        """What homelab-ci.py leaves in its private directory."""
+        """What homelab-ci.py leaves in its private directory on a push."""
         plan = self.private / 'ci.tfplan'
         plan.unlink(missing_ok=True)
         self.tofu('plan', '-input=false', f'-out={plan}')
-        (self.private / 'ci-record.json').write_text(
-            json.dumps({'plan': runner_apply.sha(plan), 'apply': 'not-started'}))
         return plan
 
     def api(self, path, method='GET'):
@@ -122,18 +126,33 @@ class PlanFlow(unittest.TestCase):
     def show(self, *arguments, **options):
         return saved_plan.run(['tofu', f'-chdir={self.directory}', *arguments], **options)
 
-    def ready(self, wait=None):
-        def waited():
-            self.waits += 1
-            if wait:
-                wait()
-        with contextlib.redirect_stdout(io.StringIO()) as self.out:
-            return runner_apply.ready(self.tmp, MANAGEMENT, self.private, self.event, MAIN,
-                                      self.api, waited, self.lock)
+    def ready(self):
+        # The apply job starts with an empty private directory.
+        (self.private / 'ci.tfplan').unlink(missing_ok=True)
+        with mock.patch.object(runner_apply, 'tofu', return_value=self.show):
+            runner_apply.ready(self.tmp, MANAGEMENT, self.private, self.event, MAIN, self.api)
 
-    def stops(self, message, **options):
+    def stops(self, message):
         with self.assertRaisesRegex((saved_plan.PlanError, ValueError), message):
-            self.ready(**options)
+            self.ready()
+        self.assertFalse((self.private / 'ci-record.json').exists())
+
+    def apply(self):
+        """`homelab-ci.py apply` as the workflow runs it, without a cluster."""
+        self.output = io.StringIO()
+        argv = ['homelab-ci.py', 'apply', '--private', str(self.private)]
+        with mock.patch.multiple(
+                homelab, TF=self.directory, guard_environment=mock.DEFAULT, artifacts=mock.DEFAULT,
+                backend=mock.DEFAULT, management_preflight=mock.Mock(return_value={}),
+                execution_lock=contextlib.nullcontext, guard=mock.Mock(return_value=[])), \
+                mock.patch('runner_catalog.catalog'), mock.patch('runner_catalog.validate_workflows'), \
+                mock.patch.object(sys, 'argv', argv), mock.patch.dict(os.environ), \
+                contextlib.redirect_stdout(self.output), contextlib.redirect_stderr(self.output):
+            # It refuses overrides, and the test runner may have some.
+            for name in [n for n in os.environ if n.startswith(('AWS_ENDPOINT_URL', 'TF_VAR_', 'TOFU_CLI_ARGS'))]:
+                del os.environ[name]
+            self.addCleanup(os.umask, os.umask(0o077))
+            homelab.main()
 
     def test_lists_the_plan_and_removes_the_label(self):
         self.publish()
@@ -143,55 +162,43 @@ class PlanFlow(unittest.TestCase):
         self.assertIn('create `terraform_data.runner`', comment['body'])
         self.assertEqual(self.deleted, ['issues/5/labels/apply'] * 2)
 
-    def test_the_reviewed_file_is_the_one_left_for_the_apply(self):
+    def test_the_apply_takes_the_reviewed_file(self):
         self.publish()
-        reviewed = self.plan().parent / 'ci.tfplan'
         [stored] = (self.tmp / 's3').rglob(f'{MANAGEMENT}/*.tfplan')
-        self.assertTrue(self.ready())
-        self.assertEqual(self.waits, 1)
-        self.assertEqual(reviewed.read_bytes(), stored.read_bytes())
-        self.assertEqual(json.loads((self.private / 'ci-record.json').read_text())['plan'],
-                         runner_apply.sha(stored))
-        self.tofu('apply', '-input=false', str(reviewed))
+        self.ready()
+        self.assertEqual((self.private / 'ci.tfplan').read_bytes(), stored.read_bytes())
+        self.apply()
+        self.assertIn('saved plan applied', self.output.getvalue())
+        self.assertIn('one', self.tofu('state', 'show', 'terraform_data.runner'))
 
-    def test_a_plan_without_changes_neither_waits_nor_applies(self):
+    def test_opentofu_refuses_the_reviewed_file_once_the_state_has_changed(self):
         self.tofu('apply', '-input=false', '-auto-approve')
-        self.publish()
-        self.plan()
-        self.assertFalse(self.ready())
-        self.assertEqual(self.waits, 0)
-
-    def test_a_different_plan_stops(self):
-        self.publish()
         self.configure('two')
-        self.plan()
-        self.stops('Nothing in kubernetes-homelab-management was changed')
-        self.assertIn('Planning again gave a different result', self.out.getvalue())
-        self.assertEqual(self.waits, 0)
-
-    def test_every_approval_check_runs_before_and_after_the_wait(self):
         self.publish()
-        self.plan()
-        changes_ = {
+        # Someone else applies between the review and the label.
+        self.configure('three')
+        self.tofu('apply', '-input=false', '-auto-approve')
+        self.configure('two')
+        self.ready()
+        with self.assertRaisesRegex(ValueError, 'tofu apply'):
+            self.apply()
+        self.assertIn('stale-plan', self.output.getvalue())
+        self.assertIn('three', self.tofu('state', 'show', 'terraform_data.runner'))
+
+    def test_the_approval_is_read_again_before_the_apply(self):
+        self.publish()
+        changed = {
             'new commits': lambda: self.live['head'].update(sha='c' * 40),
             'label was removed': lambda: self.live.update(labels=[]),
             'no longer open': lambda: self.live.update(state='closed'),
             '`main` has moved': lambda: setattr(self, 'main', 'c' * 40),
-            'fork never applies': lambda: self.live['head'].update(repo={'full_name': 'other/repository'}),
-            'Dependabot': lambda: self.live.update(user={'login': 'dependabot[bot]'}),
-            'no longer holds the apply lock': lambda: setattr(self, 'holder', None),
         }
-        for message, change in changes_.items():
-            for during_wait in (False, True):
-                with self.subTest(message=message, during_wait=during_wait):
-                    saved = (json.dumps(self.live), self.main, self.holder)
-                    self.plan()
-                    if during_wait:
-                        self.stops(message, wait=change)
-                    else:
-                        change()
-                        self.stops(message)
-                    self.live, self.main, self.holder = json.loads(saved[0]), saved[1], saved[2]
+        for message, change in changed.items():
+            with self.subTest(message=message):
+                saved = (json.dumps(self.live), self.main)
+                change()
+                self.stops(message)
+                self.live, self.main = json.loads(saved[0]), saved[1]
 
     def test_only_the_label_starts_it(self):
         self.publish()
@@ -199,7 +206,6 @@ class PlanFlow(unittest.TestCase):
         self.stops('Only adding the `apply` label')
 
     def test_without_a_listed_plan_nothing_applies(self):
-        self.plan()
         self.stops('no comment with saved plans')
 
     def test_a_comment_changed_after_the_label_or_for_another_commit_stops(self):
@@ -212,35 +218,7 @@ class PlanFlow(unittest.TestCase):
 
     def test_management_needs_a_listed_plan_for_ci_too(self):
         self.publish(MANAGEMENT)
-        self.plan()
         self.stops('no comment with saved plans')
-
-
-class RunnerWait(unittest.TestCase):
-    ci = runner_apply.homelab_ci()
-
-    def pods(self, *kinds):
-        return json.dumps({'items': [{'metadata': {'name': f'pod-{i}', 'namespace': 'arc-runners',
-                                                   'ownerReferences': [{'kind': kind}]},
-                                      'status': {'phase': 'Running'}} for i, kind in enumerate(kinds)]})
-
-    def wait(self, *answers):
-        clock = [0]
-        with mock.patch.object(self.ci, 'run', side_effect=answers) as run, \
-                contextlib.redirect_stdout(io.StringIO()):
-            runner_apply.wait_for_runners(
-                self.ci, ['kubectl'], MANAGEMENT, seconds=40,
-                sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds), clock=lambda: clock[0])
-        return run.call_count
-
-    def test_waits_for_jobs_and_ignores_listeners(self):
-        busy = self.pods('AutoscalingListener', 'EphemeralRunner')
-        self.assertEqual(self.wait(busy, self.pods('AutoscalingListener')), 2)
-
-    def test_gives_up_with_the_busy_runners(self):
-        busy = self.pods('AutoscalingListener', 'EphemeralRunner')
-        with self.assertRaisesRegex(saved_plan.PlanError, 'still busy.*nothing in.*management.*pod-1'):
-            self.wait(busy, busy, busy, busy)
 
 
 class Selection(unittest.TestCase):
@@ -408,11 +386,17 @@ class Workflows(unittest.TestCase):
         names = [step.get('name', step.get('uses', '')) for step in steps]
         order = ['Stop if the approval is out of date', 'Take the apply lock for the pull request',
                  'Hold application capacity during infrastructure work', 'Guard exact plan and capacity',
-                 'Compare with the reviewed plan and wait for the runners',
+                 'Fetch the reviewed plan',
                  'Apply saved plan and require fresh empty post-plan',
                  "Release only this run's maintenance hold"]
         self.assertEqual([name for name in names if name in order], order)
         by_name = dict(zip(names, steps))
+        # Management needs no worker. The cache runs on the service worker.
+        hold = by_name['Hold application capacity during infrastructure work']
+        self.assertEqual(hold['if'], "inputs.mode == 'apply' || matrix.scope == 'cache'")
+        self.assertIn('if [[ "$PR_MODE" == apply ]]; then hosts=services; fi', hold['run'])
+        # No second plan just before the apply.
+        self.assertEqual(by_name['Guard exact plan and capacity']['if'], "inputs.pr_mode != 'apply'")
         self.assertTrue(by_name["Release only this run's maintenance hold"]['if'].startswith('always()'))
 
 

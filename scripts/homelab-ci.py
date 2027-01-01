@@ -41,7 +41,8 @@ def run(args, data=None):
                    'error while running post render': 'post-render', 'error running post-renderer': 'post-render',
                    'failed to render': 'render', 'connection refused': 'connection-refused',
                    'no such host': 'dns', 'state lock': 'state-lock', 'context canceled': 'canceled',
-                   'cannot patch': 'patch', 'conflict': 'conflict'}
+                   'cannot patch': 'patch', 'conflict': 'conflict',
+                   'saved plan is stale': 'stale-plan'}
         categories = sorted({value for key, value in markers.items() if key in diagnostic})
         known = sorted(name for name in (set(RELEASES) | RETIRED_RELEASES)
                        if f'helm_release.{name}' in diagnostic)
@@ -261,17 +262,6 @@ def enroll_registry(kube, source):
     run(kube + ['apply', '--server-side', '--field-manager=homelab-ci-credentials', '-f', '-'], json.dumps(secret).encode())
 
 
-def require_idle_runners(pods):
-    """Deployments must not interrupt jobs; persistent listeners are not jobs."""
-    for pod in pods:
-        if pod['metadata']['namespace'] != 'arc-runners' or pod.get('status', {}).get('phase') in ('Succeeded', 'Failed'):
-            continue
-        owners = pod['metadata'].get('ownerReferences', [])
-        if len(owners) == 1 and owners[0].get('kind') == 'AutoscalingListener':
-            continue
-        raise ValueError('Wait for assigned/gated runners before updating CI services')
-
-
 def management_preflight(kube):
     """Potential quotas are validated even when workers are powered off."""
     from kueue_capacity import quantity
@@ -373,8 +363,6 @@ def main():
             print('PASS: GitHub App Secret verified or enrolled privately')
             return
         backend()
-        if args.operation == 'apply':
-            require_idle_runners(json.loads(run(kube + ['get', 'pods', '-A', '-o', 'json']))['items'])
         report = preflight(kube) if args.scope == 'cache' else management_preflight(kube)
         command = ['tofu', '-chdir=' + str(TF)]
         plan, receipt = private / 'ci.tfplan', private / 'ci-record.json'

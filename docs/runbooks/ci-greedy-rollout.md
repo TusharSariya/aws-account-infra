@@ -98,7 +98,7 @@ allows the PR application apply before the main-only queue upgrade and also make
 the documented rollback usable. It does not cap dynamic quotas at rollback values.
 
 Roll out using the existing hosted `homelab-ci-admission` management plan and saved
-plan apply, retaining the `prod` environment and existing idle-runner guards. Deploy
+plan apply, retaining the `prod` environment. Deploy
 observation/patch RBAC before starting the new coordinator. Install the coordinator
 package, regenerate its private configuration with `platform/automatic-power/render-config.py`,
 and restart the service (configuration changes already require a restart). Review

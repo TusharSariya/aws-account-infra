@@ -13,11 +13,12 @@ build cache. A pull request applies them before the merge, like other units
 2. **Read the comments**, then add `apply`.
 3. **`apply`** applies the other units, if there are any. A worker reboot runs next, if needed.
 4. **`runner-apply`** applies management, then ci. For each it:
-   - checks the approval, takes the apply lock as `pr/N` and holds the hosts,
-   - plans again and stops if the result differs from the comment,
-   - waits up to 15 minutes for our runners to have no jobs,
-   - checks the approval again and applies the reviewed plan file,
-   - requires an empty plan afterwards, then releases the hosts.
+   - checks the approval and takes the apply lock as `pr/N`,
+   - for ci, holds the service worker, where the cache runs. Management needs no worker,
+   - checks the approval again and fetches the listed plan file and its checksum,
+   - applies that file with `homelab-ci.py apply`, which checks capacity and requires an
+     empty plan afterwards. There is no second plan before it: OpenTofu refuses a saved
+     plan whose state has changed.
 5. **Acceptance**, then `apply-gate`, then auto-merge. Auto-merge needs both `apply` and
    `runner-apply` to have done their part.
 
@@ -27,18 +28,32 @@ Its jobs run outside the cluster: on hosted runners, or on the operator Mac when
 A fork or a Dependabot pull request never applies. A Dependabot pull request that touches a
 watched path therefore cannot merge. Make the same change in a pull request of your own.
 
+## Running jobs during an apply
+
+Nothing waits for the runners.
+
+| What changes | What happens to jobs |
+| --- | --- |
+| A runner size's settings | ARC makes a new runner set. A runner with a job keeps the old image until the job ends. Runners without one are replaced, and new jobs get the new image. This is the default `updateStrategy: immediate` of ARC 0.14.2. Do not set `eventual`. |
+| A runner size is removed or renamed | The guard refuses both. By hand, ARC would let running jobs end, and jobs that ask for the old name would stay queued. |
+| Kueue controller restarts | Running Pods are not touched. New queued Pods are refused until it is back, and ARC tries again. |
+| A lower quota | Nothing is evicted. It only stops new admissions. |
+| Nexus restarts | Downloads fall back to the origin. A step can still fail if Nexus goes away while it is reading from it: a dependency archive restore, or a `docker buildx` build that is fetching cached layers. Run the job again. |
+
 ## When it stops
 
 The pull request keeps the lock and cannot merge. Nothing is rolled back. The hosts are
 released, also after a cancelled run. If a runner died before it could release them, see
 [manual server sleep](manual-server-sleep.md) and the hold leases in `homelab-platform`.
 
+The failed step names the unit. Management runs first, so a failure in ci leaves management
+applied.
+
 | Where it stopped | What is applied | What to do |
 | --- | --- | --- |
-| Runners still busy | Nothing in the unit named in the error | Let the jobs finish, then remove and add `apply` |
-| Planning again differs | Nothing in that unit | Plan again, read, add `apply` |
-| Management failed | Maybe part of management | Fix or undo |
-| ci failed | Management, maybe part of ci | Fix or undo |
+| Before the apply step | Nothing in that unit | Plan again, read, add `apply` |
+| `stale-plan` in the apply step | Nothing in that unit. The state changed after the plan | Plan again, read, add `apply` |
+| Another failure in the apply step | Maybe part of that unit | Fix or undo |
 
 **Plan again** after anything was applied: the listed plans are stale. Push a commit, or
 re-run all jobs of the newest push run of `tofu-apply`. Then add `apply`.

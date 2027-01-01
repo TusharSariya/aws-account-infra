@@ -54,15 +54,6 @@ def test_management_plan_rejects_unknown_or_reduced_worker_storage(scratch):
         ci.management_preflight(['kubectl'])
 
 
-def test_apply_idle_guard_ignores_listeners_but_rejects_running_and_gated_jobs():
-    ci.require_idle_runners([pod('AutoscalingListener'), pod('EphemeralRunner', 'Succeeded')])
-    for phase in ('Running', 'Pending'):
-        with pytest.raises(ValueError, match='runners'):
-            ci.require_idle_runners([pod('EphemeralRunner', phase)])
-    with pytest.raises(ValueError, match='runners'):
-        ci.require_idle_runners([pod('UnknownOwner')])
-
-
 def test_existing_arc_identity_is_verified_without_mutation():
     import base64
     data = {key: base64.b64encode(value.encode()).decode() for key, value in {
