@@ -70,9 +70,9 @@ failure. The record of the hold is kept in private S3, because each job has a ne
 run on GitHub's runners.
 
 **Some changes stop for the owner.** These are states that only the owner applies, and any plan
-that changes the pipeline's AWS roles, their trust policy or the state bucket. The run stops
-before that state, and the owner applies it by hand. The next run finds no changes there and
-continues.
+that changes what CI needs to sign in and keep state ([ADR 00001](00001-cloud.md)). The run
+stops before that state, and the owner applies it by hand. The next run finds no changes there
+and continues.
 
 **One required check.** It passes when no state or module was touched, or when every selected
 state was applied and every changed module was released. A state that the pull request applied
