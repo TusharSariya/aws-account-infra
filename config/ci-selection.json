@@ -111,6 +111,8 @@
     ".github/actions/**",
     "scripts/runner_catalog.py",
     "scripts/tests/test_ci_executor_routing.py",
+    "scripts/apply_lock.py",
+    "scripts/tests/test_apply_lock_workflows.py",
     "scripts/gemini-legacy-image-smoke.*",
     "scripts/gemini-recovery-ledger.*",
     "scripts/gemini-physical-storage-canary.py",

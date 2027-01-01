@@ -1,0 +1,50 @@
+name: Apply lock
+description: Take or free the apply lock for a run started by hand (docs/runbooks/apply-lock.md)
+inputs:
+  command:
+    description: take or free. Both act only for this run.
+    required: true
+  role-arn:
+    description: The apply role. The job needs environment prod and id-token write.
+    required: true
+  state:
+    description: The state in deploy-units.json that the job applies, if any
+    default: ''
+runs:
+  using: composite
+  steps:
+    # The credentials stay inside this step, so they replace none that the job
+    # uses, and can touch only the lock row. Each call signs in again, because a
+    # session lasts less than some runs.
+    - shell: bash
+      env:
+        COMMAND: ${{ inputs.command }}
+        ROLE_ARN: ${{ inputs.role-arn }}
+        STATE: ${{ inputs.state }}
+        GH_TOKEN: ${{ github.token }}
+        POLICY: >-
+          {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+          "Action":["dynamodb:GetItem","dynamodb:PutItem","dynamodb:UpdateItem","dynamodb:DeleteItem"],
+          "Resource":"arn:aws:dynamodb:us-east-1:*:table/tofu-locks",
+          "Condition":{"ForAllValues:StringEquals":{"dynamodb:LeadingKeys":"pipeline/apply"}}}]}
+      run: |
+        set -euo pipefail
+        umask 077
+        token=$(mktemp "$RUNNER_TEMP/apply-lock.XXXXXXXX")
+        trap 'rm -f -- "$token"' EXIT
+        curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+          "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" |
+          python3 -c 'import json, sys; print(json.load(sys.stdin)["value"], end="")' > "$token"
+        unset AWS_PROFILE
+        credentials=$(aws sts assume-role-with-web-identity --region us-east-1 \
+          --role-arn "$ROLE_ARN" --role-session-name "apply-lock-$GITHUB_RUN_ID" \
+          --web-identity-token "file://$token" --duration-seconds 900 --policy "$POLICY" \
+          --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+        read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN <<< "$credentials"
+        export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+        lock="$GITHUB_ACTION_PATH/../../../scripts/apply_lock.py"
+        case "$COMMAND" in
+          take) python3 "$lock" take --run "$GITHUB_RUN_ID" --sha "$GITHUB_SHA" ${STATE:+"$STATE"} ;;
+          free) python3 "$lock" free --run "$GITHUB_RUN_ID" ;;
+          *) echo "::error::command must be take or free"; exit 1 ;;
+        esac

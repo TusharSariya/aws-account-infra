@@ -142,6 +142,12 @@ jobs:
           password: ${{ secrets.NEXUS_BUILD_CACHE_PASSWORD }}
         if: ${{ success() }}
   admission:
+    permissions:
+      contents: read
+      id-token: write
+      # To see whether the holder of the apply lock has finished.
+      actions: read
+      pull-requests: read
     strategy:
       max-parallel: 1
       matrix:
@@ -230,6 +236,16 @@ jobs:
           uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py setup --scope "${{ matrix.scope }}"
           tofu -chdir=live/kubernetes/${{ matrix.root }} init -input=false -lockfile=readonly
           tofu -chdir=live/kubernetes/${{ matrix.root }} validate
+      # Both scopes take it under the same run, and the unlock job frees it, so it
+      # is held between them. A dispatched plan only holds capacity and skips it.
+      - name: Take the apply lock
+        id: lock
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'apply'
+        uses: ./.github/actions/apply-lock
+        with:
+          command: take
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}
+          state: kubernetes-homelab-${{ matrix.scope == 'cache' && 'ci' || 'management' }}
       - name: Hold application capacity during infrastructure work
         if: inputs.mode == 'apply' || matrix.scope == 'cache'
         env:
@@ -290,3 +306,23 @@ jobs:
         env:
           PRIVATE: ${{ steps.private.outputs.path }}
         run: rm -rf -- "$PRIVATE"
+  unlock:
+    permissions:
+      contents: read
+      id-token: write
+    needs: admission
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'apply' && github.ref == 'refs/heads/main'
+    # Must not depend on ARC, like the jobs that take the lock.
+    runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
+    environment: prod
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Free the apply lock
+        if: always()
+        uses: ./.github/actions/apply-lock
+        with:
+          command: free
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}

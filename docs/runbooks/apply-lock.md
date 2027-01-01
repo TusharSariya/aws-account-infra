@@ -55,8 +55,10 @@ APPLY_PR=123 ./scripts/infra.sh aws-staging-account apply
 
 ## Release the lock by hand
 
-For emergencies, and only by the owner. It removes the record of what is live but maybe
-not in `main`, so compare those states first.
+For emergencies, and only by the owner. **Nothing passes a held lock**: no workflow and no
+mode, a rollback included. If something must run while another holder has the lock, the
+owner releases it by hand first. That removes the record of what is live but maybe not in
+`main`, so compare those states first.
 
 ```bash
 AWS_PROFILE=admin python3 scripts/apply_lock.py show
@@ -64,44 +66,61 @@ AWS_PROFILE=admin python3 scripts/apply_lock.py force-release pr/123 --reason "w
 ```
 
 It removes the lock only if the holder is still the one you name, and prints what it
-removed. Comment that output on the pull request.
+removed. Comment that output on the pull request. If the holder is a run (`run/123`), cancel
+that run first.
 
 ## Old workflow runs
 
 A re-run uses the workflow file from its own commit, so a run made before the lock does
-not take it.
+not take it. GitHub allows a re-run for 30 days after the first run.
 
-- Runs made after [#640](https://github.com/TusharSariya/aws-account-infra/pull/640) check
-  that `main` has not moved. Merging the lock moves `main`, so their apply stops.
-- Runs made before #640 have no check. **The code cannot stop them.** GitHub allows a re-run
-  for 30 days after the first run, so until then do not re-run an old `tofu-apply` run.
-  Deleting those runs removes the risk sooner.
+- `tofu-apply` runs made after [#640](https://github.com/TusharSariya/aws-account-infra/pull/640)
+  check that `main` has not moved. Merging the lock moved `main`, so their apply stops.
+- `tofu-apply` runs made before #640 have no check. **The code cannot stop them.** Do not
+  re-run them. Deleting those runs removes the risk sooner.
+- Runs of the workflows below made before they took the lock have no check either. Do not
+  re-run them. Start a new run instead.
 
 ## Workflows started by hand
 
-These fifteen share the `tofu-apply` queue. None of them takes the lock yet. The queue
-stops them running during an apply job, but not between a pull request's apply and merge.
+These share the `tofu-apply` queue. A run that changes something takes the lock as
+`run/<id>` before the first change, waking and holding hosts included, and frees it when
+the run ends, also after a failure or cancellation. It stops if a pull request or another
+run holds the lock. If a run dies without freeing it, the next apply sees that the run has
+finished and takes over.
 
-`apply_lock.py take --run "$GITHUB_RUN_ID"` and `free --run "$GITHUB_RUN_ID"` are ready for
-them. A run that dies keeps the lock until the next apply sees that it has finished.
+The [`apply-lock` action](../../.github/actions/apply-lock/action.yml) does both. It signs
+in with the apply role, limited to the lock row, and keeps those credentials to itself.
 
-| Workflow | What it changes | Follow-up |
+| Workflow | What it changes | Takes the lock |
 | --- | --- | --- |
-| `gemini-storage-rollout` | Applies or refreshes the `homelab-recovery` state | Must take it, first |
-| `homelab-ci-admission` | Applies the `homelab-management` and `homelab-ci` states | Must take it on dispatched apply |
-| `retained-power-deploy` | Deploys the power coordinator. Pull requests also apply its freeze RBAC | Must take it on dispatch. The pull request job needs its own decision |
-| `homelab-worker-maintenance` | Reboots a worker | Must take it on dispatch. When `tofu-apply` calls it, the pull request already holds it |
-| `homelab-quota-acceptance` | Test fixtures, then reboots a worker | Must take it |
-| `homelab-capacity-host` | Installs the exporter and its credential on a Proxmox host | Must take it |
-| `gemini-portable-cutover` | Freezes, moves and rolls back Studio workloads | Must take it, except `preflight` and `status`. Decide first whether `rollback` may pass a held lock |
-| `portal-requests` | Changes memory requests of running workloads | Must take it on `apply` and `rollback` |
-| `gemini-credentials` | Writes Studio runtime Secrets | Should take it on `apply` |
-| `gemini-release-secrets` | Creates and rotates Studio release Secrets | Should take it on `apply` |
-| `gemini-recovery-ledger-init` | Creates the first recovery ledger | Should take it on `apply` |
-| `gemini-legacy-image-smoke` | A temporary, isolated test | Not needed: leaves nothing behind |
-| `gemini-physical-database-canary` | A temporary read-only proof | Not needed: changes no data or state |
-| `gemini-physical-storage-canary` | A temporary canary | Not needed: leaves nothing behind |
-| `kueue-physical-headroom` | A disposable measurement on a frozen worker | Not needed: leaves nothing behind |
+| `gemini-storage-rollout` | Applies or refreshes the `homelab-recovery` state | `apply`, `refresh-apply` |
+| `homelab-ci-admission` | Applies the `homelab-management` and `homelab-ci` states | Dispatched `apply`. The `unlock` job frees it |
+| `retained-power-deploy` | Applies freeze RBAC and deploys the power coordinator | Every dispatch. Pull requests only run the tests |
+| `homelab-worker-maintenance` | Reboots a worker | On dispatch. When `tofu-apply` calls it, the pull request holds it |
+| `homelab-quota-acceptance` | Test fixtures, then reboots a worker | Always, `resume_verify` included |
+| `homelab-capacity-host` | Installs the exporter and its credential on a Proxmox host | Always |
+| `gemini-portable-cutover` | Freezes, moves and rolls back Studio workloads | All except `preflight` and `status` |
+| `portal-requests` | Changes memory requests of running workloads | `apply`, `rollback` |
+| `gemini-credentials` | Writes Studio runtime Secrets | `apply` |
+| `gemini-release-secrets` | Creates and rotates Studio release Secrets | `apply` |
+| `gemini-recovery-ledger-init` | Creates the first recovery ledger | `apply` |
 
-The acceptance job in `tofu-apply` also runs without the `apply` label and does not take the
-lock. It only makes temporary test fixtures.
+A dispatched `homelab-ci-admission` plan holds capacity while it plans, and does not take
+the lock.
+
+These do not take it:
+
+| Workflow | Why |
+| --- | --- |
+| `gemini-legacy-image-smoke` | A temporary, isolated test that leaves nothing behind |
+| `gemini-physical-database-canary` | A temporary read-only proof that changes no data or state |
+| `gemini-physical-storage-canary` | A temporary canary that leaves nothing behind |
+| `kueue-physical-headroom` | A disposable measurement that leaves nothing behind |
+
+A new workflow in the queue fails
+[`test_apply_lock_workflows.py`](../../scripts/tests/test_apply_lock_workflows.py) until it
+takes the lock or is listed there with a reason.
+
+Pull requests do not take the lock for acceptance tests or for plans. The acceptance job in
+`tofu-apply` runs without the `apply` label and makes temporary test fixtures.

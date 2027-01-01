@@ -173,13 +173,17 @@ def test_fresh_observation_blocks_arming_on_drift(monkeypatch):
     assert holds == ["acquire"]
 
 
+def ledger_step(job):
+    return next(step for step in job["steps"] if step.get("name") == "Review or initialize the first finite ledger")
+
+
 def test_workflow_uses_environment_protection_and_only_sanitized_inputs():
     workflow = yaml.safe_load((ROOT / ".github/workflows/gemini-recovery-ledger-init.yml").read_text())
     assert set(workflow[True]) == {"workflow_dispatch"}
     job = workflow["jobs"]["ledger"]
     assert job["environment"] == "prod" and "'refs/heads/main'" in job["if"]
     assert job["concurrency"] == {"group": "tofu-apply", "cancel-in-progress": False}
-    step = job["steps"][-1]
+    step = ledger_step(job)
     assert step["env"]["RECOVERY_BUDGET"] == "${{ secrets.GEMINI_RECOVERY_BUDGET_PLAN }}"
     assert step["run"].index("unset RECOVERY_BUDGET") < step["run"].index("python scripts/gemini-recovery-ledger.py")
     assert "${{ inputs." not in step["run"]
@@ -310,7 +314,7 @@ def test_disabled_ledger_observation_uses_shared_template_guard(tmp_path, monkey
 @pytest.mark.parametrize("operation", ["plan", "apply"])
 def test_workflow_prepares_empty_workspace_before_delivering_budget(tmp_path, operation):
     workflow = yaml.safe_load((ROOT / ".github/workflows/gemini-recovery-ledger-init.yml").read_text())
-    script = workflow["jobs"]["ledger"]["steps"][-1]["run"]
+    script = ledger_step(workflow["jobs"]["ledger"])["run"]
     budget = json.dumps(VALID, indent=2)
     talos_fixture = "isolated fake Talos input\n"
     (tmp_path / "identity.json").write_text(json.dumps({

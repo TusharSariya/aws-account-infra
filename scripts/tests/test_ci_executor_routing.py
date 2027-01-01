@@ -35,6 +35,8 @@ CIRCULAR = {
     ('gemini-physical-storage-canary', 'registry'),
     # Mutate the cluster, nodes or admission path that ARC runners depend on.
     ('homelab-ci-admission', 'admission'),
+    # Frees the admission apply's lock, which must work when ARC does not.
+    ('homelab-ci-admission', 'unlock'),
     ('homelab-worker-maintenance', '*'),
     ('homelab-capacity-host', '*'),
     # Prove Kueue independently of the production runner admission path.

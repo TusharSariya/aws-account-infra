@@ -18,6 +18,12 @@ permissions:
 
 jobs:
   rollout:
+    permissions:
+      contents: read
+      id-token: write
+      # To see whether the holder of the apply lock has finished.
+      actions: read
+      pull-requests: read
     if: github.ref == 'refs/heads/main' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[vars.CI_EXECUTOR || 'github-hosted'] }}
     environment: prod
@@ -29,15 +35,26 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/talos-runner-setup
+        with:
+          aws: 'true'
       - uses: ./.github/actions/setup-opentofu
         with:
           tofu_version: 1.11.5
           tofu_wrapper: false
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
-          # Both refresh modes use the read-only provider role with state write access.
-          role-to-assume: ${{ inputs.mode == 'apply' && vars.TOFU_APPLY_ROLE_ARN || vars.TOFU_PLAN_ROLE_ARN }}
+          # The two modes that write state use the apply role. The plan role cannot.
+          role-to-assume: ${{ (inputs.mode == 'apply' || inputs.mode == 'refresh-apply') && vars.TOFU_APPLY_ROLE_ARN || vars.TOFU_PLAN_ROLE_ARN }}
           aws-region: us-east-1
+      # Before anything changes, and freed when the run ends (docs/runbooks/apply-lock.md).
+      - name: Take the apply lock
+        id: lock
+        if: inputs.mode == 'apply' || inputs.mode == 'refresh-apply'
+        uses: ./.github/actions/apply-lock
+        with:
+          command: take
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}
+          state: aws-staging-homelab-recovery
       - name: Review or apply the recovery plan
         shell: bash
         env:
@@ -53,3 +70,9 @@ jobs:
             --directory live/aws/staging/workloads/homelab-recovery \
             --var-file "$GITHUB_WORKSPACE/config/environments/aws/staging/homelab-recovery.tfvars" \
             | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Free the apply lock
+        if: always() && steps.lock.outcome != 'skipped'
+        uses: ./.github/actions/apply-lock
+        with:
+          command: free
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}

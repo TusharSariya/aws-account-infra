@@ -54,6 +54,9 @@ and the enrolled `gemini-sync` leaf.
 | `portable-writer` | `GEMINI_PORTABLE_WRITER_CREDENTIAL_BUNDLE` | `gemini-portable-backup-writer` |
 | `portable-verifier` | `GEMINI_PORTABLE_VERIFIER_CREDENTIAL_BUNDLE` | `gemini-portable-backup-verifier` |
 
+In both delivery workflows below, `apply` takes the [apply lock](apply-lock.md) and stops
+while anyone else holds it.
+
 From `main`, dispatch **Gemini runtime credentials** with `plan` for the selected
 target and review the redacted server dry run. Dispatch `apply` through the same
 production approval gate. Apply repeats the dry run and uses the same in-memory
@@ -658,6 +661,9 @@ back. It is off. Every mutating operation needs `enabled: true` and a fresh `id`
 in ConfigMap `homelab-platform/gemini-portable-cutover`. Rerunning an operation
 resumes it. A red run is never success: `WAITING` names the next human step, and
 `STOPPED` keeps every hold and fence. `operation=status` prints the stage.
+Every operation except `preflight` and `status` takes the [apply lock](apply-lock.md),
+`rollback` too. If a pull request holds it, the run stops before changing anything, and
+only the owner can release it. The lock is free again between operations.
 
 Protected secrets in `prod`: `GEMINI_STUDIO_RELEASE_RECEIPT` (the build's
 `studio-release.json`), `GEMINI_CUTOVER_PUBLICATION`, and, only for a late
