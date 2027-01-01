@@ -61,6 +61,7 @@ jobs:
           python3 -m py_compile scripts/homelab-*.py scripts/proxmox-*.py
           python3 -m unittest discover -s scripts/tests -p "test_proxmox_access.py"
           python3 -m unittest discover -s scripts/tests -p "test_deploy_units.py"
+          python3 -m unittest discover -b -s scripts/tests -p "test_apply_lock.py"
           PYTHONPATH=scripts python3 -m unittest discover -s scripts/tests -p test_ci_relevant_changes.py
           PYTHONPATH=scripts python3 -m unittest discover -s scripts/tests -p test_dependency_cache.py
           PYTHONPATH=scripts python3 -m unittest discover -s scripts/tests -p test_ci_optimization.py

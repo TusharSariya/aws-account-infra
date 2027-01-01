@@ -28,5 +28,24 @@ case "$SUBCOMMAND" in
     ;;
 esac
 
+# Anything that changes state takes the apply lock first, in the name of a pull
+# request. See docs/runbooks/apply-lock.md.
+# The arguments now start with the subcommand, so $2 is `rm` in `state rm`.
+case "$SUBCOMMAND ${2:-}" in
+  "state list" | "state show" | "state pull") CHANGES=false ;;
+  "workspace list" | "workspace show" | "workspace select") CHANGES=false ;;
+  apply\ * | destroy\ * | import\ * | refresh\ * | taint\ * | untaint\ * | state\ * | workspace\ *) CHANGES=true ;;
+  *) CHANGES=false ;;
+esac
+if [[ "$CHANGES" == true ]]; then
+  if [[ ! "${APPLY_PR:-}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "error: '$SUBCOMMAND' takes the apply lock. Set APPLY_PR to the number of the open pull request being applied:" >&2
+    echo "  APPLY_PR=123 $0 $UNIT_ID $SUBCOMMAND" >&2
+    exit 2
+  fi
+  AWS_PROFILE="${AWS_PROFILE:-admin}" python3 "$REPO_ROOT/scripts/apply_lock.py" take \
+    --pr "$APPLY_PR" --sha "$(git -C "$REPO_ROOT" rev-parse HEAD)" "$UNIT_ID"
+fi
+
 cd "$REPO_ROOT/$UNIT_PATH"
 exec tofu "$@"

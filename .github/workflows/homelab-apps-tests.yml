@@ -107,6 +107,7 @@ jobs:
           uv run --with PyYAML==6.0.3 --with pytest python -m pytest -q scripts/tests/test_gemini_studio.py scripts/tests/test_argocd_release.py scripts/tests/test_gemini_fullbackup_fill.py scripts/tests/test_gemini_cutover.py
           python3 -m unittest discover -s scripts/tests -p test_gemini_inventory.py
           python3 -m unittest discover -s scripts/tests -p test_deploy_units.py
+          python3 -m unittest discover -b -s scripts/tests -p test_apply_lock.py
           tofu -chdir=live/kubernetes/homelab init -backend=false -input=false -lockfile=readonly
           tofu -chdir=live/kubernetes/homelab validate
           echo apps-charts >> "$RUNNER_TEMP/apps-ran"

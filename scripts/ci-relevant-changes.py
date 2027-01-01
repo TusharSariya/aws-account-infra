@@ -200,18 +200,61 @@ def sdk_required(paths):
     )
 
 
-def selection(paths):
+def load_script(name):
     spec = importlib.util.spec_from_file_location(
-        "deploy_units", ROOT / "scripts/deploy-units.py"
+        name.replace("-", "_"), ROOT / f"scripts/{name}.py"
     )
-    deploy = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(deploy)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def held_states(event, paths, lock=None):
+    """States this pull request has applied, from the apply lock.
+
+    If the lock cannot be read, only a pull request that never touched a state
+    goes on. History counts, so a full revert is not mistaken for one.
+    """
+    lock = lock or load_script("apply_lock")
+    pr = event["pull_request"]
+    try:
+        row = lock.read()
+    except lock.LockError as error:
+        history = subprocess.check_output(
+            ["git", "log", "--format=", "--name-only", "--no-renames",
+             f"{pr['base']['sha']}..{pr['head']['sha']}", "--"],
+            cwd=ROOT, text=True,
+        ).split()
+        deploy = load_script("deploy-units")
+        if deploy.select_units(paths + history, deploy.load_units()):
+            raise SystemExit(f"::error::{error}") from None
+        print("::warning::Could not read the apply lock. No state is touched here.")
+        return []
+    if row is None or row["holder"] != f"pr/{pr['number']}":
+        return []
+    return row["states"]
+
+
+def selection(paths, held=()):
+    deploy = load_script("deploy-units")
     units = deploy.ordered(deploy.load_units())
-    selected = (
+    unknown = set(held) - {u["id"] for u in units}
+    if unknown:
+        raise ValueError(
+            "The apply lock lists states missing from deploy-units.json: "
+            + ", ".join(sorted(unknown))
+        )
+    changed = (
         [u for u in units if u["ci"]]
         if paths is None
         else deploy.select_units(paths, units)
     )
+    # Applied states are planned until the lock is freed, even if the pull
+    # request no longer changes them. CI cannot plan the ones it never applies.
+    for unit in units:
+        if unit["id"] in held and not unit["ci"]:
+            print("::warning::Applied by hand and not planned by CI: " + unit["id"])
+    selected = [u for u in units if u in changed or (u["ci"] and u["id"] in held)]
     for unit in selected:
         if unit["cloud"] != "aws" and (unit["cloud"], unit["id"]) not in {
             ("supabase", "supabase-backstage"),
@@ -264,6 +307,8 @@ def selection(paths):
         "aws_units": [u for u in selected if u["cloud"] == "aws"],
         "images": ecr_images(paths),
         "sdk_required": str(sdk_required(paths)).lower(),
+        # Every change to an applied state was reverted.
+        "undo": str(bool(held) and not changed).lower(),
     }
 
 
@@ -273,7 +318,11 @@ def main():
     paths = changed_paths(event, os.environ["GITHUB_EVENT_NAME"])
     print("paths: ")
     print(paths)
-    values = selection(paths)
+    held = []
+    # Only the OpenTofu workflows read the lock. The others have no AWS access.
+    if os.environ.get("APPLY_LOCK") == "read":
+        held = held_states(event, paths)
+    values = selection(paths, held)
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         output.writelines(
             key
