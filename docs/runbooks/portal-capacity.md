@@ -102,6 +102,7 @@ exactly the changes above. Apply during a quiet period with both existing
 Applications healthy, then repeat plan and check time series continuity.
 Prometheus uses Recreate, so allow a brief scrape gap. Roll back the same
 three fields through the rollback operation on a failed acceptance test.
+Apply and rollback take the [apply lock](apply-lock.md) and stop while anyone else holds it.
 Do not reduce requests on the API server, power coordinator or workloads
 already near their request to manufacture scheduling capacity.
 

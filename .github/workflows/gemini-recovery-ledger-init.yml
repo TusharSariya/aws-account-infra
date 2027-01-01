@@ -29,6 +29,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      # To see whether the holder of the apply lock has finished.
+      actions: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -51,6 +54,14 @@ jobs:
       - if: runner.environment == 'github-hosted'
         run: sudo tailscale set --accept-routes=true --accept-dns=false
       - run: uv run scripts/talos-ci.py setup --acceptance --checks-only
+      # Before anything changes, and freed when the run ends (docs/runbooks/apply-lock.md).
+      - name: Take the apply lock
+        id: lock
+        if: inputs.operation != 'plan'
+        uses: ./.github/actions/apply-lock
+        with:
+          command: take
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}
       - name: Review or initialize the first finite ledger
         env:
           TALOS_SECRETS_B64: ${{ secrets.TALOS_SECRETS_B64 }}
@@ -81,3 +92,9 @@ jobs:
             --run "$RUN_ID" --revision "$GITHUB_SHA" --reviewed-digest "$REVIEWED_DIGEST" \
             --kubeconfig "$private/kubeconfig" \
             --kubectl "$private/kubectl" --budget "$private/budget.json"
+      - name: Free the apply lock
+        if: always() && steps.lock.outcome != 'skipped'
+        uses: ./.github/actions/apply-lock
+        with:
+          command: free
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}

@@ -228,6 +228,8 @@ References: [Globe Suite partner listing](https://partners.smartthings.com/partn
 Use `retained-power-deploy` on `main`, with confirmation `retained-power`, after
 reconciling the management chart using the existing `homelab-ci-admission` apply
 workflow. That chart grants the coordinator its namespace-scoped freeze-ack permission.
+The run also applies the freeze RBAC before deploying. A pull request only runs the tests.
+The run holds the [apply lock](apply-lock.md) and stops while anyone else holds it.
 The deployment job wakes both hosts, waits for acknowledged CI freezes, transfers
 checksummed reviewed Python sources, updates both fixed Proxmox helpers, and verifies
 all installed hashes before releasing the freeze. No config, token or journal is

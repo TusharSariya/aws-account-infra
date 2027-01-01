@@ -18,6 +18,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   proof:
+    permissions:
+      contents: read
+      id-token: write
+      # To see whether the holder of the apply lock has finished.
+      actions: read
+      pull-requests: read
     if: github.ref == 'refs/heads/main'
     # Circular maintenance: the macOS operator runner when vars.CI_OPERATOR == 'mac', else hosted.
     runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
@@ -47,6 +53,13 @@ jobs:
       - name: Require the operator Mac's existing tailnet session
         if: runner.os == 'macOS'
         run: tailscale status --json | python3 -c 'import json,sys; state = json.load(sys.stdin)["BackendState"]; assert state == "Running", "tailscale BackendState is " + state'
+      # Before anything changes, and freed when the run ends (docs/runbooks/apply-lock.md).
+      - name: Take the apply lock
+        id: lock
+        uses: ./.github/actions/apply-lock
+        with:
+          command: take
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}
       - name: Prepare bounded fixtures and prove application isolation
         if: inputs.resume_verify == false
         uses: ./.github/actions/talos-check
@@ -76,3 +89,9 @@ jobs:
             test -n "$result"
             test "$result" != 0.0.0.0
           done
+      - name: Free the apply lock
+        if: always() && steps.lock.outcome != 'skipped'
+        uses: ./.github/actions/apply-lock
+        with:
+          command: free
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}

@@ -10,6 +10,7 @@ attempts before approving the plan.
 
 Run `plan` with a fresh 32-character lowercase hexadecimal `run_id`. Review
 the digest, then run `apply` for the same revision and run ID with that digest.
+`apply` takes the [apply lock](apply-lock.md) and stops while anyone else holds it.
 If the config, retained claims, active release, worker, or serving ownership
 changes, review a new plan. Wait for a fresh zero-work gateway observation.
 

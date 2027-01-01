@@ -1,6 +1,6 @@
 # Explicit live quota acceptance
 
-After the packaging stage is deployed, AI is intentionally off and both capacity collectors are healthy, dispatch `homelab-quota-acceptance` on `main` with confirmation `verify-disposable-quotas-and-reboot`. The protected `prod` workflow serializes with infrastructure applies. It reboots the worker and temporarily interrupts Pi-hole. Routine deployment never invokes this maintenance workflow.
+After the packaging stage is deployed, AI is intentionally off and both capacity collectors are healthy, dispatch `homelab-quota-acceptance` on `main` with confirmation `verify-disposable-quotas-and-reboot`. The protected `prod` workflow serializes with infrastructure applies and holds the [apply lock](runbooks/apply-lock.md) for the whole run. It reboots the worker and temporarily interrupts Pi-hole. Routine deployment never invokes this maintenance workflow.
 
 Helm publishes separate administrator and consumer Job templates. The administrator has access only to the existing worker storage mount; the consumer has no host mount, token, secret or quota capability and runs in a Pod user namespace. Two fixed disposable project directories, `ai-quota-proof-first` and `ai-quota-proof-neighbor`, use reserved IDs 31990 and 31991 and 2 MiB hard limits. Their retained PV/PVC metadata and empty directories remain available for later explicit tests. Application data is outside the fixture set.
 

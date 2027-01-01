@@ -21,6 +21,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   worker-reboot:
+    permissions:
+      contents: read
+      id-token: write
+      # To see whether the holder of the apply lock has finished.
+      actions: read
+      pull-requests: read
     if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     # Circular maintenance: the macOS operator runner when vars.CI_OPERATOR == 'mac', else hosted.
     runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
@@ -50,8 +56,23 @@ jobs:
       - name: Require the operator Mac's existing tailnet session
         if: runner.os == 'macOS'
         run: tailscale status --json | python3 -c 'import json,sys; state = json.load(sys.stdin)["BackendState"]; assert state == "Running", "tailscale BackendState is " + state'
+      # When tofu-apply calls this, the pull request already holds the lock. A
+      # called workflow sees the event of its caller.
+      - name: Take the apply lock
+        id: lock
+        if: github.event_name != 'pull_request'
+        uses: ./.github/actions/apply-lock
+        with:
+          command: take
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}
       - uses: ./.github/actions/talos-check
         with:
           operation: worker-reboot
           reboot-approved: 'true'
           secrets-b64: ${{ secrets.TALOS_SECRETS_B64 }}
+      - name: Free the apply lock
+        if: always() && steps.lock.outcome != 'skipped'
+        uses: ./.github/actions/apply-lock
+        with:
+          command: free
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}

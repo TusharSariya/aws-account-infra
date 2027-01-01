@@ -15,6 +15,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   reconcile:
+    permissions:
+      contents: read
+      id-token: write
+      # To see whether the holder of the apply lock has finished.
+      actions: read
+      pull-requests: read
     if: github.ref == 'refs/heads/main'
     runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
     timeout-minutes: 25
@@ -41,6 +47,14 @@ jobs:
       - if: runner.environment == 'github-hosted'
         run: sudo tailscale set --accept-routes=true --accept-dns=false
       - run: uv run scripts/talos-ci.py setup --acceptance --checks-only
+      # Before anything changes, and freed when the run ends (docs/runbooks/apply-lock.md).
+      - name: Take the apply lock
+        id: lock
+        if: inputs.operation != 'plan'
+        uses: ./.github/actions/apply-lock
+        with:
+          command: take
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}
       - name: Reconcile approved memory requests only
         env:
           TALOS_SECRETS_B64: ${{ secrets.TALOS_SECRETS_B64 }}
@@ -56,3 +70,9 @@ jobs:
           export KUBECONFIG="$private/kubeconfig"
           export KUBECTL="$HOME/.cache/aws-account-infra/talos/kubectl-v1.36.3"
           python3 kubernetes/platform/main/portal_requests.py "$OPERATION"
+      - name: Free the apply lock
+        if: always() && steps.lock.outcome != 'skipped'
+        uses: ./.github/actions/apply-lock
+        with:
+          command: free
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}
