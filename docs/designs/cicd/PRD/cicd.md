@@ -61,12 +61,12 @@ AWS is the main cloud today. GCP and Azure are planned.
     that others can read.
 14. **Cost.** Close to zero.
 15. **Only what was touched.** A pull request plans and applies only the states whose
-    folders it changes. GitHub's own filters decide what starts, not a job that runs
-    every time.
+    files it changes, including shared files they use, and the states that depend on them.
+    GitHub's own filters decide what starts, not a job that runs every time.
 16. **Choice of runner.** Each state can run on our runners or on GitHub's. Work that our
     runners depend on always uses GitHub's. The rest prefers ours and can be moved to
     GitHub's for one pull request.
-17. **Versioned sharing.** Code shared by several states has versions. A new version
+17. **Versioned modules.** Modules shared by several states have versions. A new version
     reaches a state only through a pull request for that state, and can be tried from an
     open pull request before it is released.
 
@@ -108,4 +108,4 @@ Other requirements have not been checked yet.
 - [ADR 00007: pipeline flow](../ADR/00007-pipeline-flow.md)
 - [ADR 00008: recovery](../ADR/00008-recovery.md)
 - [ADR 00009: OpenTofu folders, workflows and runners](../ADR/00009-opentofu-layout.md)
-- [ADR 00010: versioned modules and app packages](../ADR/00010-module-packages.md)
+- [ADR 00010: versioned modules](../ADR/00010-module-packages.md)
