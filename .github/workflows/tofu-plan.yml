@@ -29,7 +29,18 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/talos-runner-setup
+        with:
+          aws: 'true'
+      # Reads the apply lock. Without it, the step below stops only a pull
+      # request that touches a state.
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        continue-on-error: true
+        with:
+          role-to-assume: ${{ vars.TOFU_PLAN_ROLE_ARN }}
+          aws-region: us-east-1
       - id: units
+        env:
+          APPLY_LOCK: read
         run: python3 scripts/ci-relevant-changes.py
   plan:
     needs: detect

@@ -63,12 +63,24 @@ jobs:
       units: ${{ steps.units.outputs.units }}
       suite: ${{ steps.units.outputs.suite }}
       storage: ${{ steps.units.outputs.storage }}
+      undo: ${{ steps.units.outputs.undo }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: ./.github/actions/talos-runner-setup
+        with:
+          aws: 'true'
+      # Reads the apply lock. Without it, the step below stops only a pull
+      # request that touches a state.
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        continue-on-error: true
+        with:
+          role-to-assume: ${{ vars.TOFU_PLAN_ROLE_ARN }}
+          aws-region: us-east-1
       - id: units
+        env:
+          APPLY_LOCK: read
         run: python3 scripts/ci-relevant-changes.py
   apply:
     # The storage fixture runs on ARC. It must exit before the rollout
@@ -139,6 +151,18 @@ jobs:
         with:
           role-to-assume: ${{ vars.TOFU_APPLY_ROLE_ARN }}
           aws-region: us-east-1
+      # Before anything changes. The lock is kept after this job, whatever the
+      # result, until the pull request merges or is undone.
+      - name: Take the apply lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          UNITS_JSON: ${{ needs.detect.outputs.units }}
+        run: |
+          python3 scripts/apply_lock.py take --pr "$PR_NUMBER" --sha "$HEAD_SHA" --units-json "$UNITS_JSON"
+          # A push while the lock was being taken may not have seen it.
+          python3 scripts/apply_approval.py check
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: false
@@ -316,6 +340,13 @@ jobs:
           action: release
           verified: ${{ job.status == 'success' }}
           private-path: ${{ steps.power_hold.outputs.private-path }}
+
+      - name: Free the apply lock after an undo
+        if: needs.detect.outputs.undo == 'true'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          UNITS_JSON: ${{ needs.detect.outputs.units }}
+        run: python3 scripts/apply_lock.py release-undone --pr "$PR_NUMBER" --units-json "$UNITS_JSON"
 
       - uses: ./.github/actions/nexus-dependency-cache
         with:

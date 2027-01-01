@@ -55,6 +55,7 @@ cd live/aws/staging/bootstrap
 AWS_PROFILE=admin tofu init
 AWS_PROFILE=admin tofu apply
 cd ../../../..
+export APPLY_PR=123  # an open pull request, see docs/runbooks/apply-lock.md
 ./scripts/infra.sh aws-staging-account init
 ./scripts/infra.sh aws-staging-account apply
 ./scripts/infra.sh aws-staging-court-booker init
