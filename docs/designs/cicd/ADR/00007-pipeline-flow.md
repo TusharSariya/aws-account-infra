@@ -116,9 +116,45 @@ a change spans layers.
 - The comment on the pull request leaves out sensitive values and highlights anything
   deleted or replaced.
 
-### Branches and locks
+### The apply lock (proposed)
 
-The rules are in "When to apply" above. OpenTofu's own state lock stays on as well.
+**The lock is one row in the `tofu-locks` DynamoDB table, next to OpenTofu's state locks.**
+
+Why: DynamoDB adds a row only if it is missing, in one step, so two pull requests cannot
+both take the lock. The table exists, and the pipeline's roles can already use it.
+
+| | State lock | Apply lock |
+| --- | --- | --- |
+| Protects | One state file | All states together |
+| Held by | One OpenTofu command | One pull request |
+| Lasts | While the command runs | Until the pull request merges or is undone |
+| Prevents | Two writes damaging one file | Pull requests undoing each other, or using half-finished changes |
+
+Both stay on. The row is named `pipeline/apply` and records the pull request, the commit, who
+started the apply and when.
+
+1. The first apply adds the row, only if there is none.
+2. An apply for the pull request that holds the lock continues, so fixes and later stages are
+   not blocked.
+3. An apply for any other pull request stops, and says which one holds the lock.
+4. Merging frees the lock. The next apply sees that the holder has merged and takes the row
+   over in one step. No job has to run at merge, because GitHub starts no workflow for a merge
+   made with its built-in token.
+5. Closing without merging does not free it. A successful undo removes the row.
+6. The lock never expires, because a half-finished apply must keep others out.
+
+**Who can change it.** Only the apply role and the owner can change this row. Plan jobs cannot.
+
+**Applies by hand.** `scripts/infra.sh` takes the same lock before it changes anything.
+Running `tofu` directly goes around it.
+
+| Option | Pros | Cons |
+| --- | --- | --- |
+| **A row in the state lock table** | Only one can win. Exists already. Works from GitHub and from a laptop | Needs its own rule for who can write it, and a script to take and free it |
+| A file in S3 | Only one can win. No table needed | Another place to look for locks |
+| GitHub's `concurrency` setting | Built in, nothing to write | Ends with the job, not at merge. Does not cover applies by hand |
+| A label or issue on GitHub | Easy to see | Two jobs can both believe they have it |
+| A lock for each state | Unrelated pull requests do not wait | Harder to get right when states depend on each other |
 
 ### Drift
 
