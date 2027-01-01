@@ -44,7 +44,14 @@ it covers `live/`, the published modules and every file the states declare, and 
 if it misses one.
 
 **A planner job builds the list of jobs.** Terragrunt gives it the changed states and their
-dependencies. It runs on GitHub's runners, so it works when the cluster is down.
+dependencies. It also adds the states that the pull request has already applied, which are
+listed in the apply lock. It runs on GitHub's runners, so it works when the cluster is down.
+
+**Files are built before planning.** A build job makes each Lambda package and uploads it, named
+by its checksum. The plan uses only the checksum, and a state never builds a file while
+planning.
+
+Why: apply runs on a new runner, which does not have files made on the runner that planned.
 
 - **Plans** all start at once. A state that needs an output that does not exist yet is
   planned after its dependency is applied.
@@ -75,9 +82,9 @@ stops before that state, and the owner applies it by hand. The next run finds no
 and continues.
 
 **One required check.** It passes when no state or module was touched, or when every selected
-state was applied and every changed module was released. A state that the pull request applied
-and then dropped blocks the merge ([ADR 00007](00007-pipeline-flow.md)), and so does every other
-case, including when the workflow never starts.
+state has nothing left to apply and every changed module was released. Every other case blocks
+the merge, including when the workflow never starts. The check is a commit status: a small job
+sets it when nothing was touched, and the workflow sets it otherwise.
 
 ### Dependencies between states
 
@@ -128,9 +135,10 @@ flowchart TD
         TG --> L["Script lists the jobs:<br/>state, stage, runner kind and size"]
     end
 
-    L --> P1["Plan state A<br/>new runner of ours"]
-    L --> P2["Plan state B<br/>new runner of ours"]
-    L --> P3["Plan state C<br/>new GitHub runner"]
+    L --> Z["Build Lambda packages, if any"]
+    Z --> P1["Plan state A<br/>new runner of ours"]
+    Z --> P2["Plan state B<br/>new runner of ours"]
+    Z --> P3["Plan state C<br/>new GitHub runner"]
 
     P1 --> O["Plan files saved to private S3<br/>Plans shown on the pull request"]
     P2 --> O
@@ -240,6 +248,8 @@ The chosen option is in bold.
   really needs another.
 - A change to a base state plans every state that depends on it, and most will show no changes.
 - A change to the shared root configuration plans every state.
+- A pull request with an empty plan merges without an apply. If `main` changes between the plan
+  and the merge, a difference can slip in, and the drift check finds it.
 - Deleting a state takes two pull requests: destroy, then remove the folder.
 
 ## Open questions
