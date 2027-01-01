@@ -79,14 +79,14 @@ Who may approve what is in `AGENTS.md`.
 5. Cilium, then Argo CD itself
 6. Cluster resources, after merge
 
-Each layer is its own job on its own runner, and starts when the one before succeeds.
+A layer starts when the one before succeeds, and each OpenTofu state has its own runner.
 If one fails, the later ones do not run and the pull request does not merge. Within a
-layer, Terragrunt decides the order. Existing safety steps (wake, hold, credential
-checks) are kept, in their layer.
+layer, the order comes from the dependencies declared in Terragrunt. Existing safety steps
+(wake, hold, credential checks) are kept, in their layer.
 
 Prefer one layer per pull request. It is easier to review and to undo.
-[ADR 00009](00009-opentofu-layout.md) proposes making this a rule for OpenTofu, and
-gives each group of states its own workflow.
+[ADR 00009](00009-opentofu-layout.md) covers how OpenTofu states are ordered and run when
+a change spans layers.
 
 ### Saved plans (proposed)
 
@@ -134,7 +134,7 @@ data, so anything holding data has `prevent_destroy`, or pruning off, and a back
 - More plans have to be made again, because `main` moves. That is the price of
   requirement 3.
 - We maintain the workflows.
-- Each layer has its own apply job, and most inline script leaves the YAML.
+- Each OpenTofu state has its own apply job, and most inline script leaves the YAML.
 - `deploy-units.json` shrinks as Terragrunt takes over dependencies.
 
 ## Open questions
