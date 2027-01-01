@@ -1,6 +1,6 @@
 # ADR 00007: Pipeline flow
 
-Status: Applying before merge, and its rules, are accepted. Everything else is proposed.
+Status: Accepted
 
 ## Context
 
@@ -14,7 +14,7 @@ Each layer has its own tool ([ADR 00001](00001-cloud.md) to
 
 ## Decision
 
-### Applying before merge (accepted)
+### Applying before merge
 
 OpenTofu applies before the pull request merges, so `main` only gets changes that
 worked, and a failed apply is fixed in the same pull request. Argo CD is the exception:
@@ -46,7 +46,7 @@ back automatically.
 
 In an emergency the owner can release the lock by hand and says why on the pull request.
 
-### The apply lock (proposed)
+### The apply lock
 
 **The lock is one row in the `tofu-locks` DynamoDB table, next to OpenTofu's state locks.**
 
@@ -92,7 +92,7 @@ with no changes counts as a successful apply. Running `tofu` directly goes aroun
 | A label or issue on GitHub | Easy to see | Two jobs can both believe they have it |
 | A lock for each state | Unrelated pull requests do not wait | Harder to get right when states depend on each other |
 
-### The path of a change (proposed)
+### The path of a change
 
 Our own GitHub Actions workflows run it, because they can do every layer, with wake, hold
 and readiness steps.
@@ -126,7 +126,7 @@ Who may approve what is in `AGENTS.md`.
 owner approves, and CI applies. If CI is stuck, work stops and the owner is told. Nobody applies
 by hand to get past it unless the owner says so.
 
-### Order (proposed)
+### Order
 
 **Order comes only from declared dependencies, never from the layer.** A state waits for the
 states it really needs, and everything else runs side by side.
@@ -143,7 +143,7 @@ not exist. Proxmox, for example, uses no output of an AWS state.
 
 Small pull requests are still better. They are easier to review and to undo.
 
-### Saved plans (proposed)
+### Saved plans
 
 - The plan job saves the plan file to a private, encrypted S3 prefix, and it is deleted
   after a few days. It is never a workflow artifact, because the repository is public and
@@ -157,7 +157,7 @@ Small pull requests are still better. They are easier to review and to undo.
 - The comment on the pull request leaves out sensitive values and highlights anything
   deleted or replaced.
 
-### Drift (proposed)
+### Drift
 
 | Layer | How | When |
 | --- | --- | --- |
@@ -168,7 +168,7 @@ Small pull requests are still better. They are easier to review and to undo.
 Drift opens or updates one GitHub issue per layer. It is never fixed automatically,
 except by Argo CD for stateless applications.
 
-### Undo (proposed)
+### Undo
 
 Revert the commit, and let the same path apply it. That does not bring back deleted
 data, so anything holding data has `prevent_destroy`, or pruning off, and a backup.
