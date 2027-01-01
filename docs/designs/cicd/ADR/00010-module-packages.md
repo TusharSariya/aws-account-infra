@@ -1,6 +1,6 @@
 # ADR 00010: Versioned modules
 
-Status: Proposed
+Status: Accepted
 
 ## Context
 

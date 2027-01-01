@@ -1,6 +1,6 @@
 # ADR 00009: OpenTofu folders, workflows and runners
 
-Status: Proposed
+Status: Accepted
 
 ## Context
 
