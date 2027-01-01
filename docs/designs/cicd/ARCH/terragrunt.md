@@ -89,6 +89,58 @@ A saved plan can be applied through Terragrunt: `plan -out=<file>`, then `apply 
   and so does any other path outside the unit.
 - Give `apply <file>` no `-var`.
 
+### Using them
+
+`scripts/saved_plan.py` does all of it. No workflow calls it yet (#610 will). Run `save` and
+`apply` from a pull request's merge commit, in a `pull_request` job.
+
+| Command | Does | Needs |
+| --- | --- | --- |
+| `save --unit <folder> --record <file>` | Plans, uploads the plan and writes its record | Plan role |
+| `comment <record>...` | Prints the comment for all the plans | Nothing |
+| `unapprove --pr <number>` | Removes the `apply` label. Run it when posting a new comment | `pull-requests: write` |
+| `apply --unit <folder>` | Checks the reviewed plan, plans again, compares and applies | Apply role, `GH_TOKEN`, the `labeled` event |
+
+Arguments after `--` go to `plan`, such as `-- -var aws_profile=`. Give `save` and `apply` the
+same ones. `apply` does not take the apply lock: take it first with `scripts/apply_lock.py`.
+
+**What apply trusts.** The newest plan comment by `github-actions[bot]`, unchanged since the
+label was added. Its visible text must be what its records produce, and the record must be what
+the downloaded file produces. The file must have the reviewed checksum, and hold the same
+configuration as the checkout. **Limit:** any job in this repository that may write comments can
+post as that bot, before the label is added. Read the comment you approve.
+
+### A plan that differs every time
+
+Tested with OpenTofu 1.11.5, by planning twice:
+
+| Value | In two plans |
+| --- | --- |
+| `timestamp()`, `uuid()`, `bcrypt()` | Unknown while planning, so equal |
+| `plantimestamp()` | Differs |
+| `external` data whose result changes | Differs, and so does what uses it |
+| `archive_file` hash | Differs only if the content differs. A new modification time does not |
+
+Only for what cannot be fixed, add `expected-differences.json` to the unit's folder:
+
+```json
+{"differs": [
+  {"address": "terraform_data.stamp", "attributes": ["input.built_at"], "reason": "Build time"},
+  {"output": "built_at", "reason": "Build time"}
+]}
+```
+
+- A dotted attribute covers everything below it. For a sensitive value, list the whole attribute.
+- The value is not compared at all, so an outside change to a listed attribute is not caught.
+- The saved value is the one applied.
+
+### Files built while planning
+
+`save` and `apply` refuse a plan if any file in the checkout, or in Terragrunt's copy of it, was
+added or changed by planning. Build files before planning (#638). **Missed:** a file written
+anywhere else, such as `/tmp`, and one that was already there with the same content, such as
+left over from an earlier run on a laptop.
+
 ## Declared files
 
 `terragrunt find --json --reading` prints the files each unit declares, and the
@@ -132,6 +184,8 @@ OpenTofu takes `s3` as the bucket name and fails.
 ## Not proven
 
 - Applying a saved plan with the S3 backend, or with real providers.
+- `scripts/saved_plan.py` against real S3 and GitHub: both are faked in the tests. That the
+  plan role cannot read, replace or delete a plan.
 - Planning on one operating system and applying on another.
 - Modules from our own bucket, with the roles CI uses.
 - The declared files check on a real unit.

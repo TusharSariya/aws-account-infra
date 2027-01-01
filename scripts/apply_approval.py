@@ -55,11 +55,12 @@ def applied(runs, jobs_of, head, since, current, reboot):
     return False
 
 
-def api(path):
+def api(path, method="GET"):
     request = urllib.request.Request(
         f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/{path}",
         headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"],
                  "Accept": "application/vnd.github+json"},
+        method=method,
     )
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
