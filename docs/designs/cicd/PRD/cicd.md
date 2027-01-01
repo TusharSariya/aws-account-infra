@@ -4,9 +4,8 @@ Status: Draft
 
 ## Problem
 
-The current CI/CD was built quickly with AI assistance ("vibecoded") and was not
-designed as a whole. It may use the wrong tool for some jobs. Deployment happens
-through OpenTofu, Argo CD, scripts and `kubectl apply`.
+Changes need to be checked, previewed, deployed and recovered by a CI/CD that is designed
+as one whole, with the right tool for each job.
 
 ## Users
 
@@ -27,7 +26,7 @@ The owner and the owner's agents. There are no external users.
 - **Cluster delivery:** platform components and applications in Kubernetes.
 - **Runners:** where jobs run, and what they can reach.
 
-AWS is the main cloud today. GCP and Azure are planned.
+AWS is the main cloud. GCP and Azure are planned.
 
 ## Requirements
 
@@ -60,15 +59,15 @@ AWS is the main cloud today. GCP and Azure are planned.
 13. **Secrets.** No secrets in the public repository, logs, comments or plan files
     that others can read.
 14. **Cost.** Close to zero.
-
-## Known gaps today
-
-- Requirement 3: AWS, GitHub and Proxmox units plan again during apply.
-- Requirement 6: jobs that change the cluster's runners and network run on runners
-  inside that cluster, and the remote route into the homelab runs in it too. The full
-  list is in [ADR 00004](../ADR/00004-cluster.md).
-
-Other requirements have not been checked yet.
+15. **Only what was touched.** A pull request plans and applies only the states whose
+    files it changes, including shared files they use, and the states that depend on them.
+    GitHub's own filters decide what starts, not a job that runs every time.
+16. **Choice of runner.** Each state can run on our runners or on GitHub's. Work that our
+    runners depend on always uses GitHub's. The rest prefers ours and can be moved to
+    GitHub's for one pull request.
+17. **Versioned modules.** Modules shared by several states have versions. A new version
+    reaches a state only through a pull request for that state, and can be tried from an
+    open pull request before it is released.
 
 ## Non-goals
 
@@ -94,3 +93,5 @@ Other requirements have not been checked yet.
 - [ADR 00006: checks and builds](../ADR/00006-checks-and-builds.md)
 - [ADR 00007: pipeline flow](../ADR/00007-pipeline-flow.md)
 - [ADR 00008: recovery](../ADR/00008-recovery.md)
+- [ADR 00009: OpenTofu folders, workflows and runners](../ADR/00009-opentofu-layout.md)
+- [ADR 00010: versioned modules](../ADR/00010-module-packages.md)

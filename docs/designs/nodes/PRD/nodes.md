@@ -1,21 +1,11 @@
 # PRD: Node design
 
-Status: Draft. Written 2026-12-30.
+Status: Draft.
 
 ## Problem
 
-The cluster's machines were added one at a time, and what each one is made of was never
-designed as a whole:
-
-- The two workers have nearly the same Talos settings, written out twice.
-- Git pins each Talos image by its ID. The list of extensions inside it is only in
-  documents, and one of those is out of date.
-- Worker 02's Talos configuration is in Git, but OpenTofu does not apply it. Its
-  virtual machine's state is a local file on one computer.
-- Node addresses are written into the OpenTofu code, so adding a node means changing
-  code.
-- A desktop with a GPU joined as a fourth node running Ubuntu. It has been offline since
-  October 2026 and is managed by nothing.
+Each machine in the cluster needs a designed purpose and build: what it does, what it is
+made of, and how it is built again.
 
 ## Users
 
@@ -27,15 +17,6 @@ The owner and the owner's agents. There are no external users.
 - Machines that do the same job are built the same way.
 - A lost machine can be rebuilt without guessing.
 - Adding a machine is routine.
-
-## The nodes today
-
-| Node | Role | Runs on | Size | Notes |
-| --- | --- | --- | --- | --- |
-| `talos-cp-01` | Control plane | QEMU on an Ubuntu laptop | 3 CPUs, 5.5 GiB | Always on. The only control plane |
-| `talos-worker-01` | Worker | Proxmox | 38 CPUs, 112 GiB | Overflow work. Sleeps when idle |
-| `talos-worker-02` | Worker | Proxmox | 38 CPUs, 96 GiB | Preferred for services. Sleeps when idle |
-| `ubuntu-gpu-01` | None | Ubuntu desktop | | **To be removed.** No current app needs it |
 
 ## Scope
 
@@ -66,6 +47,13 @@ The owner and the owner's agents. There are no external users.
    worker 01's degraded disks and the laptop's small memory.
 10. **Security.** A node has only the extensions and access its role needs.
 
+## Owner decisions
+
+- The control plane stays on the laptop.
+- Worker 01 is kept, and its disks will be repaired.
+- Each Proxmox server keeps 2 threads and 8 GB free for itself.
+- The Ubuntu GPU desktop, `ubuntu-gpu-01`, is removed. No current app needs it.
+
 ## How we know it works
 
 | Requirement | Check |
@@ -80,7 +68,8 @@ node must be the same before and after it.
 
 ## Non-goals
 
-- How a change is reviewed, applied and undone. That is the [CI/CD design](../../cicd/PRD/cicd.md).
+- How a change is reviewed, applied and undone. That is the
+  [CI/CD design](../../cicd/PRD/cicd.md).
 - What runs in the cluster.
 - Restoring application data.
 - More control planes. One is accepted for now, and recovery is covered in the CI/CD
@@ -89,13 +78,7 @@ node must be the same before and after it.
 
 ## Open questions
 
-None at the moment.
-
-Answered by the owner on 2026-12-30:
-
-- The control plane stays on the laptop.
-- Worker 01 is kept, and its disks will be repaired.
-- Each Proxmox server keeps 2 threads and 8 GB free for itself.
+None.
 
 ## Related
 
@@ -107,4 +90,4 @@ Answered by the owner on 2026-12-30:
 - [ADR 00006: what each Talos machine is made of](../ADR/00006-machine-composition.md)
 - [CI/CD ADR 00002: on-prem control plane](../../cicd/ADR/00002-on-prem-control-plane.md)
 - [CI/CD ADR 00003: on-prem workers](../../cicd/ADR/00003-on-prem-workers.md)
-- Hardware history: "Homelab hardware context" in `AGENTS.md`
+- Hardware limits: "Homelab hardware context" in `AGENTS.md`

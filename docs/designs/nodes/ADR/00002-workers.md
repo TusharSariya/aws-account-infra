@@ -1,20 +1,23 @@
 # ADR 00002: What may run on the workers
 
-Status: Accepted 2026-12-30.
+Status: Accepted.
 
 ## Context
 
 There are two workers. Both are large, run the same Talos image and sleep when idle.
-What belongs on the control plane node is decided in
-[ADR 00001](00001-control-plane-node.md). Everything else goes on a worker.
+Worker 01's disks are degraded. It is kept, and the owner will repair them.
+[ADR 00001](00001-control-plane-node.md) decides what belongs on the control plane node.
+Everything else goes on a worker.
 
 ## Decision
 
 **Both workers run general container workloads. Worker 01 is completely stateless.
 Worker 02 also hosts on-device services.**
 
-An **on-device service** is one that keeps data on the machine's own disk, or that other
-work in the cluster relies on being there.
+Why: the rule is simple, and only one machine's data has to be protected.
+
+An **on-device service** keeps data on the machine's own disk, or is relied on by other
+work in the cluster to be there.
 
 | | Worker 01 | Worker 02 |
 | --- | --- | --- |
@@ -24,10 +27,9 @@ work in the cluster relies on being there.
 | Persistent disk | None used | Yes |
 | If it is lost | Less capacity, nothing else | On-device services stop until it is repaired or restored |
 
-Which services run on worker 02 is not decided here. Each one gets its own decision
-later.
+Which services run on worker 02 is not decided here. Each one gets its own decision.
 
-### Can I place this here?
+**Can I place this here?**
 
 | Question | Answer |
 | --- | --- |
@@ -35,7 +37,7 @@ later.
 | Does it keep nothing that matters after it stops? | Either worker |
 | Does it keep data on the machine, or do others rely on it being there? | Worker 02 only |
 
-### Rules
+**Rules.**
 
 - **Worker 01 can be wiped at any time.** Work there uses temporary space only, and can
   be stopped and started again elsewhere.
@@ -46,24 +48,20 @@ later.
   machine.
 - The persistent disk is for keeping data, not for speed. It is on the same drives as
   the temporary space.
+- Old copies of data on worker 01 are deleted, as the owner agreed, only once worker 02's
+  copies are confirmed healthy and the owner has seen the list.
 
-## Candidates
+## Alternatives
 
-| Option | For | Against | Verdict |
-| --- | --- | --- | --- |
-| **One stateless, one with on-device services** | Simple rule; one place to protect | Worker 02 is a single point of failure for those services | **Use** |
-| Data on both workers | Uses both disks | Worker 01's disks are degraded; two places to protect | Exclude |
-| Storage copied across both | Survives losing one | Both must be awake; slow; one copy on degraded disks | Exclude |
-| Both stateless | Both can be replaced freely | Nowhere for a local cache or large data | Exclude |
+| Option | For | Why not |
+| --- | --- | --- |
+| Data on both workers | Uses both disks | Worker 01's disks are degraded, and there are two places to protect |
+| Storage copied across both | Survives losing one worker | Both must be awake, it is slow, and one copy is on degraded disks |
+| Both stateless | Both can be replaced freely | Nowhere for a local cache or large data |
 
 ## Consequences
 
+- There is one place to protect.
+- Worker 02 is a single point of failure for on-device services.
 - Worker 01's disk problems matter much less, because nothing on it has to be kept.
 - To add capacity, add another stateless worker like worker 01.
-- Today's labels say the opposite of this record: worker 01 is `primary` and worker 02
-  is `secondary`. The power coordinator uses the same names, so changing them needs care.
-- Old copies of data from an earlier move are still on worker 01. The owner agreed on
-  2026-12-30 to delete them, once worker 02's copies are confirmed healthy and the owner
-  has seen the list. Until then worker 01 is not truly stateless.
-- Worker 01 is kept, and the owner will repair its disks.
-- Some applications are tied to worker 02 by name without needing to be.
