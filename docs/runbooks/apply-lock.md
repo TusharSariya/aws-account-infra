@@ -6,6 +6,9 @@ One pull request at a time applies. The design is in
 The lock is the `pipeline/apply` item in the `tofu-locks` table. OpenTofu's state locks
 are other items in the same table. Do not touch them.
 
+The plan role can read the lock but not change it
+([`github_oidc.tf`](../../modules/aws/account_identity/github_oidc.tf)).
+
 ## How it behaves
 
 | When | What happens |
