@@ -1,7 +1,8 @@
 # Architecture: Terragrunt
 
-Status: describes what is in the repository. No deployed unit uses Terragrunt yet. The design
-is [ADR 00009](../ADR/00009-opentofu-layout.md).
+Status: describes what is in the repository. `squash-calendar` is described in Terragrunt, but
+today's workflow still deploys it with plain OpenTofu until #610. The design is
+[ADR 00009](../ADR/00009-opentofu-layout.md).
 
 ## Parts
 
@@ -30,6 +31,26 @@ the matching lines of the release's `SHA256SUMS`.
 | `terragrunt.hcl` | `include "root"`, and its variable files |
 | `state.hcl` | `locals { key = "..." }`, the state key. Without it the unit fails |
 
+## Describing an existing unit
+
+Copy `terragrunt.hcl` and `state.hcl` from
+`live/aws/staging/workloads/lambda/python/squash-calendar`, next to the existing files.
+
+1. `state.hcl`: the key from `backend.tf`.
+2. Declare each file the unit uses outside its folder: var files with `mark_as_read`, module
+   folders with `mark_glob_as_read`. App code and builders are not inputs: the tfvars name the zip.
+3. Keep `source` from the repository root, so that relative module paths work. Keep
+   `exclude_from_copy = ["**/backend.tf"]` while `backend.tf` exists, or the plan fails with a
+   duplicate backend.
+4. Plan with `tofu` and with Terragrunt, both with `-lock=false`. Both must show no changes.
+
+Adding the files selects the unit in today's CI, so the pull request needs the `apply` label.
+
+When the unit leaves `deploy-units.json` (#610), change the tests that look it up there:
+`scripts/tests/test_deploy_units.py`, `test_lambda_build.py`, `test_apply_lock.py` and
+`test_supabase_unit.py`, and the `tests/test_infrastructure.py` of the squash and zwift
+calendars. `scripts/tests/test_terragrunt.py` tests selection for `squash-calendar` only.
+
 ## Variable files
 
 Each unit lists its files in `terragrunt.hcl`, from the repository root:
@@ -51,7 +72,8 @@ terraform {
 ```
 
 - `mark_as_read` declares the file. It works only in `locals`. Without it, Terragrunt does not
-  select the unit when the file changes.
+  select the unit when the file changes. `--filter '[base...head]'` also selects on a declared
+  file that was added, renamed or deleted.
 - `source` runs the unit in a copy of the whole repository. Without it, Terragrunt copies only
   the unit's folder, and every `../` path to a shared file or module fails.
 
@@ -189,4 +211,4 @@ OpenTofu takes `s3` as the bucket name and fails.
 - That the plan role cannot delete a state. There is no safe way to try it.
 - Planning on one operating system and applying on another.
 - Modules from our own bucket, with the roles CI uses.
-- The declared files check on a real unit.
+- The declared files check on a real unit: planning it in a copy that holds only those files.
