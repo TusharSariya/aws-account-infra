@@ -52,7 +52,8 @@ pull request merges only after that.
 
 Why: a merged pull request then means the version exists, as it means a state is applied.
 
-**Updates.** A release opens upgrade pull requests for the states whose policy accepts it:
+**Updates, added later.** Until then, versions are raised by hand in a pull request. A release
+opens upgrade pull requests for the states whose policy accepts it:
 `patch`, `minor` or `none`. One state goes first, then the rest. Major versions are never
 proposed automatically. Upgrades are approved like any other change.
 
