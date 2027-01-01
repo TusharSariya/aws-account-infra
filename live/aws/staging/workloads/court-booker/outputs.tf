@@ -31,3 +31,8 @@ output "alert_email" {
   value       = var.alert_email
   description = "Confirm the SES verification email before alarms can deliver."
 }
+
+# Test only, never merged: proves the apply lock live (#635). Changes no resource.
+output "apply_lock_proof" {
+  value = "b"
+}
