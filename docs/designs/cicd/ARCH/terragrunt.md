@@ -35,13 +35,25 @@ the matching lines of the release's `SHA256SUMS`.
 Each unit lists its files in `terragrunt.hcl`, from the repository root:
 
 ```hcl
+locals {
+  root     = get_repo_root()
+  var_file = mark_as_read("${local.root}/config/environments/aws/staging/<unit>.tfvars")
+}
+
 terraform {
+  source = "${local.root}//live/aws/staging/<unit>"
+
   extra_arguments "var_files" {
     commands           = get_terraform_commands_that_need_vars()
-    required_var_files = ["${get_repo_root()}/config/environments/aws/staging/<unit>.tfvars"]
+    required_var_files = [local.var_file]
   }
 }
 ```
+
+- `mark_as_read` declares the file. It works only in `locals`. Without it, Terragrunt does not
+  select the unit when the file changes.
+- `source` runs the unit in a copy of the whole repository. Without it, Terragrunt copies only
+  the unit's folder, and every `../` path to a shared file or module fails.
 
 - A missing file fails the run.
 - `-var` on the command line wins over the file, so CI can still pass `-var aws_profile=`.
@@ -77,9 +89,49 @@ A saved plan can be applied through Terragrunt: `plan -out=<file>`, then `apply 
   and so does any other path outside the unit.
 - Give `apply <file>` no `-var`.
 
+## Declared files
+
+`terragrunt find --json --reading` prints the files each unit declares, and the
+`reading=<file>` filter selects units by them. ADR 00009 plans each unit in a copy that holds
+only those files, so that a forgotten one fails. This was tested with made-up units.
+
+**Caught.** The plan fails when one of these is not declared: a var file, a file read by
+`file()`, `templatefile()` or `filebase64sha256()`, or a local module.
+
+**Not caught.** The plan passes, and the rule in the last column is needed:
+
+| Case | Used in `live/` today | Rule |
+| --- | --- | --- |
+| `fileset()` on a folder that is missing or half declared | Kubernetes, Talos | Declare folders with `mark_glob_as_read`, and fail if a list is empty |
+| `fileexists()`, or `try(file(...))` | No | Do not use them on shared files |
+| `optional_var_files` | No | Do not use it. A test checks |
+| A file read only by a resource that is switched off | Not checked | Compare with a plan of the full checkout |
+| Absolute paths, and links with absolute targets | No links | Do not use them |
+| A script read only while applying | Kubernetes | Use its checksum in the plan, as today |
+| A declared file that is no longer used | | Harmless: the unit is planned more often than needed |
+
+- The copy must be outside the checkout and be its own Git repository. Otherwise
+  `get_repo_root()` finds the real files.
+- `source` adds a `.terragrunt-source-manifest` file to folders. `fileset()` with a pattern that
+  matches everything must leave it out.
+
+## Modules from S3
+
+OpenTofu 1.11.5 checks the checksum of a module from S3, so ADR 00010 needs no upgrade. This was
+tested against a local S3 server with HTTPS, not real AWS.
+
+| Case | Result |
+| --- | --- |
+| Right checksum, also with a folder inside the zip | Loads |
+| Wrong checksum, or the file was changed in S3 | `Checksums did not match` |
+| The module is already in `.terraform` | Used without checking S3 again, until `init -upgrade` |
+
+Write the address as `s3.amazonaws.com/<bucket>/...`. With `s3.us-east-1.amazonaws.com/<bucket>`,
+OpenTofu takes `s3` as the bucket name and fails.
+
 ## Not proven
 
 - Applying a saved plan with the S3 backend, or with real providers.
 - Planning on one operating system and applying on another.
-- Whether OpenTofu 1.11.5 reads S3 modules with a checksum.
-- Planning in a copy that holds only a unit's declared files.
+- Modules from our own bucket, with the roles CI uses.
+- The declared files check on a real unit.

@@ -36,6 +36,9 @@ Why: selection is exact, and shared files stay where other tools expect them.
 
 **CI proves the list.** It plans each selected state in a copy of the repository that holds
 only its folder and declared files. A forgotten file is then missing, and the plan fails.
+Some code hides a missing file, such as a search that finds nothing. CI refuses those patterns,
+or compares the plan with one from the full checkout. They are listed in
+[the Terragrunt notes](../ARCH/terragrunt.md#declared-files).
 
 ### Workflow
 
