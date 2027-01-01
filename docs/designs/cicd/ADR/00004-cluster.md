@@ -20,8 +20,8 @@ already run.
 
 - **Cilium, and Argo CD's install, settings and upgrades:** OpenTofu, from GitHub-hosted
   runners. Argo CD is installed with its Helm chart.
-- **First secrets and the AWS side of the secrets operator's sign-in:** the owner, by hand
-  ([ADR 00005](00005-secrets.md)).
+- **First secrets:** the owner, by hand ([ADR 00005](00005-secrets.md)).
+- **The AWS side of the secrets operator's sign-in:** OpenTofu, applied by CI.
 - **Checks, drains, backups and other actions:** Python, or jobs in the cluster.
 
 Helm packages, Kustomize patches, and Argo CD renders and applies both. Nobody runs
@@ -53,7 +53,7 @@ runners.
 | Control-plane Talos and Kubernetes upgrades (ADR 00002) | The Mac, on the local network |
 | Cilium and Argo CD itself | Hosted runners |
 | A host's own network or Tailscale (ADR 00002) | The Mac, on the local network |
-| The pipeline's AWS roles and the state bucket (ADR 00001) | The owner, by hand |
+| The apply role, its trust, GitHub's identity provider in AWS, the state bucket and lock table (ADR 00001) | The owner, by hand |
 | Everything else in the cluster | Argo CD, in the cluster |
 
 ### How a change is delivered
@@ -120,7 +120,7 @@ managed from outside.
 | Runners deploy the runners | Argo CD deploys them, and does not run on them |
 | The runner image is built by runners that use it | Hosted runners (proposed, [ADR 00006](00006-checks-and-builds.md)) |
 | The pipeline changes the AWS role it signs in with | By hand, with the owner's AWS login |
-| The secrets operator needs a login to fetch logins | AWS trusts the cluster's own identity; the owner sets that up by hand (ADR 00005) |
+| The secrets operator needs a login to fetch logins | AWS trusts the cluster's own identity; CI applies the AWS side (ADR 00005) |
 | The state bucket cannot hold the state that creates it | By hand |
 | Waking workers needs the control plane | Power them on by hand |
 | A down admission webhook pod blocks the pods it guards | Every webhook, including Kueue's and the OpenTelemetry Operator's, excludes system namespaces and runs on the control plane |

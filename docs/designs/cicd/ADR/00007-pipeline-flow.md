@@ -112,10 +112,14 @@ flowchart TD
 | Cloud, virtual machines, Talos, Cilium, Argo CD itself | Saved OpenTofu plan | Before merge | `apply` label |
 | Host operating systems | Ansible `--check --diff` | Before merge | `apply` label |
 | Control-plane Talos and Kubernetes upgrades | Written in the pull request | Before merge, from the Mac | Owner |
-| Pipeline AWS roles, state bucket, host network and Tailscale | Plan, or Ansible `--check` | Before merge, by hand | Owner |
+| The apply role and its trust, GitHub's identity provider in AWS, state bucket, lock table, host network and Tailscale | Plan, or Ansible `--check` | Before merge, by hand | Owner |
 | Cluster resources | Difference in rendered manifests | After merge, by Argo CD | Merge |
 
 Who may approve what is in `AGENTS.md`.
+
+**CI applies whenever it can.** Needing the owner's approval does not mean applying by hand: the
+owner approves, and CI applies. If CI is stuck, work stops and the owner is told. Nobody applies
+by hand to get past it unless the owner says so.
 
 ### Order (proposed)
 

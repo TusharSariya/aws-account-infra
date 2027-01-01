@@ -77,7 +77,7 @@ The sign-in needs:
   the default, and leaving the old one out breaks running pods. Accepted audiences do not
   change.
 - **An identity provider and a role in AWS** that trusts only the operator's service
-  account. Both are in OpenTofu and applied by the owner by hand.
+  account. Both are in OpenTofu and applied by CI, after the owner approves them.
 
 Changing the issuers restarts the API server, so it follows the control-plane rules in
 [ADR 00002](00002-on-prem-control-plane.md): owner approval, from the Mac, after a fresh
