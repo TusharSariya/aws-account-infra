@@ -68,9 +68,9 @@ control polling and colours; we cannot force Outlook/Google to fetch immediately
 
 ## Deployment
 
-Everything is managed by the three OpenTofu units above. Plans build the zip from
-locked dependencies using `scripts/swim-package.py`; apply uploads it under
-`stable/<service-name>/<content-sha256>.zip` and deploys that exact artifact.
+Everything is managed by the OpenTofu units above. Each runs the zip that `release_zip_key`
+in its tfvars names. Merging code does not deploy it: see
+[ship a change](../../../README.md#ship-a-change).
 Existing court packaging and schedules are unchanged. Reapplying identical
 inputs is a no-op. Each unit exports `calendar_url` and `sync_function`.
 

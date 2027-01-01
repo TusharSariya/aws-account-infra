@@ -106,6 +106,7 @@ uv run --frozen --directory apps/lambda/python/3.14/squash-calendar pytest
 uv run --frozen --directory apps/lambda/python/3.14/squash-calendar python -m squash_calendar sync
 ```
 
+Merging code does not deploy it: see [ship a change](../../../README.md#ship-a-change).
 Deploy unit: `aws-staging-squash-calendar`. The normal OpenTofu apply workflow
 initializes the snapshot after deployment. To change the PDF fixtures, edit the
 manifest preserving round IDs, update source checksum and tests, deploy, then sync.

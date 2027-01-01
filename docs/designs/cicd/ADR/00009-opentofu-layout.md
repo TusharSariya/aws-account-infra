@@ -50,11 +50,15 @@ if it misses one.
 dependencies. It also adds the states that the pull request has already applied, which are
 listed in the apply lock. It runs on GitHub's runners, so it works when the cluster is down.
 
-**Files are built before planning.** A build job makes each Lambda package and uploads it, named
-by its checksum. The plan uses only the checksum, and a state never builds a file while
-planning.
+**A unit never builds a file while planning.** Apply runs on a new runner, which does not have
+files made on the runner that planned.
 
-Why: apply runs on a new runner, which does not have files made on the runner that planned.
+**Building a package and deploying it are two processes.** A build workflow uploads each Lambda
+zip to S3 and never runs OpenTofu. A unit's settings name the zip to run, so a deployment is a
+pull request that changes that name ([how](../../../../apps/lambda/README.md)).
+
+Why: plan and apply only read a name, on any runner or laptop. Rolling back is the old name, and
+a code change does not plan or lock any state.
 
 - **Plans** all start at once. A state that needs an output that does not exist yet is
   planned after its dependency is applied.
@@ -138,10 +142,9 @@ flowchart TD
         TG --> L["Script lists the jobs:<br/>state, stage, runner kind and size"]
     end
 
-    L --> Z["Build Lambda packages, if any"]
-    Z --> P1["Plan state A<br/>new runner of ours"]
-    Z --> P2["Plan state B<br/>new runner of ours"]
-    Z --> P3["Plan state C<br/>new GitHub runner"]
+    L --> P1["Plan state A<br/>new runner of ours"]
+    L --> P2["Plan state B<br/>new runner of ours"]
+    L --> P3["Plan state C<br/>new GitHub runner"]
 
     P1 --> O["Plan files saved to private S3<br/>Plans shown on the pull request"]
     P2 --> O
@@ -204,6 +207,14 @@ The chosen option is in bold.
 | Keep everything inside the folder | No list. The folder says it all | Shared files must be moved, copied or packaged |
 | Compare each state's final inputs | Ignores a shared value that the state does not use | Our own script. Does not see changes in code |
 | Plan every state | Cannot miss one | Slow, and every pull request touches everything |
+
+### Building and deploying a package
+
+| Option | Pros | Cons |
+| --- | --- | --- |
+| **Two processes: build, then a pull request that names the zip** | Plans build nothing. What runs is written in Git. Rollback is one line | Shipping code takes two pull requests |
+| Build, plan and apply in one pull request | One pull request ships code | Apply needs the zip built again and checked, and a code change locks the states |
+| Build while planning | No workflow or release name | A saved plan cannot be applied on a new runner |
 
 ### Running the work
 

@@ -1,4 +1,11 @@
-variable "app_root" { type = string }
+variable "release_zip_key" {
+  description = "Zip to run, as stable/<service name>/<sha256 of the zip>.zip."
+  type        = string
+  validation {
+    condition     = can(regex("^stable/[a-z0-9-]+/[0-9a-f]{64}[.]zip$", var.release_zip_key))
+    error_message = "Use stable/<service name>/<sha256 of the zip>.zip."
+  }
+}
 variable "zip_bucket_name" { type = string }
 variable "aws_account_id" { type = string }
 variable "region" { type = string }
@@ -45,10 +52,6 @@ variable "schedule_enabled" {
   default     = true
 }
 
-variable "package_builder" {
-  type    = string
-  default = "scripts/swim-package.py"
-}
 variable "handlers" {
   type    = map(string)
   default = { sync = "swim_calendar.handlers.sync", feed = "swim_calendar.handlers.feed" }

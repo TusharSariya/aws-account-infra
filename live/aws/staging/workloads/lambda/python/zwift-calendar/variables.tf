@@ -67,3 +67,8 @@ variable "default_power_curve" {
     error_message = "Provide at least two positive points with increasing duration and non-increasing power."
   }
 }
+
+variable "release_zip_key" {
+  description = "Zip to run, from lambda-releases. Set in the unit's tfvars."
+  type        = string
+}

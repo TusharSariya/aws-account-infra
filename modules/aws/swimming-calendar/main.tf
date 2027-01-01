@@ -5,16 +5,26 @@ locals {
   }
 }
 
-data "external" "package" {
-  program = ["python3", "${var.app_root}/${var.package_builder}"]
-  query   = { root = var.app_root }
+# The release to run. lambda-package.yml builds and uploads it; OpenTofu builds nothing.
+# The name holds the zip's checksum, so new code is a new s3_key and updates the function.
+# Stops the plan if the zip is not there.
+data "aws_s3_object" "release" {
+  bucket = var.zip_bucket_name
+  key    = var.release_zip_key
+  lifecycle {
+    precondition {
+      condition     = startswith(var.release_zip_key, "stable/${var.service_name}/")
+      error_message = "release_zip_key must name a zip in stable/${var.service_name}/."
+    }
+  }
 }
 
-resource "aws_s3_object" "release" {
-  bucket      = var.zip_bucket_name
-  key         = "stable/${var.service_name}/${data.external.package.result.sha256}.zip"
-  source      = data.external.package.result.path
-  source_hash = data.external.package.result.sha256
+# Earlier versions uploaded the package. The live zips stay in the bucket.
+removed {
+  from = aws_s3_object.release
+  lifecycle {
+    destroy = false
+  }
 }
 
 resource "aws_s3_bucket" "snapshot" {
@@ -148,9 +158,8 @@ resource "aws_lambda_function" "app" {
   runtime                        = "python3.14"
   architectures                  = ["arm64"]
   handler                        = var.handlers[each.key]
-  s3_bucket                      = aws_s3_object.release.bucket
-  s3_key                         = aws_s3_object.release.key
-  source_code_hash               = data.external.package.result.base64sha256
+  s3_bucket                      = var.zip_bucket_name
+  s3_key                         = var.release_zip_key
   memory_size                    = var.memory_sizes[each.key]
   timeout                        = each.value.timeout
   reserved_concurrent_executions = each.value.concurrency
@@ -308,9 +317,8 @@ output "calendar_urls" {
 output "background_worker" {
   description = "Shared deployment artifact and private resources for workload-specific batch workers."
   value = {
-    artifact_bucket = aws_s3_object.release.bucket
-    artifact_key    = aws_s3_object.release.key
-    artifact_hash   = data.external.package.result.base64sha256
+    artifact_bucket = var.zip_bucket_name
+    artifact_key    = var.release_zip_key
     snapshot_bucket = aws_s3_bucket.snapshot.id
     snapshot_arn    = aws_s3_bucket.snapshot.arn
     failure_queue   = aws_sqs_queue.failures.arn

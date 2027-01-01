@@ -5,15 +5,14 @@ locals {
 
 module "calendar" {
   source                   = "../../../../../../../modules/aws/swimming-calendar"
-  app_root                 = abspath("${path.module}/../../../../../../..")
   zip_bucket_name          = local.zip_bucket_name
+  release_zip_key          = var.release_zip_key
   aws_account_id           = var.aws_account_id
   region                   = var.region
   service_name             = "zwift-calendar"
   calendar_source          = "zwift"
   calendar_name            = "Zwift races and special events"
   uid_domain               = "zwift-calendar"
-  package_builder          = "scripts/zwift-package.py"
   handlers                 = { sync = "zwift_calendar.service.sync_handler", feed = "zwift_calendar.service.feed_handler" }
   route                    = "/calendars/zwift-banded.ics"
   additional_routes        = ["/calendars/zwift-unbanded.ics"]

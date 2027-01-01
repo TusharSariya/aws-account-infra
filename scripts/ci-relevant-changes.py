@@ -47,29 +47,26 @@ SCOPES.update(
 )
 # Shared runner and selection changes invalidate every suite. Dependencies for
 # application suites are explicit, including packaging helpers and lockfiles.
+# A calendar app: its builder, and the calendars that run its zip. Each calendar is
+# a folder in lambda-releases, a deploy unit and a tfvars file of the same name.
+# lambda-package.yml runs one job for each app selected here.
+CALENDARS = {
+    "iracing-calendar": ("scripts/iracing-package.py", ["iracing-calendar"]),
+    "squash-calendar": ("scripts/squash-package.py", ["squash-calendar"]),
+    "swim-calendar": ("scripts/swim-package.py", ["swim-calendar", "paul-reynolds-swim-calendar"]),
+    "zwift-calendar": ("scripts/zwift-package.py", ["zwift-calendar"]),
+}
 APPLICATIONS = {
-    "squash-calendar": [
-        "apps/lambda/python/3.14/squash-calendar/**",
-        "scripts/squash-package.py",
-    ],
     "court-booker": [
         "apps/lambda/python/3.14/court-booker/**",
         "apps/ecr/court-booker/bookings.yaml",
         "scripts/lambda-package*.sh",
         "apps/platform/ci_runner/arm-package/**",
     ],
-    "zwift-calendar": [
-        "apps/lambda/python/3.14/zwift-calendar/**",
-        "scripts/zwift-package.py",
-    ],
-    "iracing-calendar": [
-        "apps/lambda/python/3.14/iracing-calendar/**",
-        "scripts/iracing-package.py",
-    ],
-    "swim-calendar": [
-        "apps/lambda/python/3.14/swim-calendar/**",
-        "scripts/swim-package.py",
-    ],
+    **{
+        app: [f"apps/lambda/python/3.14/{app}/**", builder, "scripts/lambda-build.py"]
+        for app, (builder, _) in CALENDARS.items()
+    },
 }
 SHARED = [
     ".github/actions/**",
@@ -305,6 +302,7 @@ def selection(paths, held=()):
         "storage": str(deploy.storage_checks_required(paths or [], selected)).lower(),
         "checks": checks,
         "applications": apps,
+        "calendars": [app for app in apps if app in CALENDARS],
         "units": selected,
         "aws_units": [u for u in selected if u["cloud"] == "aws"],
         "images": ecr_images(paths),

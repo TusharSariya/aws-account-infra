@@ -44,14 +44,13 @@ resource "aws_lambda_function" "history" {
   function_name = local.history_name
   role          = aws_iam_role.history.arn
   # tflint-ignore: aws_lambda_function_invalid_runtime
-  runtime          = "python3.14"
-  architectures    = ["arm64"]
-  handler          = "zwift_calendar.backfill.handler"
-  s3_bucket        = local.history.artifact_bucket
-  s3_key           = local.history.artifact_key
-  source_code_hash = local.history.artifact_hash
-  memory_size      = 512
-  timeout          = 180
+  runtime       = "python3.14"
+  architectures = ["arm64"]
+  handler       = "zwift_calendar.backfill.handler"
+  s3_bucket     = local.history.artifact_bucket
+  s3_key        = local.history.artifact_key
+  memory_size   = 512
+  timeout       = 180
   environment {
     variables = {
       SNAPSHOT_BUCKET             = local.history.snapshot_bucket
