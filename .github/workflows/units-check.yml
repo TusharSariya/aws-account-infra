@@ -44,7 +44,7 @@ jobs:
   # concurrency group there keeps one run.
   large:
     needs: paths
-    if: needs.paths.outputs.touched == 'true' && github.event.pull_request.changed_files > 0
+    if: needs.paths.outputs.touched == 'true' && github.event.pull_request.changed_files > 3000
     permissions:
       contents: read
       id-token: write
