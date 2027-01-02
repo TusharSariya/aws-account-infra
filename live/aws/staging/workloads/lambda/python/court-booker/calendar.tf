@@ -111,14 +111,6 @@ data "aws_iam_policy_document" "calendar" {
       }
     }
   }
-  dynamic "statement" {
-    for_each = each.key == "reconcile" ? [1] : []
-    content {
-      sid       = "ReportFailure"
-      actions   = ["lambda:InvokeFunction"]
-      resources = ["arn:aws:lambda:${var.region}:${var.aws_account_id}:function:court-booker-api-alerter"]
-    }
-  }
 }
 
 resource "aws_iam_role_policy" "calendar" {
@@ -130,7 +122,7 @@ resource "aws_iam_role_policy" "calendar" {
 
 resource "aws_lambda_function" "calendar" {
   # checkov:skip=CKV_AWS_117:Public Upace and AWS APIs need no VPC or NAT gateway.
-  # checkov:skip=CKV_AWS_116:Synchronous writer/feed callers handle errors; reconciliation has an async failure destination.
+  # checkov:skip=CKV_AWS_116:Synchronous writer/feed callers handle errors; a failed reconciliation is logged and can be requested again.
   # checkov:skip=CKV_AWS_50:CloudWatch metrics and sanitized logs suffice for this personal feed.
   # checkov:skip=CKV_AWS_173:Environment contains resource identifiers only, never credentials or calendar keys.
   # checkov:skip=CKV_AWS_272:Code signing is not used for this versioned personal zip.
@@ -167,9 +159,6 @@ resource "aws_lambda_function_event_invoke_config" "calendar_reconcile" {
   function_name                = aws_lambda_function.calendar["reconcile"].function_name
   maximum_event_age_in_seconds = 300
   maximum_retry_attempts       = 1
-  destination_config {
-    on_failure { destination = aws_lambda_function.alerter.arn }
-  }
 }
 
 resource "aws_apigatewayv2_api" "calendar" {

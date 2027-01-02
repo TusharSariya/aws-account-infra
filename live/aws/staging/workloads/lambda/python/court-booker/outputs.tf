@@ -21,13 +21,3 @@ output "state_machine_arn" {
 output "schedule_names" {
   value = [for schedule in aws_scheduler_schedule.weekly : schedule.name]
 }
-
-output "alert_topic_arn" {
-  value       = aws_sns_topic.alerts.arn
-  description = "CloudWatch alarm target; a Lambda forwards to SES."
-}
-
-output "alert_email" {
-  value       = var.alert_email
-  description = "Confirm the SES verification email before alarms can deliver."
-}

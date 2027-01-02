@@ -66,18 +66,18 @@ Cron fires at the unlock instant (Monday 17:00 → Friday 17:00). Step Functions
 
 ## Failure modes
 
-Each failed Lambda attempt raises. Email fires only after the state machine gives up (all three attempts failed, or a terminal crash). The mail names the booking status (`full`, `closed`, Chromium crash, …) instead of dumping the CloudWatch JSON.
+Each failed Lambda attempt raises. No email is sent. After the state machine gives up (all three attempts failed, or a terminal crash), the execution history and Lambda logs show the booking status (`full`, `closed`, Chromium crash, …).
 
 | Status | What happened | After 3 attempts |
 | --- | --- | --- |
 | `booked` | Reserve succeeded | success, stop |
 | `already_held` | This account already has that court/date/time | success, stop |
-| `closed` | Listing still locked, or start time missing from the dropdown (often taken) | retry, then **alarm** |
-| `full` | Start time has no spots remaining | retry, then **alarm** |
-| `auth_fail` | My Y email/password rejected | retry, then **alarm** |
-| `membership` | Upace asked for an active membership | retry, then **alarm** |
-| `unexpected_ui` | Captcha/PIN/MFA, missing Reserve, no Success dialog | retry, then **alarm** |
-| `late` | Weekly invoke ran on a day that is not T-72h | retry, then **alarm** |
-| exception / timeout | Playwright crash, missing secret, 90s timeout | retry, then **alarm** |
+| `closed` | Listing still locked, or start time missing from the dropdown (often taken) | retry, then fail |
+| `full` | Start time has no spots remaining | retry, then fail |
+| `auth_fail` | My Y email/password rejected | retry, then fail |
+| `membership` | Upace asked for an active membership | retry, then fail |
+| `unexpected_ui` | Captcha/PIN/MFA, missing Reserve, no Success dialog | retry, then fail |
+| `late` | Weekly invoke ran on a day that is not T-72h | retry, then fail |
+| exception / timeout | Playwright crash, missing secret, 90s timeout | retry, then fail |
 
-CLI still prints the status and exits `1` on those failures; it does not send email. `dry_run` and `cancel` are local-only and are not cron success paths.
+CLI still prints the status and exits `1` on those failures. `dry_run` and `cancel` are local-only and are not cron success paths.
