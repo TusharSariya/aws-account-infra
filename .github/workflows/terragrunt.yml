@@ -10,6 +10,7 @@ on:
       - "config/terragrunt.sha256"
       - "config/environments/aws/staging/terragrunt-test.tfvars"
       - "live/root.hcl"
+      - "live/**/*.hcl"
       - "live/aws/staging/terragrunt-test/**"
       - "scripts/terragrunt.py"
       - "scripts/cache_download.py"
