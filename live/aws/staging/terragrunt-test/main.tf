@@ -4,9 +4,12 @@ terraform {
 
 variable "message" {
   type        = string
-  description = "Set in the var file, to show that it is passed."
+  description = "Set in the var file. The plan fails if it is not passed."
+
+  validation {
+    condition     = var.message != ""
+    error_message = "Set it in the var file."
+  }
 }
 
-output "message" {
-  value = var.message
-}
+# No output: this unit is never applied, so its plan must stay empty.

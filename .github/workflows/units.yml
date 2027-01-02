@@ -1,34 +1,47 @@
 name: units
 
-# Plans each changed Terragrunt unit on its own runner. Applies nothing yet (#610).
-# Units in deploy-units.json stay with tofu-plan and tofu-apply.
+# A push plans each changed Terragrunt unit. Adding the `apply` label applies those saved plans.
+# Every plan and apply has its own runner. Units in deploy-units.json stay with tofu-plan and
+# tofu-apply.
 # How it works: docs/designs/cicd/ARCH/terragrunt.md
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
 
+# A push replaces an older plan run, but never stops an apply. Applies of one pull request wait
+# for each other, and the apply lock keeps out every other one. Other labels wait for nothing.
 concurrency:
-  group: units-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: units-${{ github.event.pull_request.number }}-${{ github.event.action != 'labeled' && 'plan' || github.event.label.name == 'apply' && 'apply' || github.run_id }}
+  cancel-in-progress: ${{ github.event.action != 'labeled' }}
 
 permissions: {}
 
 jobs:
   planner:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event.action != 'labeled' || github.event.label.name == 'apply') && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     timeout-minutes: 10
     permissions:
       contents: read
+      id-token: write
     outputs:
       units: ${{ steps.units.outputs.units }}
+      undo: ${{ steps.units.outputs.undo }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           fetch-depth: 2 # The merge commit and `main`, which it is compared with.
       - uses: ./.github/actions/talos-runner-setup
+        with:
+          aws: "true"
       - uses: ./.github/actions/setup-terragrunt
         id: terragrunt
+      # To read the apply lock.
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.TOFU_PLAN_ROLE_ARN }}
+          aws-region: us-east-1
       - id: units
         env:
           TERRAGRUNT_BIN: ${{ steps.terragrunt.outputs.path }}
@@ -37,7 +50,7 @@ jobs:
 
   plan:
     needs: planner
-    if: needs.planner.outputs.units != '[]' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.action != 'labeled' && needs.planner.outputs.units != '[]' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     timeout-minutes: 30
     permissions:
@@ -68,7 +81,7 @@ jobs:
       - name: Plan with only the declared files, and save the plan
         env:
           TERRAGRUNT_BIN: ${{ steps.terragrunt.outputs.path }}
-          UNIT: ${{ matrix.unit.path }}
+          UNIT: ${{ matrix.unit.id }}
           RECORD: ${{ runner.temp }}/record-${{ strategy.job-index }}.json
         run: python3 scripts/saved_plan.py save --unit "$UNIT" --record "$RECORD"
       # Only the record, which the comment shows anyway. Never the plan file: it can hold secrets.
@@ -80,9 +93,154 @@ jobs:
           overwrite: true
           retention-days: 30 # As long as a failed job can be rerun.
 
+  # Checks the approval and takes the apply lock, which is kept until the pull request merges or
+  # is undone (docs/runbooks/apply-lock.md).
+  lock:
+    needs: planner
+    if: github.event.action == 'labeled' && needs.planner.outputs.units != '[]' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    timeout-minutes: 10
+    environment: prod
+    permissions:
+      actions: read # Whether another lock holder's run has finished.
+      contents: read
+      id-token: write
+      pull-requests: read
+    outputs:
+      units: ${{ steps.approved.outputs.units }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # The merge commit and the `main` it was made on.
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          aws: "true"
+      - name: List the reviewed units that have changes
+        id: approved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UNITS_JSON: ${{ needs.planner.outputs.units }}
+        shell: bash
+        run: |
+          python3 scripts/apply_approval.py check
+          python3 scripts/saved_plan.py to-apply --units-json "$UNITS_JSON" | tee -a "$GITHUB_OUTPUT"
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.TOFU_APPLY_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Take the apply lock
+        if: steps.approved.outputs.units != '[]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          UNITS_JSON: ${{ needs.planner.outputs.units }}
+        run: python3 scripts/apply_lock.py take --pr "$PR_NUMBER" --sha "$HEAD_SHA" --units-json "$UNITS_JSON"
+
+  # One stage: no unit depends on another yet. The planner refuses more (STAGES).
+  apply:
+    needs: [planner, lock]
+    if: needs.lock.outputs.units != '[]' && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        unit: ${{ fromJSON(needs.lock.outputs.units) }}
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    timeout-minutes: 60
+    environment: prod
+    permissions:
+      actions: read # Whether another lock holder's run has finished.
+      contents: read
+      id-token: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # The merge commit and the `main` it was made on.
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          aws: "true"
+      - uses: ./.github/actions/setup-opentofu
+        with:
+          tofu_version: 1.11.5
+          tofu_wrapper: false
+      - uses: ./.github/actions/setup-terragrunt
+        id: terragrunt
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.TOFU_APPLY_ROLE_ARN }}
+          aws-region: us-east-1
+      # Checks the approval again just before it applies.
+      - name: Apply the saved plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TERRAGRUNT_BIN: ${{ steps.terragrunt.outputs.path }}
+          UNIT: ${{ matrix.unit.id }}
+        run: python3 scripts/saved_plan.py apply --unit "$UNIT"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        if: endsWith(matrix.unit.id, '-calendar')
+        with:
+          enable-cache: false
+          cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
+          python-version: "3.14"
+      - name: Initialize iRacing calendar after apply
+        if: endsWith(matrix.unit.id, '/iracing-calendar')
+        continue-on-error: true
+        run: uv run --frozen --directory apps/lambda/python/3.14/iracing-calendar python -m iracing_calendar.cli sync --function iracing-calendar-sync
+      - name: Initialize Zwift calendar after apply
+        if: endsWith(matrix.unit.id, '/zwift-calendar')
+        run: uv run --frozen --directory apps/lambda/python/3.14/zwift-calendar python -m zwift_calendar.cli sync --function zwift-calendar-sync
+      - name: Initialize squash calendar after apply
+        if: endsWith(matrix.unit.id, '/squash-calendar')
+        run: uv run --frozen --directory apps/lambda/python/3.14/squash-calendar python -m squash_calendar sync
+      - name: Initialize swimming calendar after apply
+        if: endsWith(matrix.unit.id, '/swim-calendar')
+        run: uv run --frozen --directory apps/lambda/python/3.14/swim-calendar python -m swim_calendar sync
+      - name: Initialize Paul Reynolds calendar after apply
+        if: endsWith(matrix.unit.id, '/paul-reynolds-swim-calendar')
+        continue-on-error: true
+        run: uv run --frozen --directory apps/lambda/python/3.14/swim-calendar python -m swim_calendar sync --function paul-reynolds-swim-calendar-sync
+
+  # Only after everything above has passed.
+  unlock:
+    needs: [planner, lock, apply]
+    if: >-
+      ${{ !cancelled() && needs.lock.result == 'success' && needs.planner.outputs.undo == 'true' &&
+      (needs.apply.result == 'success' || (needs.apply.result == 'skipped' && needs.lock.outputs.units == '[]')) &&
+      github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    timeout-minutes: 10
+    environment: prod
+    permissions:
+      actions: read # Whether another lock holder's run has finished.
+      contents: read
+      id-token: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # The merge commit and the `main` it was made on.
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          aws: "true"
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.TOFU_APPLY_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Free the apply lock after an undo
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          UNITS_JSON: ${{ needs.planner.outputs.units }}
+        run: python3 scripts/apply_lock.py release-undone --pr "$PR_NUMBER" --units-json "$UNITS_JSON"
+
   # The check. It always runs, because GitHub counts a skipped job as a success.
   units-gate:
-    needs: [planner, plan]
+    # Another label reports under another name, so it leaves the last result of the check alone.
+    name: ${{ github.event.action == 'labeled' && github.event.label.name != 'apply' && 'units-other-label' || 'units-gate' }}
+    needs: [planner, plan, lock, apply, unlock]
     if: always()
     runs-on: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     timeout-minutes: 10
@@ -90,15 +248,27 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - name: Check that every changed unit was planned
+      - name: Check the jobs that had to run
+        if: github.event.action != 'labeled' || github.event.label.name == 'apply'
         env:
+          ACTION: ${{ github.event.action }}
           PLANNER: ${{ needs.planner.result }}
-          PLAN: ${{ needs.plan.result }}
           UNITS: ${{ needs.planner.outputs.units }}
+          UNDO: ${{ needs.planner.outputs.undo }}
+          PLAN: ${{ needs.plan.result }}
+          LOCK: ${{ needs.lock.result }}
+          CHANGED: ${{ needs.lock.outputs.units }}
+          APPLY: ${{ needs.apply.result }}
+          UNLOCK: ${{ needs.unlock.result }}
         run: |
-          echo "planner: $PLANNER, plan: $PLAN, units: $UNITS"
+          # ran <result> <whether it had to run>
+          ran() { [[ "$1" == success ]] || { [[ "$1" == skipped && "$2" == false ]]; }; }
           [[ "$PLANNER" == success ]]
-          [[ "$PLAN" == success || ( "$PLAN" == skipped && "$UNITS" == '[]' ) ]]
+          [[ "$UNITS" == '[]' ]] && exit 0
+          if [[ "$ACTION" != labeled ]]; then ran "$PLAN" true; exit; fi
+          ran "$LOCK" true
+          ran "$APPLY" "$([[ "$CHANGED" == '[]' ]] && echo false || echo true)"
+          ran "$UNLOCK" "$UNDO"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: needs.plan.result == 'success'
         with:
@@ -112,6 +282,13 @@ jobs:
       - name: Write the comment
         if: needs.plan.result == 'success'
         run: python3 scripts/saved_plan.py comment "$RUNNER_TEMP"/records/*.json > "$RUNNER_TEMP/comment.md"
+      # The label approved older plans.
+      - name: Remove the apply label
+        if: needs.plan.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 scripts/saved_plan.py unapprove --pr "$PR_NUMBER"
       - name: Post the comment
         if: needs.plan.result == 'success'
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
@@ -121,3 +298,26 @@ jobs:
             await github.rest.issues.createComment({
               ...context.repo, issue_number: context.issue.number, body,
             });
+      - name: Wait for the apply if a unit has changes
+        if: needs.plan.result == 'success'
+        run: python3 scripts/saved_plan.py pending "$RUNNER_TEMP"/records/*.json
+
+  enable-auto-merge:
+    needs: [apply, units-gate]
+    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.apply.result == 'success' && needs.units-gate.result == 'success' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          packages: gh
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash

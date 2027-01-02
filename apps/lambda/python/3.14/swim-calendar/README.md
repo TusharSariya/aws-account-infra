@@ -3,10 +3,10 @@
 Two independent public ICS services share this runtime and the
 `modules/aws/swimming-calendar` OpenTofu module:
 
-| Service | Deployment unit | Source | Sync function |
+| Service | Deployment unit, in `live/aws/staging/workloads/lambda/python/` | Source | Sync function |
 | --- | --- | --- | --- |
-| Ches Penney Swimming | `aws-staging-swim-calendar` | Public Upace | `swim-calendar-sync` |
-| Paul Reynolds Swimming | `aws-staging-paul-reynolds-swim-calendar` | City of St. John's calendar | `paul-reynolds-swim-calendar-sync` |
+| Ches Penney Swimming | `swim-calendar` | Public Upace | `swim-calendar-sync` |
+| Paul Reynolds Swimming | `paul-reynolds-swim-calendar` | City of St. John's calendar | `paul-reynolds-swim-calendar-sync` |
 
 Each service has its own API Gateway hostname, sync/feed Lambdas, IAM roles,
 private S3 snapshot and lease, daily schedule, failure queue and alarms.

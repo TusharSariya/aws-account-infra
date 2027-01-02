@@ -25,17 +25,14 @@ def test_only_sync_gets_exact_parameter_reads_and_token_writes():
 
 
 def test_ci_refreshes_after_apply_without_repeating_retired_migration():
-    workflow = (ROOT / ".github/workflows/tofu-apply.yml").read_text()
+    workflow = (ROOT / ".github/workflows/units.yml").read_text()
     # The SSM migration finished before the one-time step was removed in #303.
     assert "python -m iracing_calendar.cli auth migrate" not in workflow
-    apply = workflow.index("- name: Apply AWS and Proxmox prerequisites")
+    apply = workflow.index("- name: Apply the saved plan")
     initialize = workflow.index("- name: Initialize iRacing calendar after apply")
     assert apply < initialize
     refresh = workflow[initialize:].split("\n      - ", 1)[0]
-    assert (
-        "contains(fromJSON(needs.detect.outputs.units).*.id, 'aws-staging-iracing-calendar')"
-        in refresh
-    )
+    assert "endsWith(matrix.unit.id, '/iracing-calendar')" in refresh
     assert (
         "python -m iracing_calendar.cli sync --function iracing-calendar-sync"
         in refresh

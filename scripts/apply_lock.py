@@ -217,14 +217,21 @@ def main(argv=None, call=aws, api=github):
                 if state != "open":
                     raise LockError(f"Pull request {args.pr} is not open.")
             holder = f"pr/{args.pr}" if args.pr is not None else f"run/{args.run}"
+
+            def check(row):
+                missing = unplanned(row["states"], selected) if args.units_json else []
+                if missing:
+                    raise LockError(f"{', '.join(missing)} was applied under this lock but this run "
+                                    "did not plan it. Plan again, then add the `apply` label again.")
+
+            # Before recording anything: a refused run must leave no states to undo.
+            if args.units_json and (row := read(call)) and row["holder"] == holder:
+                check(row)
             row = take(holder, selected + args.states, args.sha,
                        os.environ.get("GITHUB_ACTOR") or "hand", call,
                        lambda other: released(other, api))
             print("Holding the apply lock:", describe(row))
-            missing = unplanned(row["states"], selected) if args.units_json else []
-            if missing:
-                raise LockError(f"{', '.join(missing)} was applied under this lock but this run "
-                                "did not plan it. Plan again, then add the `apply` label again.")
+            check(row)
         elif args.command == "release-undone":
             release_undone(f"pr/{args.pr}", selected, call)
         elif args.command == "free":

@@ -62,16 +62,35 @@ class Planner(unittest.TestCase):
         self.commit()
 
     def selected(self, **options):
-        return {unit['path'].removeprefix('live/'): unit['stage']
-                for unit in unit_planner.select(self.root, **options)}
+        units, self.undo = unit_planner.select(self.root, **{'stages': 9, **options})
+        return {unit['id'].removeprefix('live/'): unit['stage'] for unit in units}
 
-    def refused(self, message):
+    def refused(self, message, **options):
         with self.assertRaisesRegex(saved_plan.PlanError, message):
-            self.selected()
+            self.selected(**options)
 
     def test_a_changed_unit_and_those_that_need_it_in_order(self):
         self.change('config/environments/base.tfvars', 'live/alone/main.tf')
         self.assertEqual(self.selected(), {'base': 1, 'alone': 1, 'service': 2, 'edge': 3})
+        self.refused('1 stage.* later one: live/service, live/edge', stages=1)
+
+    def test_a_dependency_that_the_pull_request_adds_gives_the_order(self):
+        self.unit('alone', needs='edge')
+        self.change('live/edge/main.tf')
+        self.assertEqual(self.selected(), {'edge': 1, 'alone': 2})
+
+    def test_applied_units_stay_selected_until_the_lock_is_freed(self):
+        self.change('README.md')
+        self.assertEqual(self.selected(held=['live/alone']), {'alone': 1})
+        self.assertTrue(self.undo)
+        self.change('live/base/main.tf')
+        self.assertIn('alone', self.selected(held=['live/alone']))
+        self.assertFalse(self.undo)
+        # Applied by tofu-apply under the same lock.
+        self.refused('Split this pull request.*live/old in tofu-plan', held=['live/old'])
+        self.change('README.md')
+        self.assertEqual(self.selected(held=['live/old']), {})
+        self.refused('were removed.*live/gone', held=['live/gone'])
 
     def test_a_change_that_no_unit_uses(self):
         self.change('README.md')
@@ -90,7 +109,6 @@ class Planner(unittest.TestCase):
         self.listed('live/old', 'live/alone')
         self.change('live/alone/main.tf')
         self.refused('same unit.*live/alone')
-        self.assertEqual(self.selected(not_yet={'live/alone'}), {})
 
     def test_a_removed_unit(self):
         self.git('rm', '-rq', 'live/alone')

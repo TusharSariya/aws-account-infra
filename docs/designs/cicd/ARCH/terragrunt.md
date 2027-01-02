@@ -1,7 +1,6 @@
 # Architecture: Terragrunt
 
-Status: describes what is in the repository. `squash-calendar` is described in Terragrunt, but
-today's workflow still deploys it with plain OpenTofu until #610. The design is
+Status: describes what is in the repository. The five calendars use it. The design is
 [ADR 00009](../ADR/00009-opentofu-layout.md).
 
 ## Parts
@@ -13,51 +12,86 @@ today's workflow still deploys it with plain OpenTofu until #610. The design is
 | Install and run | `scripts/terragrunt.py`, `.github/actions/setup-terragrunt` |
 | Shared backend settings | `live/root.hcl` |
 | Test unit, owns nothing, never applied | `live/aws/staging/terragrunt-test` |
-| Workflow that plans the units | `.github/workflows/units.yml`, `scripts/unit_planner.py` |
+| Workflow that plans and applies the units | `.github/workflows/units.yml`, `scripts/unit_planner.py` |
 | Tests, CI plan and saved plan check (not a required check) | `scripts/tests/test_terragrunt.py`, `scripts/plan_storage_check.py`, `.github/workflows/terragrunt.yml` |
 
-From a unit folder, with OpenTofu 1.11.5 installed:
+From a laptop, with OpenTofu 1.11.5 installed:
 
 ```bash
-AWS_PROFILE=admin ../../../../scripts/terragrunt.py plan -lock=false
+./scripts/infra.sh live/aws/staging/workloads/lambda/python/squash-calendar plan -lock=false
 ```
+
+`infra.sh` runs Terragrunt for a folder, and takes the apply lock for commands that change state.
+In a unit's folder, `scripts/terragrunt.py plan` does the same without the lock.
 
 To change the version, edit `.terragrunt-version` and replace `config/terragrunt.sha256` with
 the matching lines of the release's `SHA256SUMS`.
 
 ## The units workflow
 
-It plans the changed Terragrunt units. It applies nothing yet (#610).
+A push plans the changed Terragrunt units. The `apply` label applies those saved plans.
 
 ```mermaid
 flowchart TD
-    PR[Pull request] --> P["planner: changed units and their stages"]
-    P -- none --> G["units-gate: the check"]
+    PR[Push] --> P["planner: selected units and their stages"]
     P --> U["plan: a new runner for each unit"]
-    U --> G
-    G --> C["One comment with every plan"]
+    U --> C["units-gate: removes the apply label,<br/>posts one comment with every plan"]
+    C --> E{"Any changes?"}
+    E -- no --> OK[units-gate passes]
+    E -- yes --> RED[units-gate fails until they are applied]
+    RED --> L["apply label: lock checks the approval<br/>and takes the apply lock"]
+    L --> A["apply: a new runner for each unit with changes,<br/>then its calendar refresh"]
+    A --> K["unlock, only for an undo"]
+    K --> OK
 ```
 
 - **Selection** is Terragrunt's `...[main...merge commit]`: the changed units and those that
-  depend on them. A unit's stage comes after the stages of the selected units it depends on.
+  depend on them. Units that the apply lock lists for this pull request are added.
+- **Order** comes from the merge commit's dependencies. There is one stage, because no unit
+  depends on another yet. The planner refuses more than `STAGES` in `scripts/unit_planner.py`.
 - **Units in `deploy-units.json`** belong to `tofu-plan` and `tofu-apply`. Describing one in
-  Terragrunt as well is an error, except for those in `NOT_YET` in `scripts/unit_planner.py`.
-- The planner also stops when a pull request changes units of both workflows, when a unit's
-  folder was removed, or when a `.terragrunt-filters` file hides a unit.
+  Terragrunt as well is an error.
+- The planner also stops when a pull request changes, or has applied, units of both workflows,
+  when a unit's folder was removed, or when a `.terragrunt-filters` file hides a unit.
 - **Each plan** is made by `saved_plan.py save`, in a copy with only the
   [declared files](#declared-files). The record of each plan goes to the last job as a workflow
   artifact. The plan file never does.
 
-What `units-gate` does. It is not a required check yet:
+What `units-gate` does:
 
 | Case | Result |
 | --- | --- |
-| No unit selected | Passes |
-| Every plan worked | Passes, also for plans with changes, until #610 applies them |
-| The planner, a plan or the comment failed | Fails |
+| No unit selected, or no plan has changes | Passes, without the label |
+| A plan has changes | Fails until they are applied. Moves, imports and forgets count |
+| A job that had to run failed or was skipped | Fails |
 | The run was cancelled | Never passes |
-| The workflow did not start | No result, which blocks once it is required |
-| Dependabot | The same as any branch here |
+| The workflow did not start | No result, which blocks once the check is required |
+| Another label was added | The job reports as `units-other-label`, and the last result stays |
+
+### Running at the same time
+
+| Case | What happens |
+| --- | --- |
+| A push while planning | The older plans are cancelled |
+| A push while applying | The apply is not cancelled. Units that have not started stop, because the commit changed |
+| Two applies of one pull request | The second waits. If a third comes, GitHub drops the second |
+| An apply of another pull request, here or in `tofu-apply` | Refused by the [apply lock](../../../runbooks/apply-lock.md), which is kept until the merge |
+| `tofu-apply` for the same pull request | Refused if the lock lists units of the other workflow |
+
+The lock is enough, so this workflow does not join the `tofu-apply` queue. GitHub keeps only one
+waiting run in a queue and drops the others.
+
+### When something fails
+
+1. An apply that fails keeps the lock. The other units of the stage finish.
+2. Push a fix, or open the newest run started by a push and choose **Re-run all jobs**. Everything
+   is planned again. Units that finished show no changes.
+3. Read the new comment and add the `apply` label again.
+
+- A failed calendar refresh fails the check, except for iRacing and Paul Reynolds, as before.
+  The unit is already applied, so planning again passes. Run that calendar's `sync` by hand.
+- **Undo:** revert the commits in the same pull request, and add the label. It applies the units
+  back to `main` and then frees the lock.
 
 ## A unit
 
@@ -68,23 +102,17 @@ What `units-gate` does. It is not a required check yet:
 
 ## Describing an existing unit
 
-Copy `terragrunt.hcl` and `state.hcl` from
-`live/aws/staging/workloads/lambda/python/squash-calendar`, next to the existing files.
+The pull request that describes a unit also removes it from `deploy-units.json`. Copy
+`terragrunt.hcl` and `state.hcl` from `live/aws/staging/workloads/lambda/python/squash-calendar`.
 
 1. `state.hcl`: the key from `backend.tf`.
 2. Declare each file the unit uses outside its folder: var files with `mark_as_read`, module
    folders with `mark_glob_as_read`. App code and builders are not inputs: the tfvars name the zip.
-3. Keep `source` from the repository root, so that relative module paths work. Keep
-   `exclude_from_copy = ["**/backend.tf"]` while `backend.tf` exists, or the plan fails with a
-   duplicate backend.
-4. Plan with `tofu` and with Terragrunt, both with `-lock=false`. Both must show no changes.
-
-Adding the files selects the unit in today's CI, so the pull request needs the `apply` label.
-
-When the unit leaves `deploy-units.json` (#610), change the tests that look it up there:
-`scripts/tests/test_deploy_units.py`, `test_lambda_build.py`, `test_apply_lock.py` and
-`test_supabase_unit.py`, and the `tests/test_infrastructure.py` of the squash and zwift
-calendars.
+3. Keep `source` from the repository root, so that relative module paths work. Delete `backend.tf`:
+   `live/root.hcl` writes the backend.
+4. Every plan in CI must show no changes. Then the pull request needs no label.
+5. Search for the unit's old ID in workflows, scripts, tests and docs. Move a step that runs after
+   its apply to `units.yml`.
 
 ## Variable files
 
@@ -113,7 +141,7 @@ terraform {
   the unit's folder, and every `../` path to a shared file or module fails.
 
 - A missing file fails the run.
-- `-var` on the command line wins over the file, so CI can still pass `-var aws_profile=`.
+- `-var` on the command line wins over the file, so CI passes `-var aws_profile=` (the `ci` block in each calendar).
 - A saved plan keeps the values it was planned with.
 
 ## The state bucket and lock table
@@ -148,18 +176,19 @@ A saved plan can be applied through Terragrunt: `plan -out=<file>`, then `apply 
 
 ### Using them
 
-`scripts/saved_plan.py` does all of it. The `units` workflow calls `save` and `comment`. Nothing
-calls `unapprove` or `apply` until #610 does. Run `save` and `apply` from a
-pull request's merge commit, in a `pull_request` job.
+`scripts/saved_plan.py` does all of it. The `units` workflow calls it. `save`, `to-apply` and
+`apply` run from a pull request's merge commit, in a `pull_request` job.
 
 | Command | Does | Needs |
 | --- | --- | --- |
 | `save --unit <folder> --record <file>` | Plans in a copy with only the declared files, uploads the plan and writes its record | Plan role |
-| `comment <record>...` | Prints the comment for all the plans | Nothing |
+| `comment <record>...` | Prints the comment for all the plans. Fails if GitHub would refuse its size | Nothing |
+| `pending <record>...` | Fails if a plan has changes | Nothing |
 | `unapprove --pr <number>` | Removes the `apply` label. Run it when posting a new comment | `pull-requests: write` |
+| `to-apply --units-json <units>` | Checks the approval, and lists the units with changes | `GH_TOKEN`, the `labeled` event |
 | `apply --unit <folder>` | Checks the reviewed plan and applies it | Apply role, `GH_TOKEN`, the `labeled` event |
 
-Arguments of `save` after `--` go to `plan`, such as `-- -var aws_profile=`. `apply` does not
+Arguments of `save` after `--` go to `plan`, such as `-- -refresh=false`. `apply` does not
 take the apply lock: take it first with `scripts/apply_lock.py`.
 
 **What apply trusts.** The newest plan comment by `github-actions[bot]`, unchanged since the
@@ -241,12 +270,9 @@ OpenTofu takes `s3` as the bucket name and fails.
 
 ## Not proven
 
-- Applying a saved plan with the S3 backend, or with real providers.
-- `scripts/saved_plan.py apply` against real S3 and GitHub, and posting the comment: both are
-  faked in the tests.
+- Applying with the `units` workflow: the lock, a saved plan from S3 with real providers, a failure
+  in the middle of a stage, trying again, and undo. The scripts are tested with stand-ins.
 - That the plan role cannot delete a state. There is no safe way to try it.
 - Planning on one operating system and applying on another.
 - Modules from our own bucket, with the roles CI uses.
-- The declared files check on a real unit in CI. On a laptop, `squash-calendar` planned in a copy
-  with 16 files showed no changes.
-- Order, a failure in the middle of a stage and a changed output with real applies.
+- More than one stage, and planning again after an output changed. No unit needs either yet.

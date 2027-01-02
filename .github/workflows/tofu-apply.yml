@@ -288,28 +288,6 @@ jobs:
           SUPABASE_BACKSTAGE_DB_PASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_DB_PASSWORD }}
           SUPABASE_LLM_CHAT_DB_PASSWORD: ${{ secrets.SUPABASE_LLM_CHAT_DB_PASSWORD }}
         run: python3 scripts/supabase-unit.py apply
-      - name: Initialize iRacing calendar after apply
-        if: contains(fromJSON(needs.detect.outputs.units).*.id, 'aws-staging-iracing-calendar')
-        continue-on-error: true
-        run: uv run --frozen --directory apps/lambda/python/3.14/iracing-calendar python -m iracing_calendar.cli sync --function iracing-calendar-sync
-
-      - name: Initialize Zwift calendar after apply
-        if: contains(fromJSON(needs.detect.outputs.units).*.id, 'aws-staging-zwift-calendar')
-        run: uv run --frozen --directory apps/lambda/python/3.14/zwift-calendar python -m zwift_calendar.cli sync --function zwift-calendar-sync
-
-      - name: Initialize squash calendar after apply
-        if: contains(fromJSON(needs.detect.outputs.units).*.id, 'aws-staging-squash-calendar')
-        run: uv run --frozen --directory apps/lambda/python/3.14/squash-calendar python -m squash_calendar sync
-
-      - name: Initialize swimming calendar after apply
-        if: contains(fromJSON(needs.detect.outputs.units).*.id, 'aws-staging-swim-calendar')
-        run: uv run --frozen --directory apps/lambda/python/3.14/swim-calendar python -m swim_calendar sync
-
-      - name: Initialize Paul Reynolds calendar after apply
-        if: contains(fromJSON(needs.detect.outputs.units).*.id, 'aws-staging-paul-reynolds-swim-calendar')
-        continue-on-error: true
-        run: uv run --frozen --directory apps/lambda/python/3.14/swim-calendar python -m swim_calendar sync --function paul-reynolds-swim-calendar-sync
-
       - name: Deploy Talos through visible guarded stages
         id: talos
         if: contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab')

@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("lambda_build", ROOT / "scripts/lambda-build.py")
 build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build)
-UNITS = {unit["id"]: unit for unit in json.loads((ROOT / "deploy-units.json").read_text())["units"]}
 
 # Blocks that write a file while OpenTofu plans. A saved plan is applied on a new
 # runner, which does not have that file.
@@ -45,15 +44,16 @@ class NoBuildWhilePlanning(unittest.TestCase):
 
 
 class Calendars(unittest.TestCase):
-    def test_each_names_a_release_and_only_infrastructure_selects_it(self):
+    def test_each_names_a_release_and_reads_only_infrastructure(self):
         for builder, calendars in build.CALENDARS.values():
             self.assertTrue((ROOT / builder).is_file(), builder)
             for name in calendars:
                 with self.subTest(calendar=name):
-                    unit = UNITS[f"aws-staging-{name}"]
-                    self.assertEqual(unit["watch"], [
-                        unit["path"] + "/", unit["var_file"], "modules/aws/swimming-calendar/"])
-                    self.assertRegex((ROOT / unit["var_file"]).read_text(),
+                    var_file = f"config/environments/aws/staging/{name}.tfvars"
+                    unit = (ROOT / f"live/aws/staging/workloads/lambda/python/{name}/terragrunt.hcl").read_text()
+                    self.assertEqual(re.findall(r'mark_(?:glob_)?as_read\("\$\{local.root\}/(.+)"\)', unit),
+                                     [var_file, "modules/aws/swimming-calendar/**"])
+                    self.assertRegex((ROOT / var_file).read_text(),
                                      rf'(?m)^release_zip_key = "stable/{name}/[0-9a-f]{{64}}\.zip"$')
 
 

@@ -242,6 +242,8 @@ class CommandTests(unittest.TestCase):
         self.run_command('take', '--pr', '5', 'talos-homelab')
         with self.assertRaisesRegex(SystemExit, 'talos-homelab was applied under this lock'):
             self.run_command('take', '--pr', '5', '--units-json', self.UNITS)
+        # A refused run records nothing. Otherwise neither workflow could undo the other's states.
+        self.assertEqual(lock.read(self.call)['states'], ['talos-homelab'])
         # CI never applies this one, so a hand apply of it does not stop CI.
         self.assertEqual(lock.unplanned(['proxmox-homelab-secondary'], []), [])
 
@@ -297,12 +299,16 @@ class DetectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing from deploy-units.json: gone'):
             changes.selection([''], ['gone'])
 
+    def test_states_of_the_units_workflow_are_left_to_it(self):
+        values = changes.selection([''], ['live/aws/staging/terragrunt-test'])
+        self.assertEqual((values['units'], values['undo']), ([], 'false'))
+
 
 class InfraScriptTests(unittest.TestCase):
-    def infra(self, *arguments, pr='5'):
+    def infra(self, *arguments, pr='5', unit='aws-staging-account'):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ('aws', 'tofu'):
+            for name in ('aws', 'tofu', 'terragrunt'):
                 tool = root / name
                 # get-item must answer with our own row for the script to report it.
                 row = json.dumps({'Item': {'holder': {'S': 'pr/5'}, 'rev': {'S': 'r'}}})
@@ -313,10 +319,10 @@ class InfraScriptTests(unittest.TestCase):
             pulls.mkdir(parents=True)
             (pulls / '5').write_text('{"state": "open"}')
             env = {'PATH': f"{root}{os.pathsep}{os.environ['PATH']}", 'GITHUB_API_URL': f'file://{root}',
-                   'HOME': directory}
+                   'HOME': directory, 'TERRAGRUNT_BIN': 'terragrunt'}
             if pr:
                 env['APPLY_PR'] = pr
-            done = subprocess.run([str(ROOT / 'scripts/infra.sh'), 'aws-staging-account', *arguments],
+            done = subprocess.run([str(ROOT / 'scripts/infra.sh'), unit, *arguments],
                                   env=env, capture_output=True, text=True)
             log = (root / 'log').read_text().splitlines() if (root / 'log').exists() else []
             return done, [' '.join(line.split()[:3]) for line in log]
@@ -338,6 +344,14 @@ class InfraScriptTests(unittest.TestCase):
                 done, log = self.infra(*arguments, pr=None)
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual([line.split()[0] for line in log], ['tofu'])
+
+    def test_a_terragrunt_unit_is_named_by_its_folder(self):
+        unit = 'live/aws/staging/terragrunt-test'
+        for arguments, expected in ((['plan'], ['terragrunt plan']),
+                                    (['apply'], ['aws dynamodb update-item', 'aws dynamodb get-item',
+                                                 'terragrunt apply'])):
+            done, log = self.infra(*arguments, unit=unit + '/', pr='5')
+            self.assertEqual((done.returncode, log), (0, expected), done.stderr)
 
     def test_missing_or_bad_pull_request_number_stops_before_anything(self):
         for pr in (None, 'abc', '0'):
@@ -368,6 +382,32 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("if: needs.detect.outputs.undo == 'true'", job)
         self.assertLess(job.index('mode: apply'), job.index('release-undone'))
         self.assertIn('group: tofu-apply\n      cancel-in-progress: false', job)
+
+    def test_units_takes_the_lock_before_it_applies(self):
+        lock_job, apply_job = self.job('units.yml', 'lock', 'apply'), self.job('units.yml', 'apply', 'unlock')
+        self.assertLess(lock_job.index('saved_plan.py to-apply'), lock_job.index('apply_lock.py take'))
+        self.assertIn('needs: [planner, lock]', apply_job)
+        self.assertIn('needs: [planner, lock, apply]', self.job('units.yml', 'unlock', 'units-gate'))
+
+    def test_units_gate_passes_only_if_every_needed_job_did(self):
+        step = self.job('units.yml', 'units-gate', 'enable-auto-merge').split('        run: |\n', 1)[1]
+        script = step.split('      - uses:', 1)[0]
+        ok = {'PLANNER': 'success', 'UNITS': '[1]', 'UNDO': 'false', 'CHANGED': '[1]'}
+        push = {**ok, 'ACTION': 'synchronize', 'PLAN': 'success'}
+        label = {**ok, 'ACTION': 'labeled', 'LOCK': 'success', 'APPLY': 'success'}
+        nothing = {**label, 'CHANGED': '[]', 'APPLY': 'skipped'}
+        for values, passes in (
+                (push, True), ({**push, 'PLAN': 'failure'}, False), ({**push, 'PLAN': 'skipped'}, False),
+                ({**push, 'PLANNER': 'cancelled'}, False), ({**push, 'PLANNER': 'skipped', 'UNITS': ''}, False),
+                ({**push, 'UNITS': '[]', 'PLAN': 'skipped'}, True),
+                (label, True), ({**label, 'APPLY': 'failure'}, False), ({**label, 'APPLY': 'skipped'}, False),
+                ({**label, 'LOCK': 'failure', 'APPLY': 'skipped'}, False), (nothing, True),
+                ({**label, 'UNDO': 'true'}, False), ({**label, 'UNDO': 'true', 'UNLOCK': 'success'}, True),
+                ({**nothing, 'UNDO': 'true', 'UNLOCK': 'failure'}, False)):
+            with self.subTest(values=values):
+                env = {**dict.fromkeys(('PLAN', 'LOCK', 'APPLY', 'UNLOCK'), 'skipped'), **values}
+                done = subprocess.run(['bash', '-e', '-c', script], env={**env, 'PATH': os.environ['PATH']})
+                self.assertEqual(done.returncode == 0, passes)
 
     def test_plan_and_apply_detect_from_the_same_lock_with_the_plan_role(self):
         for workflow, after in (('tofu-plan.yml', 'plan'), ('tofu-apply.yml', 'apply')):

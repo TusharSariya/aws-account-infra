@@ -47,8 +47,6 @@ class SelectionTests(unittest.TestCase):
         for source in ('iracing_calendar/cli.py', 'pyproject.toml', 'uv.lock', 'tests/test_auth_infrastructure.py'):
             self.assertEqual(units.select_units([base + source], units.load_units()), [], source)
         self.assertEqual(units.select_units(['scripts/iracing-package.py'], units.load_units()), [])
-        selected = units.select_units(['config/environments/aws/staging/iracing-calendar.tfvars'], units.load_units())
-        self.assertEqual([u['id'] for u in selected], ['aws-staging-iracing-calendar'])
 
     def test_shared_module_selects_only_consumers(self):
         selected = units.select_units(['modules/aws/ecr_repository/main.tf'], units.load_units())
