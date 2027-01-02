@@ -1,4 +1,4 @@
-# Proves the Terragrunt setup. It owns no resources and is never applied.
+# Proves the Terragrunt setup and the units workflow. It owns no resources and is never applied.
 include "root" {
   path = find_in_parent_folders("root.hcl")
 }
