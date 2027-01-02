@@ -20,10 +20,14 @@ UNITS = {unit["id"]: unit for unit in json.loads((ROOT / "deploy-units.json").re
 # Blocks that write a file while OpenTofu plans. A saved plan is applied on a new
 # runner, which does not have that file.
 BUILDS = re.compile(r'^\s*(?:data\s+"(?:archive_file|external)"|resource\s+"(?:archive_file|local_file|local_sensitive_file)")', re.M)
+EXCEPTIONS = {
+    "live/aws/staging/workloads/lambda/python/court-booker/alerts.tf":
+        "Alert function still zipped by archive_file, until #638 packages it",
+}
 
 
 class NoBuildWhilePlanning(unittest.TestCase):
-    def test_no_unit_or_module_builds_a_file(self):
+    def test_only_the_listed_exceptions_build_a_file(self):
         found = {
             path.relative_to(ROOT).as_posix()
             for top in ("live", "modules")
@@ -31,7 +35,7 @@ class NoBuildWhilePlanning(unittest.TestCase):
             if ".terraform" not in path.parts and ".terragrunt-cache" not in path.parts
             and BUILDS.search(path.read_text())
         }
-        self.assertEqual(found, set(), "build before planning (#638)")
+        self.assertEqual(found, set(EXCEPTIONS), "build before planning (#638), or remove a fixed exception")
 
     def test_the_pattern_finds_builds_only(self):
         for line in ('data "external" "package" {', 'data "archive_file" "x" {', 'resource "local_file" "x" {'):

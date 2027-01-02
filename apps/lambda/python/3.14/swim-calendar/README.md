@@ -88,8 +88,8 @@ AWS_PROFILE=admin AWS_DEFAULT_REGION=us-east-1 \
   python -m swim_calendar sync --function paul-reynolds-swim-calendar-sync
 ```
 
-No alarm or email reports failures; check the function logs and failure queue.
-Hourly health invocations check each
+Independent sync/feed and failed-delivery alarms use the existing SNS/SES alert
+path, identifying the affected service. Hourly health invocations check each
 snapshot is less than 36 hours old. Logs retain 14 days, noncurrent snapshots
 35 days. Unknown upstream shapes can require an adapter update; do not clear a
 feed to bypass validation.

@@ -159,5 +159,5 @@ An explicit sync can recover the event without repeating the booking operation.
 After applying, run `calendar sync`, set the private key, and compare the private
 ICS against actual reservations without making test bookings. Verify display times
 in Outlook and the public URL in Google Calendar, and confirm the public feed omits
-private bookings before sharing it. API access logs omit paths and keys. No alarm or
-email reports failures; check the Step Functions history and the function logs.
+private bookings before sharing it. API access logs omit paths and keys; operational alerts distinguish publication, reconciliation,
+feed, and workflow timeout failures.

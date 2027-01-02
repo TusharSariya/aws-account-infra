@@ -128,8 +128,8 @@ Protocol: [OAuth token endpoint](https://oauth.iracing.com/oauth2/book/token_end
 ## Preview and operations
 
 Refresh runs every six hours. Hourly health checks alert once the snapshot exceeds
-24 hours. No alarm or email reports failures; check the sync Lambda logs and failure
-queue. Extraction failures leave the last good feed intact. A conditional S3 lease
+24 hours. Authentication failures use the sync Lambda alarm and existing SNS/SES
+channel. Extraction failures leave the last good feed intact. A conditional S3 lease
 fences atomic publication; concurrent invocations report busy. Snapshot versions and
 content-addressed Lambda artifacts provide rollback; old snapshots expire after 35 days.
 

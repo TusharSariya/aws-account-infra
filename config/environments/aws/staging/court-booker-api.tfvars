@@ -14,3 +14,4 @@ default_tags = {
 
 booker_api_zip_key   = "stable/court-booker/e1516dc74b9b036b0cc19df30b1cce49c5799f98.zip"
 api_schedule_enabled = true
+alert_email          = "tushar.97@hotmail.com"

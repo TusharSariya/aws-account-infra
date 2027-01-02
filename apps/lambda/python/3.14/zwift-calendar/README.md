@@ -94,8 +94,8 @@ replace just one. Each feed supports its own ETag/304 and returns 503 before
 initialization. Moving an event between bands preserves its UID and revision
 history while removing it from the other feed. A separate
 hourly health invocation alerts when the last successful publication is more
-than three hours old. No alarm or email reports Lambda errors or delivery failures;
-check the function logs and failure queue.
+than three hours old. Lambda errors and delivery failures use the existing
+calendar SNS alert channel.
 
 ## Operator commands and rollout
 

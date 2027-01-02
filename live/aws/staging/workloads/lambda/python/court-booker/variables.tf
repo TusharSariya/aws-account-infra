@@ -33,3 +33,9 @@ variable "api_schedule_enabled" {
   default     = false
   description = "When true, EventBridge schedules for the API booker are ENABLED."
 }
+
+variable "alert_email" {
+  type        = string
+  default     = "tushar.97@hotmail.com"
+  description = "SES destination for court-booker-api CloudWatch alarms. Reuses the identity created by the Playwright stack."
+}
