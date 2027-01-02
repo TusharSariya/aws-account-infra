@@ -17,9 +17,12 @@ on:
       - "scripts/saved_plan.py"
       - "scripts/plan_storage_check.py"
       - "scripts/apply_approval.py"
+      - "scripts/unit_planner.py"
+      - "scripts/deploy-units.py"
       - "scripts/tests/test_terragrunt.py"
       - "scripts/tests/test_saved_plan.py"
       - "scripts/tests/test_plan_storage_check.py"
+      - "scripts/tests/test_unit_planner.py"
       - ".github/actions/setup-terragrunt/**"
       - ".github/actions/setup-opentofu/**"
       - ".github/workflows/terragrunt.yml"
@@ -56,16 +59,11 @@ jobs:
       - name: Test settings and saved plans
         env:
           TERRAGRUNT_BIN: ${{ steps.terragrunt.outputs.path }}
-        run: python3 -m unittest -v scripts/tests/test_terragrunt.py scripts/tests/test_saved_plan.py scripts/tests/test_plan_storage_check.py
+        run: python3 -m unittest -v scripts/tests/test_terragrunt.py scripts/tests/test_saved_plan.py scripts/tests/test_plan_storage_check.py scripts/tests/test_unit_planner.py
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.TOFU_PLAN_ROLE_ARN }}
           aws-region: us-east-1
-      - name: Plan the test unit
-        working-directory: live/aws/staging/terragrunt-test
-        env:
-          TERRAGRUNT_BIN: ${{ steps.terragrunt.outputs.path }}
-        run: '"$TERRAGRUNT_BIN" plan -input=false -no-color -lock=false'
       # The comment goes to the job summary only, not to the pull request.
       - name: Save a plan of the test unit
         env:

@@ -247,10 +247,40 @@ class SaveAndApply(Fixture):
                  '    external = { source = "hashicorp/external", version = "2.3.5" }\n  }\n}\n'
                  'data "external" "build" {\n  program = ["sh", "-c", '
                  '"echo built > \'${path.module}/package.zip\'; echo {}"]\n}\n')
+        root = self.copy(build)
+        subprocess.run(['tofu', 'providers', 'lock'], cwd=root / UNIT, check=True, capture_output=True)
         with self.assertRaises(SystemExit) as stopped:
-            self.save(self.copy(build))
+            self.save(root)
         self.assertIn('package.zip', str(stopped.exception))
         self.assertFalse((self.tmp / 's3').exists())
+
+    def test_a_file_that_is_not_declared_is_missing(self):
+        root = self.copy(data('first', value='file("${path.module}/../notes.txt")'))
+        (root / 'notes.txt').write_text('notes')
+        with self.assertRaisesRegex(SystemExit, 'failed with exit code 1'):
+            self.save(root)
+        unit = root / UNIT / 'terragrunt.hcl'
+        unit.write_text(unit.read_text().replace('locals {', 'locals {\n  notes = mark_as_read('
+                                                 '"${get_terragrunt_dir()}/../notes.txt")'))
+        self.assertEqual(self.save(root)['lines'][0][1], 'terraform_data.first')
+
+    def test_code_that_hides_a_missing_file_is_refused(self):
+        root = self.copy(data('first', value='length(fileset("${path.module}/../notes", "*"))'))
+        with self.assertRaisesRegex(SystemExit, 'unit/main.tf can hide a file'):
+            self.save(root)
+
+    def test_the_copy_holds_the_units_it_depends_on(self):
+        root = self.copy(data('first'))
+        (root / 'base').mkdir()
+        (root / 'base/terragrunt.hcl').write_text('')
+        (root / 'other.txt').write_text('')
+        unit = root / UNIT / 'terragrunt.hcl'
+        unit.write_text(unit.read_text() + 'dependency "base" {\n  config_path = "../base"\n}\n')
+        with saved_plan.declared_copy(root, UNIT) as copy:
+            self.assertEqual({str(path.relative_to(copy)) for path in copy.rglob('*')
+                              if path.is_file() and '.git' not in path.parts},
+                             {'root.hcl', 'values.tfvars', 'unit/main.tf', 'unit/terragrunt.hcl',
+                              'base/terragrunt.hcl'})
 
 
 def plan(*resources, outputs=None):

@@ -28,13 +28,17 @@ include "root" {
   path = find_in_parent_folders("root.hcl")
 }
 
+locals {
+  var_file = mark_as_read("${get_terragrunt_dir()}/../values.tfvars")
+}
+
 terraform {
   # Like a real unit: run from a copy of the whole repository.
   source = "${get_terragrunt_dir()}/..//unit"
 
   extra_arguments "var_files" {
     commands           = get_terraform_commands_that_need_vars()
-    required_var_files = ["${get_terragrunt_dir()}/../values.tfvars"]
+    required_var_files = [local.var_file]
   }
 }
 '''
