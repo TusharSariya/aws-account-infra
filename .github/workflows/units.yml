@@ -5,18 +5,6 @@ name: units
 # How it works: docs/designs/cicd/ARCH/terragrunt.md
 on:
   pull_request:
-    # scripts/unit_planner.py reads this list too. Use whole folders (`/**`) or exact files.
-    paths:
-      - ".github/workflows/units.yml"
-      - ".terragrunt-version"
-      - "config/environments/**"
-      - "deploy-units.json"
-      - "live/**"
-      - "modules/**"
-      - "scripts/saved_plan.py"
-      - "scripts/unit_planner.py"
-  # From units-check, for a pull request too large for the filter.
-  workflow_call:
 
 concurrency:
   group: units-${{ github.event.pull_request.number }}
@@ -45,7 +33,7 @@ jobs:
         env:
           TERRAGRUNT_BIN: ${{ steps.terragrunt.outputs.path }}
         shell: bash
-        run: python3 scripts/unit_planner.py units | tee -a "$GITHUB_OUTPUT"
+        run: python3 scripts/unit_planner.py | tee -a "$GITHUB_OUTPUT"
 
   plan:
     needs: planner
@@ -90,20 +78,34 @@ jobs:
           path: ${{ runner.temp }}/record-${{ strategy.job-index }}.json
           if-no-files-found: error
           overwrite: true
-          retention-days: 1
+          retention-days: 30 # As long as a failed job can be rerun.
 
-  # A cancelled run reports nothing: a newer one will.
-  report:
+  # The check. It always runs, because GitHub counts a skipped job as a success.
+  units-gate:
     needs: [planner, plan]
-    if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    if: always()
+    runs-on: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write
-      statuses: write
     steps:
+      - name: Stop for a fork
+        if: github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo '::error::Units are not planned for a fork. Push the branch to this repository.'
+          exit 1
+      - name: Check that every changed unit was planned
+        env:
+          PLANNER: ${{ needs.planner.result }}
+          PLAN: ${{ needs.plan.result }}
+          UNITS: ${{ needs.planner.outputs.units }}
+        run: |
+          echo "planner: $PLANNER, plan: $PLAN, units: $UNITS"
+          [[ "$PLANNER" == success ]]
+          [[ "$PLAN" == success || ( "$PLAN" == skipped && "$UNITS" == '[]' ) ]]
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: needs.plan.result == 'success'
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -115,28 +117,12 @@ jobs:
       - name: Write the comment
         if: needs.plan.result == 'success'
         run: python3 scripts/saved_plan.py comment "$RUNNER_TEMP"/records/*.json > "$RUNNER_TEMP/comment.md"
-      - name: Comment and set the status
-        if: always()
+      - name: Post the comment
+        if: needs.plan.result == 'success'
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
-        env:
-          READY: ${{ job.status == 'success' && needs.planner.result == 'success' && (needs.plan.result == 'success' || needs.planner.outputs.units == '[]') }}
-          PLANNED: ${{ needs.plan.result == 'success' }}
         with:
           script: |
-            const { READY, PLANNED, RUNNER_TEMP } = process.env;
-            const url = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const report = (state, description) => github.rest.repos.createCommitStatus({
-              ...context.repo, sha: context.payload.pull_request.head.sha,
-              context: 'units-gate', state, description, target_url: url,
+            const body = require('fs').readFileSync(`${process.env.RUNNER_TEMP}/comment.md`, 'utf8');
+            await github.rest.issues.createComment({
+              ...context.repo, issue_number: context.issue.number, body,
             });
-            if (READY !== 'true') {
-              await report('failure', 'Planning failed. See the run.');
-              return;
-            }
-            if (PLANNED === 'true') {
-              const body = require('fs').readFileSync(`${RUNNER_TEMP}/comment.md`, 'utf8');
-              await github.rest.issues.createComment({
-                ...context.repo, issue_number: context.issue.number, body,
-              });
-            }
-            await report('success', PLANNED === 'true' ? 'Every changed unit has a plan.' : 'No unit changed.');

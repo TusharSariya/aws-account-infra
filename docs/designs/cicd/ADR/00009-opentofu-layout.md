@@ -10,7 +10,9 @@ each state must be able to run on our runners or GitHub's
 
 - GitHub's path filters work on whole workflows, not on single jobs.
 - Separate workflows cannot wait for each other.
-- A required workflow that a path filter skips blocks the merge.
+- A required check must report on every pull request. A workflow that a path filter skips
+  reports nothing, and blocks the merge.
+- GitHub counts a skipped job as a success.
 - GitHub cannot add jobs to a graph while it runs, but a job can output the list of jobs for
   a later matrix, with a runner for each.
 - Terragrunt knows the order of states, but runs them all on one runner.
@@ -42,9 +44,11 @@ or compares the plan with one from the full checkout. They are listed in
 
 ### Workflow
 
-**One workflow delivers every state, started by GitHub's path filter.** The filter is broad:
-it covers `live/`, the published modules and every file the states declare, and a check fails
-if it misses one.
+**One workflow delivers every state, and it starts on every pull request.** Terragrunt alone
+decides what changed. If nothing did, no plan or apply job starts.
+
+Why: the required check has to report on every pull request. A path filter would only add a
+second workflow to report when the first is skipped, and a second list of files to keep right.
 
 **A planner job builds the list of jobs.** Terragrunt gives it the changed states and their
 dependencies. It also adds the states that the pull request has already applied, which are
@@ -90,8 +94,8 @@ and continues.
 
 **One required check.** It passes when no state or module was touched, or when every selected
 state has nothing left to apply and every changed module was released. Every other case blocks
-the merge, including when the workflow never starts. The check is a commit status: a small job
-sets it when nothing was touched, and the workflow sets it otherwise.
+the merge, including when the workflow never starts. The check is the workflow's last job. It
+always runs, so that it is never skipped and counted as a success.
 
 ### Dependencies between states
 
@@ -133,14 +137,15 @@ The CI runner image is always built on GitHub's.
 
 ```mermaid
 flowchart TD
-    PR["Pull request"] --> F{"Path filter:<br/>infrastructure<br/>file changed?"}
-    F -- no --> OK["Required check passes"]
-    F -- yes --> TG
+    PR["Pull request"] --> TG
 
     subgraph planner["Planner job on a GitHub runner"]
         TG["Terragrunt selects the changed states<br/>and those that depend on them"]
-        TG --> L["Script lists the jobs:<br/>state, stage, runner kind and size"]
+        TG --> F{"Any selected?"}
+        F -- yes --> L["Script lists the jobs:<br/>state, stage, runner kind and size"]
     end
+
+    F -- no --> OK["Required check passes"]
 
     L --> P1["Plan state A<br/>new runner of ours"]
     L --> P2["Plan state B<br/>new runner of ours"]
@@ -226,6 +231,13 @@ The chosen option is in bold.
 | One matrix without stages | Simple, and as parallel as possible | No order |
 | A workflow engine in the cluster | Builds any graph while it runs | Cannot change what it runs on |
 
+### Starting the workflow
+
+| Option | Pros | Cons |
+| --- | --- | --- |
+| **On every pull request** | One workflow and one check. Terragrunt is the only judge of what changed | Two short jobs when nothing changed |
+| GitHub's path filter | Nothing of this workflow runs when it does not match | A second workflow must report the check. A second list of files. GitHub reads only the first 3,000 changed files |
+
 ### Sharing runners
 
 | Option | Pros | Cons |
@@ -254,8 +266,7 @@ The chosen option is in bold.
 
 ## Consequences
 
-- Only a small status job runs on every pull request.
-- A broad filter sometimes starts a planner that finds nothing to do.
+- The planner and the check run on every pull request, and often find nothing to do.
 - A wide change needs many runners at once. If the cluster has no room, jobs wait, so small
   runners and enough quota matter more than runner speed.
 - Every stage adds a wait for new runners, so dependencies are declared only where one state

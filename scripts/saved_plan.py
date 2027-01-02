@@ -122,7 +122,7 @@ def initialized(root, unit):
         def terragrunt(*arguments, **options):
             return run([*command, *arguments], cwd=root / unit, env=environment, **options)
 
-        terragrunt("init", "-input=false")
+        terragrunt("init", "-input=false", "-lockfile=readonly")
         yield terragrunt, temporary
 
 

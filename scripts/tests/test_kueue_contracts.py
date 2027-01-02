@@ -524,9 +524,12 @@ class Contracts(unittest.TestCase):
             workflow=yaml.load((ROOT/'.github/workflows'/f'{name}.yml').read_text(),Loader=yaml.BaseLoader)
             self.assertIn('!cancelled()' if name == 'sdk-publish-stable' else 'always()', workflow['jobs'][key]['if'])
         for p in (ROOT/'.github/workflows').glob('*.yml'):
-            for job in yaml.load(p.read_text(),Loader=yaml.BaseLoader)['jobs'].values():
+            jobs=yaml.load(p.read_text(),Loader=yaml.BaseLoader)['jobs']
+            # Fails a fork instead of skipping, because a skipped check passes.
+            units_gate=jobs['units-gate'] if p.stem == 'units' else None
+            for job in jobs.values():
                 if 'CI_EXECUTOR' in str(job.get('runs-on','')):
-                    if p.stem == 'gitleaks':
+                    if p.stem == 'gitleaks' or job is units_gate:
                         self.assertIn("head.repo.full_name != github.repository && 'ubuntu-latest'", job['runs-on'])
                     else:
                         self.assertIn('head.repo.full_name == github.repository',job['if'])

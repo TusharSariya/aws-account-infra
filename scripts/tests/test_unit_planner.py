@@ -18,9 +18,8 @@ class Planner(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
-        for name in ('.github/workflows/units.yml', 'scripts/deploy-units.py'):
-            (self.root / name).parent.mkdir(parents=True)
-            shutil.copy(ROOT / name, self.root / name)
+        (self.root / 'scripts').mkdir()
+        shutil.copy(ROOT / 'scripts/deploy-units.py', self.root / 'scripts')
         self.listed('live/old')
         self.write('README.md', '')
         self.write('live/old/main.tf', '')
@@ -72,12 +71,10 @@ class Planner(unittest.TestCase):
 
     def test_a_changed_unit_and_those_that_need_it_in_order(self):
         self.change('config/environments/base.tfvars', 'live/alone/main.tf')
-        self.assertTrue(unit_planner.touched(self.root))
         self.assertEqual(self.selected(), {'base': 1, 'alone': 1, 'service': 2, 'edge': 3})
 
-    def test_a_change_outside_the_path_filter(self):
+    def test_a_change_that_no_unit_uses(self):
         self.change('README.md')
-        self.assertFalse(unit_planner.touched(self.root))
         self.assertEqual(self.selected(), {})
 
     def test_units_of_both_workflows_are_split(self):
@@ -100,11 +97,14 @@ class Planner(unittest.TestCase):
         self.commit()
         self.refused('were removed.*live/alone')
 
-    def test_a_declared_file_outside_the_path_filter(self):
-        self.write('shared/file.json', '{}')
-        self.unit('alone', declares='shared/file.json')
+    def test_units_that_terragrunt_leaves_out(self):
+        self.write('.terragrunt-filters', '!./live/alone\n')
+        self.change('live/alone/main.tf')
+        self.refused('leaves out.*: live/alone$')
+        (self.root / '.terragrunt-filters').unlink()
+        self.unit('base', needs='edge')
         self.commit()
-        self.refused('path filter.*shared/file.json')
+        self.refused('leaves out.*: live/base, live/edge, live/service$')
 
 
 if __name__ == '__main__':

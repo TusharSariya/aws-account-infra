@@ -247,8 +247,10 @@ class SaveAndApply(Fixture):
                  '    external = { source = "hashicorp/external", version = "2.3.5" }\n  }\n}\n'
                  'data "external" "build" {\n  program = ["sh", "-c", '
                  '"echo built > \'${path.module}/package.zip\'; echo {}"]\n}\n')
+        root = self.copy(build)
+        subprocess.run(['tofu', 'providers', 'lock'], cwd=root / UNIT, check=True, capture_output=True)
         with self.assertRaises(SystemExit) as stopped:
-            self.save(self.copy(build))
+            self.save(root)
         self.assertIn('package.zip', str(stopped.exception))
         self.assertFalse((self.tmp / 's3').exists())
 

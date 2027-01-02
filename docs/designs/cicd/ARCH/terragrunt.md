@@ -13,7 +13,7 @@ today's workflow still deploys it with plain OpenTofu until #610. The design is
 | Install and run | `scripts/terragrunt.py`, `.github/actions/setup-terragrunt` |
 | Shared backend settings | `live/root.hcl` |
 | Test unit, owns nothing, never applied | `live/aws/staging/terragrunt-test` |
-| Workflow that plans the units | `.github/workflows/units.yml`, `units-check.yml`, `scripts/unit_planner.py` |
+| Workflow that plans the units | `.github/workflows/units.yml`, `scripts/unit_planner.py` |
 | Tests, CI plan and saved plan check (not a required check) | `scripts/tests/test_terragrunt.py`, `scripts/plan_storage_check.py`, `.github/workflows/terragrunt.yml` |
 
 From a unit folder, with OpenTofu 1.11.5 installed:
@@ -31,12 +31,11 @@ It plans the changed Terragrunt units. It applies nothing yet (#610).
 
 ```mermaid
 flowchart TD
-    PR[Pull request] --> C["units-check: does it change a file in the path filter?"]
-    PR -- "GitHub's path filter" --> P["units, planner: changed units and their stages"]
-    C -- no --> S[units-gate status]
+    PR[Pull request] --> P["planner: changed units and their stages"]
+    P -- none --> G["units-gate: the check"]
     P --> U["plan: a new runner for each unit"]
-    U --> R["report: one comment with every plan"]
-    R --> S
+    U --> G
+    G --> C["One comment with every plan"]
 ```
 
 - **Selection** is Terragrunt's `...[main...merge commit]`: the changed units and those that
@@ -44,22 +43,23 @@ flowchart TD
 - **Units in `deploy-units.json`** belong to `tofu-plan` and `tofu-apply`. Describing one in
   Terragrunt as well is an error, except for those in `NOT_YET` in `scripts/unit_planner.py`.
 - The planner also stops when a pull request changes units of both workflows, when a unit's
-  folder was removed, or when a declared file is not in the path filter of `units.yml`.
+  folder was removed, or when Terragrunt leaves out a unit. It does that without an error for
+  units that depend on each other, and for those a `.terragrunt-filters` file excludes.
 - **Each plan** is made by `saved_plan.py save`, in a copy with only the
-  [declared files](#declared-files). The record of each plan goes to the report job as a workflow
+  [declared files](#declared-files). The record of each plan goes to the last job as a workflow
   artifact. The plan file never does.
 
-What the `units-gate` status does. It is not a required check yet:
+What `units-gate` does. It is not a required check yet:
 
-| Case | Status |
+| Case | Result |
 | --- | --- |
-| No file in the path filter changed | Success, from `units-check` |
-| No unit selected, or every plan worked | Success, from `units`. Plans with changes pass too, until #610 applies them |
-| The planner, a plan or the comment failed | Failure |
-| `units` did not start, or was cancelled | None, which blocks once it is required |
+| No unit selected | Passes |
+| Every plan worked | Passes, also for plans with changes, until #610 applies them |
+| The planner, a plan or the comment failed | Fails |
+| The run was cancelled | Never passes |
+| The workflow did not start | No result, which blocks once it is required |
 | Dependabot | The same as any branch here |
-| A fork | None. Its jobs do not run. Push the branch to this repository |
-| More than 3,000 files, where GitHub's filter stops looking | `units-check` starts `units` itself |
+| A fork | Fails. Nothing is planned. Push the branch to this repository |
 
 ## A unit
 
