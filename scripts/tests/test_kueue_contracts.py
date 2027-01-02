@@ -525,11 +525,9 @@ class Contracts(unittest.TestCase):
             self.assertIn('!cancelled()' if name == 'sdk-publish-stable' else 'always()', workflow['jobs'][key]['if'])
         for p in (ROOT/'.github/workflows').glob('*.yml'):
             jobs=yaml.load(p.read_text(),Loader=yaml.BaseLoader)['jobs']
-            # Never skipped, because a skipped check passes.
-            units_gate=jobs['units-gate'] if p.stem == 'units' else None
             for job in jobs.values():
                 if 'CI_EXECUTOR' in str(job.get('runs-on','')):
-                    if p.stem == 'gitleaks' or job is units_gate:
+                    if p.stem == 'gitleaks':
                         self.assertIn("head.repo.full_name != github.repository && 'ubuntu-latest'", job['runs-on'])
                     else:
                         self.assertIn('head.repo.full_name == github.repository',job['if'])

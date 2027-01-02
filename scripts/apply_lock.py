@@ -231,6 +231,7 @@ def main(argv=None, call=aws, api=github):
                        os.environ.get("GITHUB_ACTOR") or "hand", call,
                        lambda other: released(other, api))
             print("Holding the apply lock:", describe(row))
+            # tofu-apply or a laptop may have added states for this pull request since the read.
             check(row)
         elif args.command == "release-undone":
             release_undone(f"pr/{args.pr}", selected, call)

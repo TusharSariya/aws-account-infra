@@ -29,11 +29,12 @@ the matching lines of the release's `SHA256SUMS`.
 
 ## The units workflow
 
-A push plans the changed Terragrunt units. The `apply` label applies those saved plans.
+A push, or any label except `apply`, plans the changed Terragrunt units. The `apply` label applies
+those saved plans. `planner` and `units-gate` run on GitHub's runners, the other jobs on ours.
 
 ```mermaid
 flowchart TD
-    PR[Push] --> P["planner: selected units and their stages"]
+    PR[Push or another label] --> P["planner: selected units and their stages"]
     P --> U["plan: a new runner for each unit"]
     U --> C["units-gate: removes the apply label,<br/>posts one comment with every plan"]
     C --> E{"Any changes?"}
@@ -66,15 +67,16 @@ What `units-gate` does:
 | A job that had to run failed or was skipped | Fails |
 | The run was cancelled | Never passes |
 | The workflow did not start | No result, which blocks once the check is required |
-| Another label was added | The job reports as `units-other-label`, and the last result stays |
 
 ### Running at the same time
 
 | Case | What happens |
 | --- | --- |
-| A push while planning | The older plans are cancelled |
-| A push while applying | The apply is not cancelled. Units that have not started stop, because the commit changed |
-| Two applies of one pull request | The second waits. If a third comes, GitHub drops the second |
+| Anything new while a run of this pull request is going | It waits. Nothing running is cancelled |
+| A push while applying | Units that have not started stop, because the commit changed. Then the push is planned, from the state the apply left |
+| A third run | It replaces the one that is waiting |
+| A waiting apply is replaced | The replacement plans again and removes the label. Add it again |
+| A waiting plan is replaced by an apply | The apply is refused, because the comment is for an older commit. Push, or add another label |
 | An apply of another pull request, here or in `tofu-apply` | Refused by the [apply lock](../../../runbooks/apply-lock.md), which is kept until the merge |
 | `tofu-apply` for the same pull request | Refused if the lock lists units of the other workflow |
 
@@ -84,13 +86,14 @@ waiting run in a queue and drops the others.
 ### When something fails
 
 1. An apply that fails keeps the lock. The other units of the stage finish.
-2. Push a fix, or open the newest run started by a push and choose **Re-run all jobs**. Everything
-   is planned again. Units that finished show no changes. If `main` has moved, merge it in
-   instead: a run that is started again keeps the old merge commit, and the apply refuses it.
+2. Push a fix, or add any label other than `apply`. Everything is planned again, and units that
+   finished show no changes. If `main` has moved, merge it in. Do not re-run an old run: its
+   result may not count for the required check.
 3. Read the new comment and add the `apply` label again.
 
 - A failed calendar refresh fails the check, except for iRacing and Paul Reynolds, as before.
-  The unit is already applied, so planning again passes. Run that calendar's `sync` by hand.
+  The unit is already applied, so a new plan shows no changes, the check passes and the refresh
+  does not run again. Run that calendar's `sync` by hand.
 - **Undo:** revert the commits in the same pull request, and add the label. It applies the units
   back to `main` and then frees the lock.
 

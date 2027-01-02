@@ -53,6 +53,7 @@ second workflow to report when the first is skipped, and a second list of files 
 **A planner job builds the list of jobs.** Terragrunt gives it the changed states and their
 dependencies. It also adds the states that the pull request has already applied, which are
 listed in the apply lock. It runs on GitHub's runners, so it works when the cluster is down.
+The final check runs there too, because every pull request waits for it and it is tiny.
 
 **A unit never builds a file while planning.** Apply runs on a new runner, which does not have
 files made on the runner that planned.

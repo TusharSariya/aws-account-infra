@@ -1,6 +1,7 @@
 name: units
 
-# A push plans each changed Terragrunt unit. Adding the `apply` label applies those saved plans.
+# Plans each changed Terragrunt unit. Adding the `apply` label applies those saved plans. Every
+# other event plans again, also another label: each run must set units-gate.
 # Every plan and apply has its own runner. Units in deploy-units.json stay with tofu-plan and
 # tofu-apply.
 # How it works: docs/designs/cicd/ARCH/terragrunt.md
@@ -8,18 +9,18 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
 
-# A push replaces an older plan run, but never stops an apply. Applies of one pull request wait
-# for each other, and the apply lock keeps out every other one. Other labels wait for nothing.
+# One run at a time for each pull request: a plan made during an apply could miss its changes.
+# A newer run replaces one that is still waiting.
 concurrency:
-  group: units-${{ github.event.pull_request.number }}-${{ github.event.action != 'labeled' && 'plan' || github.event.label.name == 'apply' && 'apply' || github.run_id }}
-  cancel-in-progress: ${{ github.event.action != 'labeled' }}
+  group: units-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
 
 permissions: {}
 
 jobs:
   planner:
-    if: (github.event.action != 'labeled' || github.event.label.name == 'apply') && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -32,9 +33,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2 # The merge commit and `main`, which it is compared with.
-      - uses: ./.github/actions/talos-runner-setup
-        with:
-          aws: "true"
       - uses: ./.github/actions/setup-terragrunt
         id: terragrunt
       # To read the apply lock.
@@ -50,7 +48,7 @@ jobs:
 
   plan:
     needs: planner
-    if: github.event.action != 'labeled' && needs.planner.outputs.units != '[]' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.label.name != 'apply' && needs.planner.outputs.units != '[]' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     timeout-minutes: 30
     permissions:
@@ -97,7 +95,7 @@ jobs:
   # is undone (docs/runbooks/apply-lock.md).
   lock:
     needs: planner
-    if: github.event.action == 'labeled' && needs.planner.outputs.units != '[]' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.label.name == 'apply' && needs.planner.outputs.units != '[]' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     timeout-minutes: 10
     environment: prod
@@ -235,20 +233,17 @@ jobs:
 
   # The check. It always runs, because GitHub counts a skipped job as a success.
   units-gate:
-    # Another label reports under another name, so it leaves the last result of the check alone.
-    name: ${{ github.event.action == 'labeled' && github.event.label.name != 'apply' && 'units-other-label' || 'units-gate' }}
     needs: [planner, plan, lock, apply, unlock]
     if: always()
-    runs-on: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write
     steps:
       - name: Check the jobs that had to run
-        if: github.event.action != 'labeled' || github.event.label.name == 'apply'
         env:
-          ACTION: ${{ github.event.action }}
+          APPLYING: ${{ github.event.label.name == 'apply' }}
           PLANNER: ${{ needs.planner.result }}
           UNITS: ${{ needs.planner.outputs.units }}
           UNDO: ${{ needs.planner.outputs.undo }}
@@ -262,7 +257,7 @@ jobs:
           ran() { [[ "$1" == success ]] || { [[ "$1" == skipped && "$2" == false ]]; }; }
           [[ "$PLANNER" == success ]]
           [[ "$UNITS" == '[]' ]] && exit 0
-          if [[ "$ACTION" != labeled ]]; then ran "$PLAN" true; exit; fi
+          if [[ "$APPLYING" != true ]]; then ran "$PLAN" true; exit; fi
           ran "$LOCK" true
           ran "$APPLY" "$([[ "$CHANGED" == '[]' ]] && echo false || echo true)"
           ran "$UNLOCK" "$UNDO"

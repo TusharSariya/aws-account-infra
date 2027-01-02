@@ -393,8 +393,8 @@ class WorkflowTests(unittest.TestCase):
         step = self.job('units.yml', 'units-gate', 'enable-auto-merge').split('        run: |\n', 1)[1]
         script = step.split('      - uses:', 1)[0]
         ok = {'PLANNER': 'success', 'UNITS': '[1]', 'UNDO': 'false', 'CHANGED': '[1]'}
-        push = {**ok, 'ACTION': 'synchronize', 'PLAN': 'success'}
-        label = {**ok, 'ACTION': 'labeled', 'LOCK': 'success', 'APPLY': 'success'}
+        push = {**ok, 'APPLYING': 'false', 'PLAN': 'success'}
+        label = {**ok, 'APPLYING': 'true', 'LOCK': 'success', 'APPLY': 'success'}
         nothing = {**label, 'CHANGED': '[]', 'APPLY': 'skipped'}
         for values, passes in (
                 (push, True), ({**push, 'PLAN': 'failure'}, False), ({**push, 'PLAN': 'skipped'}, False),
