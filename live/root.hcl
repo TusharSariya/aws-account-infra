@@ -1,7 +1,11 @@
 # Settings every Terragrunt unit shares. A change here plans all of them.
 terraform_binary              = "tofu"
 terraform_version_constraint  = "= 1.11.5"
-terragrunt_version_constraint = "= ${trimspace(file("${get_parent_terragrunt_dir()}/../.terragrunt-version"))}"
+terragrunt_version_constraint = "= ${local.terragrunt_version}"
+
+locals {
+  terragrunt_version = trimspace(file(mark_as_read("${get_parent_terragrunt_dir()}/../.terragrunt-version")))
+}
 
 remote_state {
   backend = "s3"

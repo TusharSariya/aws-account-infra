@@ -156,8 +156,14 @@ class Settings(unittest.TestCase):
 
     def test_every_state_key_is_used_once(self):
         files = [*(ROOT / 'live').rglob('state.hcl'), *(ROOT / 'live').rglob('backend.tf')]
-        keys = [re.search(r'^\s*key\s*=\s*"([^"]+)"$', f.read_text(), re.M).group(1)
-                for f in files if '.terragrunt-cache' not in f.parts]
+        units = {}
+        for file in files:
+            if '.terragrunt-cache' not in file.parts:
+                key = re.search(r'^\s*key\s*=\s*"([^"]+)"$', file.read_text(), re.M).group(1)
+                units.setdefault(file.parent, set()).add(key)
+        # A unit that has both files names one state.
+        self.assertEqual([unit for unit, keys in units.items() if len(keys) != 1], [])
+        keys = [key for unit in units.values() for key in unit]
         self.assertEqual(sorted(keys), sorted(set(keys)))
 
     def test_a_unit_without_a_key_fails(self):
