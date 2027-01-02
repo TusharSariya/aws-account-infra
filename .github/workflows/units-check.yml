@@ -1,0 +1,53 @@
+name: units-check
+
+# The only part of `units` that runs on every pull request. It sets the units-gate status when no
+# unit can have changed. Otherwise it sets nothing and leaves that to `units`, so a run that never
+# starts leaves the status missing.
+on:
+  pull_request:
+
+concurrency:
+  group: units-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  paths:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write
+    outputs:
+      touched: ${{ steps.paths.outputs.touched }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # The merge commit and `main`, which it is compared with.
+      - id: paths
+        shell: bash
+        run: python3 scripts/unit_planner.py touched | tee -a "$GITHUB_OUTPUT"
+      - name: Set the status
+        if: steps.paths.outputs.touched == 'false'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            await github.rest.repos.createCommitStatus({
+              ...context.repo, sha: context.payload.pull_request.head.sha,
+              context: 'units-gate', state: 'success', description: 'No unit changed.',
+            });
+
+  # GitHub's path filter reads only the first 3,000 files. If it starts `units` as well, the
+  # concurrency group there keeps one run.
+  large:
+    needs: paths
+    if: needs.paths.outputs.touched == 'true' && github.event.pull_request.changed_files > 3000
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+      statuses: write
+    uses: ./.github/workflows/units.yml

@@ -17,12 +17,16 @@ on:
       - "scripts/saved_plan.py"
       - "scripts/plan_storage_check.py"
       - "scripts/apply_approval.py"
+      - "scripts/unit_planner.py"
+      - "scripts/deploy-units.py"
       - "scripts/tests/test_terragrunt.py"
       - "scripts/tests/test_saved_plan.py"
       - "scripts/tests/test_plan_storage_check.py"
+      - "scripts/tests/test_unit_planner.py"
       - ".github/actions/setup-terragrunt/**"
       - ".github/actions/setup-opentofu/**"
       - ".github/workflows/terragrunt.yml"
+      - ".github/workflows/units.yml"
 
 concurrency:
   group: terragrunt-${{ github.ref }}
@@ -56,7 +60,7 @@ jobs:
       - name: Test settings and saved plans
         env:
           TERRAGRUNT_BIN: ${{ steps.terragrunt.outputs.path }}
-        run: python3 -m unittest -v scripts/tests/test_terragrunt.py scripts/tests/test_saved_plan.py scripts/tests/test_plan_storage_check.py
+        run: python3 -m unittest -v scripts/tests/test_terragrunt.py scripts/tests/test_saved_plan.py scripts/tests/test_plan_storage_check.py scripts/tests/test_unit_planner.py
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.TOFU_PLAN_ROLE_ARN }}

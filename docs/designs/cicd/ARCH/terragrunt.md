@@ -13,6 +13,7 @@ today's workflow still deploys it with plain OpenTofu until #610. The design is
 | Install and run | `scripts/terragrunt.py`, `.github/actions/setup-terragrunt` |
 | Shared backend settings | `live/root.hcl` |
 | Test unit, owns nothing, never applied | `live/aws/staging/terragrunt-test` |
+| Workflow that plans the units | `.github/workflows/units.yml`, `units-check.yml`, `scripts/unit_planner.py` |
 | Tests, CI plan and saved plan check (not a required check) | `scripts/tests/test_terragrunt.py`, `scripts/plan_storage_check.py`, `.github/workflows/terragrunt.yml` |
 
 From a unit folder, with OpenTofu 1.11.5 installed:
@@ -23,6 +24,42 @@ AWS_PROFILE=admin ../../../../scripts/terragrunt.py plan -lock=false
 
 To change the version, edit `.terragrunt-version` and replace `config/terragrunt.sha256` with
 the matching lines of the release's `SHA256SUMS`.
+
+## The units workflow
+
+It plans the changed Terragrunt units. It applies nothing yet (#610).
+
+```mermaid
+flowchart TD
+    PR[Pull request] --> C["units-check: does it change a file in the path filter?"]
+    PR -- "GitHub's path filter" --> P["units, planner: changed units and their stages"]
+    C -- no --> S[units-gate status]
+    P --> U["plan: a new runner for each unit"]
+    U --> R["report: one comment with every plan"]
+    R --> S
+```
+
+- **Selection** is Terragrunt's `...[main...merge commit]`: the changed units and those that
+  depend on them. A unit's stage comes after the stages of the selected units it depends on.
+- **Units in `deploy-units.json`** belong to `tofu-plan` and `tofu-apply`. Describing one in
+  Terragrunt as well is an error, except for those in `NOT_YET` in `scripts/unit_planner.py`.
+- The planner also stops when a pull request changes units of both workflows, when a unit's
+  folder was removed, or when a declared file is not in the path filter of `units.yml`.
+- **Each plan** is made by `saved_plan.py save`, in a copy with only the
+  [declared files](#declared-files). The record of each plan goes to the report job as a workflow
+  artifact. The plan file never does.
+
+What the `units-gate` status does. It is not a required check yet:
+
+| Case | Status |
+| --- | --- |
+| No file in the path filter changed | Success, from `units-check` |
+| No unit selected, or every plan worked | Success, from `units`. Plans with changes pass too, until #610 applies them |
+| The planner, a plan or the comment failed | Failure |
+| `units` did not start, or was cancelled | None, which blocks once it is required |
+| Dependabot | The same as any branch here |
+| A fork | None. Its jobs do not run. Push the branch to this repository |
+| More than 3,000 files, where GitHub's filter stops looking | `units-check` starts `units` itself |
 
 ## A unit
 
@@ -113,13 +150,13 @@ A saved plan can be applied through Terragrunt: `plan -out=<file>`, then `apply 
 
 ### Using them
 
-`scripts/saved_plan.py` does all of it. Only the `terragrunt` workflow calls `save` and `comment`,
-for the test unit, and it posts nothing. Delivery waits for #610. Run `save` and `apply` from a
+`scripts/saved_plan.py` does all of it. The `units` workflow calls `save` and `comment`. Nothing
+calls `unapprove` or `apply` until #610 does. Run `save` and `apply` from a
 pull request's merge commit, in a `pull_request` job.
 
 | Command | Does | Needs |
 | --- | --- | --- |
-| `save --unit <folder> --record <file>` | Plans, uploads the plan and writes its record | Plan role |
+| `save --unit <folder> --record <file>` | Plans in a copy with only the declared files, uploads the plan and writes its record | Plan role |
 | `comment <record>...` | Prints the comment for all the plans | Nothing |
 | `unapprove --pr <number>` | Removes the `apply` label. Run it when posting a new comment | `pull-requests: write` |
 | `apply --unit <folder>` | Checks the reviewed plan and applies it | Apply role, `GH_TOKEN`, the `labeled` event |
@@ -166,8 +203,9 @@ policy allowed it. Each run leaves an unfinished multipart upload, removed after
 ## Declared files
 
 `terragrunt find --json --reading` prints the files each unit declares, and the
-`reading=<file>` filter selects units by them. ADR 00009 plans each unit in a copy that holds
-only those files, so that a forgotten one fails. This was tested with made-up units.
+`reading=<file>` filter selects units by them. `saved_plan.py save` plans each unit in a copy
+that holds only its folder, those files, and the same for the units it depends on, so that a
+forgotten one fails. A file in the folder of a unit it depends on is therefore not missed.
 
 **Caught.** The plan fails when one of these is not declared: a var file, a file read by
 `file()`, `templatefile()` or `filebase64sha256()`, or a local module.
@@ -176,10 +214,10 @@ only those files, so that a forgotten one fails. This was tested with made-up un
 
 | Case | Used in `live/` today | Rule |
 | --- | --- | --- |
-| `fileset()` on a folder that is missing or half declared | Kubernetes, Talos | Declare folders with `mark_glob_as_read`, and fail if a list is empty |
-| `fileexists()`, or `try(file(...))` | No | Do not use them on shared files |
-| `optional_var_files` | No | Do not use it. A test checks |
-| A file read only by a resource that is switched off | Not checked | Compare with a plan of the full checkout |
+| `fileset()` on a folder that is missing or half declared | Kubernetes, Talos | `save` refuses it. Decide in #637 how to allow it |
+| `fileexists()`, or `try(file(...))` | No | `save` refuses them |
+| `optional_var_files` | No | `save` refuses it |
+| A file read only by a resource that is switched off | Not checked | None needed: the plan fails when it is switched on |
 | Absolute paths, and links with absolute targets | No links | Do not use them |
 | A script read only while applying | Kubernetes | Use its checksum in the plan, as today |
 | A declared file that is no longer used | | Harmless: the unit is planned more often than needed |
@@ -211,4 +249,6 @@ OpenTofu takes `s3` as the bucket name and fails.
 - That the plan role cannot delete a state. There is no safe way to try it.
 - Planning on one operating system and applying on another.
 - Modules from our own bucket, with the roles CI uses.
-- The declared files check on a real unit: planning it in a copy that holds only those files.
+- The declared files check on a real unit in CI. On a laptop, `squash-calendar` planned in a copy
+  with 16 files showed no changes.
+- Order, a failure in the middle of a stage and a changed output with real applies.

@@ -37,6 +37,7 @@ also stops if the commit, the label or `main` has changed since the approval.
 | Change detection | `scripts/ci-relevant-changes.py` |
 | Plan workflow | `.github/workflows/tofu-plan.yml` |
 | Apply workflow | `.github/workflows/tofu-apply.yml` |
+| Terragrunt units, plan only | `.github/workflows/units.yml`, see [the Terragrunt notes](terragrunt.md#the-units-workflow) |
 | Talos and application deploys | `.github/actions/talos-deploy`, `.github/actions/kubernetes-deploy` |
 | State | One S3 bucket, one key per root, DynamoDB lock |
 | AWS access | GitHub OIDC: a read-only plan role, and an admin apply role limited to the `prod` environment |

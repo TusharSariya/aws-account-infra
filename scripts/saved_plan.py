@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Saved plans: plan a unit, list it for review, and apply only what was reviewed.
 
-save:      plan a unit, upload the plan file and write its record.
+save:      plan a unit in a copy with only its declared files, upload the plan file and write its record.
 comment:   print the pull request comment for the records.
 unapprove: remove the `apply` label, because there is a new plan.
 apply:     check the reviewed plan, then apply the saved file. OpenTofu refuses it if the state changed.
@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BUCKET = "tofu-plans-992382747916-us-east-1"
 MARKER = "<!-- saved-plans "
 BOT = "github-actions[bot]"
+# These read nothing, without an error, when a file was not declared.
+HIDES = re.compile(r"\b(?:fileset|fileexists)\(|\btry\(\s*(?:file|templatefile)|\boptional_var_files\b")
 SHOWN = 50  # Changes listed per unit, not counting deletes, replacements and forgets.
 
 
@@ -58,6 +61,40 @@ def key_of(record):
 
 # Planning.
 
+def terragrunt_command():
+    binary = os.environ.get("TERRAGRUNT_BIN")
+    return [binary] if binary else [sys.executable, str(ROOT / "scripts/terragrunt.py")]
+
+
+def find(root, *arguments):
+    """Units as Terragrunt sees them: path, dependencies and, with --reading, declared files."""
+    return json.loads(run([*terragrunt_command(), "find", "--json", "--log-level=error", *arguments],
+                          cwd=root, stdout=subprocess.PIPE, text=True).stdout)
+
+
+@contextlib.contextmanager
+def declared_copy(root, unit):
+    """A new repository with only the unit, the units it depends on and the files they declare."""
+    units = find(root, "--reading", f"--filter={{./{unit}}}...")
+    if unit not in [found["path"] for found in units]:
+        raise PlanError(f"Terragrunt does not know the unit {unit}.")
+    files = {name for found in units for name in found.get("reading", [])}
+    files.update(filter(None, run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+         *(found["path"] for found in units)],
+        cwd=root, stdout=subprocess.PIPE, text=True).stdout.split("\0")))
+    with tempfile.TemporaryDirectory() as folder:
+        copy = Path(folder).resolve()
+        run(["git", "init", "--quiet", str(copy)])  # Otherwise get_repo_root() finds the checkout.
+        for name in sorted(files):
+            if name.endswith((".tf", ".hcl")) and HIDES.search((root / name).read_text()):
+                raise PlanError(f"{name} can hide a file that was not declared. See "
+                                "docs/designs/cicd/ARCH/terragrunt.md#declared-files.")
+            (copy / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(root / name, copy / name, follow_symlinks=False)
+        yield copy
+
+
 def snapshot(directory):
     """The content of every file that a plan could have built."""
     files = {}
@@ -76,8 +113,7 @@ def snapshot(directory):
 @contextlib.contextmanager
 def initialized(root, unit):
     """The unit, initialized in a new download folder. Yields (terragrunt, temporary folder)."""
-    binary = os.environ.get("TERRAGRUNT_BIN")
-    command = [binary] if binary else [sys.executable, str(ROOT / "scripts/terragrunt.py")]
+    command = terragrunt_command()
     with tempfile.TemporaryDirectory() as folder:
         temporary = Path(folder).resolve()
         environment = {**os.environ, "TG_NON_INTERACTIVE": "true", "TG_NO_COLOR": "true",
@@ -167,7 +203,7 @@ def render(records):
     return "\n\n".join([
         f"{MARKER}{data} -->\n## Saved plans",
         f"Commit {code(records[0]['commit'])} on `main` {code(records[0]['main'])}. "
-        "The `apply` label approves exactly these files.",
+        "Nothing applies these files yet (#610).",
         *map(section, records)]) + "\n"
 
 
@@ -269,8 +305,9 @@ def main(argv=None, root=ROOT, api=apply_approval.api):
             merged_onto = subprocess.check_output(
                 ["git", "-C", str(root), "rev-parse", "HEAD^1"], text=True).strip()
             if args.command == "save":
-                record = save(root, args.unit, pr["number"], pr["head"]["sha"], merged_onto,
-                              args.plan_args)
+                with declared_copy(root, args.unit) as copy:
+                    record = save(copy, args.unit, pr["number"], pr["head"]["sha"], merged_onto,
+                                  args.plan_args)
                 args.record.write_text(json.dumps(record))
                 print(section(record))
             else:

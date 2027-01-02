@@ -1,0 +1,142 @@
+name: units
+
+# Plans each changed Terragrunt unit on its own runner. Applies nothing yet (#610).
+# Units in deploy-units.json stay with tofu-plan and tofu-apply.
+# How it works: docs/designs/cicd/ARCH/terragrunt.md
+on:
+  pull_request:
+    # scripts/unit_planner.py reads this list too. Use whole folders (`/**`) or exact files.
+    paths:
+      - ".github/workflows/units.yml"
+      - ".terragrunt-version"
+      - "config/environments/**"
+      - "deploy-units.json"
+      - "live/**"
+      - "modules/**"
+      - "scripts/saved_plan.py"
+      - "scripts/unit_planner.py"
+  # From units-check, for a pull request too large for the filter.
+  workflow_call:
+
+concurrency:
+  group: units-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  planner:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      units: ${{ steps.units.outputs.units }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # The merge commit and `main`, which it is compared with.
+      - uses: ./.github/actions/talos-runner-setup
+      - uses: ./.github/actions/setup-terragrunt
+        id: terragrunt
+      - id: units
+        env:
+          TERRAGRUNT_BIN: ${{ steps.terragrunt.outputs.path }}
+        shell: bash
+        run: python3 scripts/unit_planner.py units | tee -a "$GITHUB_OUTPUT"
+
+  plan:
+    needs: planner
+    if: needs.planner.outputs.units != '[]' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        unit: ${{ fromJSON(needs.planner.outputs.units) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # saved_plan.py records the `main` commit, the merge commit's first parent.
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          aws: "true"
+      - uses: ./.github/actions/setup-opentofu
+        with:
+          tofu_version: 1.11.5
+          tofu_wrapper: false
+      - uses: ./.github/actions/setup-terragrunt
+        id: terragrunt
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.TOFU_PLAN_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Plan with only the declared files, and save the plan
+        env:
+          TERRAGRUNT_BIN: ${{ steps.terragrunt.outputs.path }}
+          UNIT: ${{ matrix.unit.path }}
+          RECORD: ${{ runner.temp }}/record-${{ strategy.job-index }}.json
+        run: python3 scripts/saved_plan.py save --unit "$UNIT" --record "$RECORD"
+      # Only the record, which the comment shows anyway. Never the plan file: it can hold secrets.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unit-record-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/record-${{ strategy.job-index }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  # A cancelled run reports nothing: a newer one will.
+  report:
+    needs: [planner, plan]
+    if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.plan.result == 'success'
+        with:
+          pattern: unit-record-*
+          path: ${{ runner.temp }}/records
+          merge-multiple: true
+      - name: Write the comment
+        if: needs.plan.result == 'success'
+        run: python3 scripts/saved_plan.py comment "$RUNNER_TEMP"/records/*.json > "$RUNNER_TEMP/comment.md"
+      - name: Comment and set the status
+        if: always()
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          READY: ${{ job.status == 'success' && needs.planner.result == 'success' && (needs.plan.result == 'success' || needs.planner.outputs.units == '[]') }}
+          PLANNED: ${{ needs.plan.result == 'success' }}
+        with:
+          script: |
+            const { READY, PLANNED, RUNNER_TEMP } = process.env;
+            const url = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const report = (state, description) => github.rest.repos.createCommitStatus({
+              ...context.repo, sha: context.payload.pull_request.head.sha,
+              context: 'units-gate', state, description, target_url: url,
+            });
+            if (READY !== 'true') {
+              await report('failure', 'Planning failed. See the run.');
+              return;
+            }
+            if (PLANNED === 'true') {
+              const body = require('fs').readFileSync(`${RUNNER_TEMP}/comment.md`, 'utf8');
+              await github.rest.issues.createComment({
+                ...context.repo, issue_number: context.issue.number, body,
+              });
+            }
+            await report('success', PLANNED === 'true' ? 'Every changed unit has a plan.' : 'No unit changed.');
