@@ -4,4 +4,4 @@ aws_profile    = "admin"
 default_tags   = { managed_by = "opentofu", repo = "aws-account-infra" }
 
 # The zip this calendar runs. See apps/lambda/README.md.
-release_zip_key = "stable/squash-calendar/cd7dec66ce7e14523b282cd2c8b64efae6e84d9c25b2672a6ddac09b14cff628.zip"
+release_zip_key = "stable/squash-calendar/df539804550ecb3b66a42b0713cfc6ca9667eb7378d7eeb1eea46d84dbbb767e.zip"
