@@ -5,7 +5,7 @@ include "root" {
 
 locals {
   root     = get_repo_root()
-  var_file = mark_as_read("${local.root}/config/environments/aws/staging/terragrunt-test.tfvars")
+  var_file = "${local.root}/config/environments/aws/staging/terragrunt-test.tfvars"
 }
 
 terraform {
