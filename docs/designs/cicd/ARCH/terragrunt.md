@@ -85,7 +85,8 @@ waiting run in a queue and drops the others.
 
 1. An apply that fails keeps the lock. The other units of the stage finish.
 2. Push a fix, or open the newest run started by a push and choose **Re-run all jobs**. Everything
-   is planned again. Units that finished show no changes.
+   is planned again. Units that finished show no changes. If `main` has moved, merge it in
+   instead: a run that is started again keeps the old merge commit, and the apply refuses it.
 3. Read the new comment and add the `apply` label again.
 
 - A failed calendar refresh fails the check, except for iRacing and Paul Reynolds, as before.
