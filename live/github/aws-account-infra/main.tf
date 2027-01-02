@@ -110,6 +110,9 @@ resource "github_repository_ruleset" "main_protection" {
         context = "apply-gate"
       }
       required_check {
+        context = "units-gate"
+      }
+      required_check {
         context = "gitleaks"
       }
       required_check {

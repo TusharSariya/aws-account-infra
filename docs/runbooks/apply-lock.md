@@ -69,6 +69,32 @@ It removes the lock only if the holder is still the one you name, and prints wha
 removed. Comment that output on the pull request. If the holder is a run (`run/123`), cancel
 that run first.
 
+## Lift a required check by hand
+
+For emergencies, and only by the owner: a check such as `units-gate` is broken and blocks
+every merge, the fix included. Nobody can bypass the rule, so it has to be edited.
+
+1. Open the fix as its own pull request. Do not change `live/github/` in it, or its apply
+   puts the rule back before it can merge.
+2. In the repository settings, open **Rules**, **Rulesets**, **main protection**. Under
+   **Require status checks to pass**, remove only `units-gate` and save. Pull requests with
+   auto-merge on may now merge by themselves.
+3. Merge the fix.
+4. Add `units-gate` back in the same place, with **Any source** as its source, and save.
+5. Check that it is listed:
+
+```bash
+gh api repos/TusharSariya/aws-account-infra/rulesets/18282027 \
+  --jq '.rules[] | select(.type=="required_status_checks").parameters.required_status_checks'
+```
+
+OpenTofu manages this ruleset, in `live/github/aws-account-infra`. Putting the check back
+exactly as before leaves nothing to apply. Until then, any apply of that unit puts it back.
+If it was forgotten, nothing restores it until a pull request next applies that unit. To
+leave a check off for longer, remove it from `main.tf` in a pull request.
+
+Other pull requests need a new run to pick up the fix: push, or `gh pr update-branch`.
+
 ## Old workflow runs
 
 A re-run uses the workflow file from its own commit, so a run made before the lock does
