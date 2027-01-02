@@ -32,13 +32,13 @@ def stages(units):
 
 
 def select(root, not_yet=NOT_YET):
-    described = {unit["path"] for unit in saved_plan.find(root, "--dag")}
+    described = {unit["path"] for unit in saved_plan.find(root)}
     folders = {str(Path(name).parent) for name in output(
         root, "git", "ls-files", "-z", "--", ":(glob)live/**/terragrunt.hcl").split("\0") if name}
-    # Terragrunt drops these without an error, so a change to them would select nothing.
+    # A committed .terragrunt-filters file can exclude a unit, and a change to it would select nothing.
     if missing := sorted(folders - described):
-        raise saved_plan.PlanError("Terragrunt leaves out these units. They depend on each other, or "
-                                   "a .terragrunt-filters file excludes them: " + ", ".join(missing))
+        raise saved_plan.PlanError("Terragrunt leaves out these units. Is there a "
+                                   ".terragrunt-filters file? " + ", ".join(missing))
     listed = {unit["path"] for unit in json.loads((root / "deploy-units.json").read_text())["units"]}
     if twice := sorted(listed & described - not_yet):
         raise saved_plan.PlanError("Two workflows would deploy the same unit. Remove it from "

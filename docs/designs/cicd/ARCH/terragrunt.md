@@ -43,8 +43,7 @@ flowchart TD
 - **Units in `deploy-units.json`** belong to `tofu-plan` and `tofu-apply`. Describing one in
   Terragrunt as well is an error, except for those in `NOT_YET` in `scripts/unit_planner.py`.
 - The planner also stops when a pull request changes units of both workflows, when a unit's
-  folder was removed, or when Terragrunt leaves out a unit. It does that without an error for
-  units that depend on each other, and for those a `.terragrunt-filters` file excludes.
+  folder was removed, or when a `.terragrunt-filters` file hides a unit.
 - **Each plan** is made by `saved_plan.py save`, in a copy with only the
   [declared files](#declared-files). The record of each plan goes to the last job as a workflow
   artifact. The plan file never does.
@@ -59,7 +58,6 @@ What `units-gate` does. It is not a required check yet:
 | The run was cancelled | Never passes |
 | The workflow did not start | No result, which blocks once it is required |
 | Dependabot | The same as any branch here |
-| A fork | Fails. Nothing is planned. Push the branch to this repository |
 
 ## A unit
 

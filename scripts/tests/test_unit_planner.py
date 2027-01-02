@@ -97,14 +97,10 @@ class Planner(unittest.TestCase):
         self.commit()
         self.refused('were removed.*live/alone')
 
-    def test_units_that_terragrunt_leaves_out(self):
+    def test_a_unit_that_terragrunt_leaves_out(self):
         self.write('.terragrunt-filters', '!./live/alone\n')
         self.change('live/alone/main.tf')
-        self.refused('leaves out.*: live/alone$')
-        (self.root / '.terragrunt-filters').unlink()
-        self.unit('base', needs='edge')
-        self.commit()
-        self.refused('leaves out.*: live/base, live/edge, live/service$')
+        self.refused('leaves out.* live/alone$')
 
 
 if __name__ == '__main__':
