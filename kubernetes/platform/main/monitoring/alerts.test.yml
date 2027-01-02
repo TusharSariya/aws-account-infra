@@ -12,7 +12,7 @@ tests:
         values: '0+0x20'
       - series: 'up{job="kubelet",node="talos-worker-02",power_intent="sleep"}'
         values: '0+0x20'
-      - series: 'up{job="kubelet",node="talos-worker-01",power_intent="sleep"}'
+      - series: 'up{job="kubelet",node="talos-worker-02",power_intent="sleep"}'
         values: '_ _ _ _ _ 0 0 0 0 0 stale'
     promql_expr_test:
       - expr: count(ALERTS{alertname="MonitoringTargetDown",alertstate="firing"})
@@ -27,3 +27,298 @@ tests:
       - expr: count(ALERTS{alertname="MonitoringTargetDown",alertstate="firing"})
         eval_time: 14m
         exp_samples: [{labels: '{}', value: 3}]
+  - name: Portable backup failure, silence and disappearance alert
+    interval: 1m
+    input_series:
+      - series: 'up{job="gemini-portable-backup",instance="hung"}'
+        values: '1+0x240'
+      - series: 'gemini_portable_backup_checked_timestamp_seconds{job="gemini-portable-backup",instance="hung"}'
+        values: '0+0x240'
+      - series: 'gemini_portable_backup_healthy{job="gemini-portable-backup",instance="hung"}'
+        values: '1+0x60 0+0x180'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname=~"GeminiPortableBackup.*",alertstate="firing"})
+        eval_time: 55m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiPortableBackupUnhealthy",alertstate="firing"})
+        eval_time: 70m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiPortableBackupUnavailable",alertstate="firing"})
+        eval_time: 200m
+        exp_samples: [{labels: '{}', value: 1}]
+  - name: A portable backup without a target is reported
+    interval: 1m
+    input_series:
+      - series: 'up{job="unrelated"}'
+        values: '1+0x60'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="GeminiPortableBackupUnavailable",alertstate="firing"})
+        eval_time: 20m
+        exp_samples: [{labels: '{}', value: 1}]
+  - name: Studio monitor outage and stopped polling alert independently
+    interval: 1m
+    input_series:
+      - series: 'up{job="gemini-backup-monitor",instance="unreachable"}'
+        values: '0+0x60'
+      - series: 'up{job="gemini-backup-monitor",instance="hung"}'
+        values: '1+0x60'
+      - series: 'gemini_full_backup_checked_timestamp_seconds{job="gemini-backup-monitor",instance="hung"}'
+        values: '0+0x60'
+      - series: 'up{job="gemini-backup-monitor",instance="healthy"}'
+        values: '1+0x60'
+      - series: 'gemini_full_backup_checked_timestamp_seconds{job="gemini-backup-monitor",instance="healthy"}'
+        values: '0+60x60'
+      - series: 'gemini_full_backup_healthy{job="gemini-backup-monitor",instance="healthy"}'
+        values: '0+0x60'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="GeminiBackupMonitorUnavailable",alertstate="firing"})
+        eval_time: 7m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiBackupMonitorUnavailable",alertstate="firing"})
+        eval_time: 55m
+        exp_samples: [{labels: '{}', value: 2}]
+      - expr: count(ALERTS{alertname="GeminiFullBackupUnhealthy",alertstate="firing"})
+        eval_time: 7m
+        exp_samples: [{labels: '{}', value: 1}]
+  - name: Alert for fresh eligible age and for stale collection independently
+    interval: 1m
+    input_series:
+      - series: 'up{job="retained-queue",instance="fresh"}'
+        values: '1+0x8'
+      - series: 'up{job="retained-queue",instance="stale"}'
+        values: '1+0x8'
+      - series: 'homelab_kueue_observed_timestamp_seconds{job="retained-queue",instance="fresh"}'
+        values: '0+60x8'
+      - series: 'homelab_kueue_observed_timestamp_seconds{job="retained-queue",instance="stale"}'
+        values: '0+0x8'
+      - series: 'homelab_kueue_aging_alert_threshold_seconds{job="retained-queue",instance="fresh"}'
+        values: '1800+0x8'
+      - series: 'homelab_kueue_aging_alert_threshold_seconds{job="retained-queue",instance="stale"}'
+        values: '1800+0x8'
+      - series: 'homelab_kueue_oldest_wait_seconds{job="retained-queue",instance="fresh",role="compression",stage="eligible_unreserved"}'
+        values: '1560+60x8'
+      - series: 'homelab_kueue_oldest_wait_seconds{job="retained-queue",instance="fresh",role="ci",stage="unreserved"}'
+        values: '2000+0x8'
+      - series: 'homelab_kueue_oldest_wait_seconds{job="retained-queue",instance="stale",role="sync",stage="eligible_unreserved"}'
+        values: '1900+0x8'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RetainedQueueAgingTargetMissed",alertstate="firing"})
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="RetainedQueueAgingTargetMissed",role="compression",alertstate="firing"})
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="RetainedQueueTelemetryStale",instance="stale",alertstate="firing"})
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 1}]
+  - name: Unprotected Studio stays alerted while asleep and clears after recovery
+    interval: 1m
+    input_series:
+      - series: 'up{job="gemini-studio-backup",instance="studio"}'
+        values: '1x10 0x4320 1x20'
+      - series: 'gemini_studio_backup_unprotected{job="gemini-studio-backup",instance="studio"}'
+        values: '1x10 stale _x4319 0x20'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 4m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 6m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 30m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 49h
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 72h
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 4340m
+        exp_samples: []
+  - name: Recovered protection stays quiet through sleep
+    interval: 1m
+    input_series:
+      - series: 'up{job="gemini-studio-backup",instance="studio"}'
+        values: '1x20 0x3000'
+      - series: 'gemini_studio_backup_unprotected{job="gemini-studio-backup",instance="studio"}'
+        values: '1x10 0x10 stale'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 8m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 15m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 49h
+        exp_samples: []
+  - name: A wake that is still unprotected keeps the same alert
+    interval: 1m
+    input_series:
+      - series: 'up{job="gemini-studio-backup",instance="studio"}'
+        values: '1x10 0x100 1x10 0x100'
+      - series: 'gemini_studio_backup_unprotected{job="gemini-studio-backup",instance="studio"}'
+        values: '1x10 stale _x99 1x10 stale'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 60m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 115m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 200m
+        exp_samples: [{labels: '{}', value: 1}]
+  - name: Allocation warnings advance while Studio is asleep and clear after renewal
+    interval: 1m
+    input_series:
+      - series: 'up{job="gemini-studio-backup",instance="studio"}'
+        values: '1x10 0x4000 1x10 0x100'
+      - series: 'gemini_studio_backup_allocation_end_timestamp_seconds{job="gemini-studio-backup",instance="studio"}'
+        values: '200000x10 stale _x3999 900000x10 stale'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnding",alertstate="firing"})
+        eval_time: 31h
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnded",alertstate="firing"})
+        eval_time: 31h
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnding",alertstate="firing"})
+        eval_time: 32h
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnding",alertstate="firing"})
+        eval_time: 55h
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnded",alertstate="firing"})
+        eval_time: 55h
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnding",alertstate="firing"})
+        eval_time: 56h
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnded",alertstate="firing"})
+        eval_time: 56h
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnded",alertstate="firing"})
+        eval_time: 66h
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnded",alertstate="firing"})
+        eval_time: 4015m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnding",alertstate="firing"})
+        eval_time: 4015m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnded",alertstate="firing"})
+        eval_time: 68h
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnding",alertstate="firing"})
+        eval_time: 68h
+        exp_samples: []
+  - name: An unreadable ledger keeps the last known allocation end
+    interval: 1m
+    input_series:
+      - series: 'up{job="gemini-studio-backup",instance="studio"}'
+        values: '1x200'
+      - series: 'gemini_studio_backup_allocation_end_timestamp_seconds{job="gemini-studio-backup",instance="studio"}'
+        values: '3600x10 0x190'
+      - series: 'gemini_studio_backup_unprotected{job="gemini-studio-backup",instance="studio"}'
+        values: '0x10 1x190'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnding",alertstate="firing"})
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnded",alertstate="firing"})
+        eval_time: 90m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 90m
+        exp_samples: [{labels: '{}', value: 1}]
+  - name: An allocation that was never known raises no allocation alert
+    interval: 1m
+    input_series:
+      - series: 'up{job="gemini-studio-backup",instance="studio"}'
+        values: '1x100'
+      - series: 'gemini_studio_backup_allocation_end_timestamp_seconds{job="gemini-studio-backup",instance="studio"}'
+        values: '0x100'
+      - series: 'gemini_studio_backup_unprotected{job="gemini-studio-backup",instance="studio"}'
+        values: '1x100'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnding",alertstate="firing"})
+        eval_time: 60m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnded",alertstate="firing"})
+        eval_time: 60m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 60m
+        exp_samples: [{labels: '{}', value: 1}]
+  - name: Disabling full backup closes held alerts
+    interval: 1m
+    input_series:
+      - series: 'up{job="gemini-studio-backup",instance="studio"}'
+        values: '1x10 0x20 stale'
+      - series: 'gemini_studio_backup_unprotected{job="gemini-studio-backup",instance="studio"}'
+        values: '1x10 stale'
+      - series: 'gemini_studio_backup_allocation_end_timestamp_seconds{job="gemini-studio-backup",instance="studio"}'
+        values: '3600x10 stale'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 20m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnding",alertstate="firing"})
+        eval_time: 20m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 35m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnding",alertstate="firing"})
+        eval_time: 35m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 2h
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnded",alertstate="firing"})
+        eval_time: 2h
+        exp_samples: []
+  - name: Disabled full backup raises nothing
+    interval: 1m
+    input_series:
+      - series: 'up{job="monitoring",instance="grafana:3000"}'
+        values: '1x200'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="GeminiStudioBackupUnprotected",alertstate="firing"})
+        eval_time: 2h
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnding",alertstate="firing"})
+        eval_time: 2h
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupAllocationEnded",alertstate="firing"})
+        eval_time: 2h
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupStatusNotScraped",alertstate="firing"})
+        eval_time: 2h
+        exp_samples: []
+  - name: A monitored backup without a Studio status target is reported
+    interval: 1m
+    input_series:
+      - series: 'gemini_full_backup_checked_timestamp_seconds{job="gemini-backup-monitor",instance="monitor"}'
+        values: '0+60x100'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="GeminiStudioBackupStatusNotScraped",alertstate="firing"})
+        eval_time: 20m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="GeminiStudioBackupStatusNotScraped",alertstate="firing"})
+        eval_time: 40m
+        exp_samples: [{labels: '{}', value: 1}]
+  - name: A sleeping Studio is still a status target
+    interval: 1m
+    input_series:
+      - series: 'gemini_full_backup_checked_timestamp_seconds{job="gemini-backup-monitor",instance="monitor"}'
+        values: '0+60x100'
+      - series: 'up{job="gemini-studio-backup",instance="studio"}'
+        values: '0x100'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="GeminiStudioBackupStatusNotScraped",alertstate="firing"})
+        eval_time: 40m
+        exp_samples: []

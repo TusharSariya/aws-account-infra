@@ -1,0 +1,27 @@
+name: Ticket
+description: A feature, chore or decision
+projects: ["TusharSariya/2"]
+body:
+  - type: markdown
+    attributes:
+      value: Search for an existing ticket first. Then add one `type:` label, at least one `app:` or `area:` label, and the parent epic if there is one.
+  - type: textarea
+    id: why
+    attributes:
+      label: What and why
+      description: What should change, and what it fixes or makes possible. No secrets or private data.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: Results someone else can check.
+      value: "- [ ] "
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Blockers and links
+      description: Tickets this depends on, approvals needed, related files.

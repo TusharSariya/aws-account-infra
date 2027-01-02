@@ -83,7 +83,7 @@ def main():
                 },
                 "spec": {
                     "automountServiceAccountToken": False,
-                    "nodeSelector": {"homelab.tfdraw.dev/worker-role": "primary"},
+                    "nodeSelector": {"homelab.tfdraw.dev/worker-role": "secondary"},
                     "securityContext": {
                         "runAsNonRoot": True,
                         "runAsUser": 65534,

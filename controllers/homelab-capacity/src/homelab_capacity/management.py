@@ -1,11 +1,13 @@
 """Fixed-address direct management, independent of application DNS and proxies."""
 
 import json
-from pathlib import Path
 import subprocess
+from pathlib import Path
+
 from .config import INVENTORY
-from .imm2 import PowerController
 from .errors import RetryObservation, UncertainShutdown
+from .imm2 import PowerController
+from .roles import SERVICE_HOST
 
 
 def command(argv, *, operation, shutdown=False, timeout=90):
@@ -92,7 +94,7 @@ class Management:
         return result.stdout
 
     def storage(self, host):
-        if host != "primary":
+        if host != SERVICE_HOST:
             return {}
         volume = json.loads(
             self.talos(
@@ -108,7 +110,7 @@ class Management:
             volume["phase"] != "ready"
             or mount["target"] != "/var/mnt/local-path-provisioner"
         ):
-            raise RuntimeError("Primary storage is not mounted")
+            raise RuntimeError("Service storage is not mounted")
         return {
             k: volume[k]
             for k in ["uuid", "partitionUUID", "location", "filesystem", "size"]

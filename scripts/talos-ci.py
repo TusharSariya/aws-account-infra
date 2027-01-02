@@ -62,7 +62,7 @@ def guard_plan(plan):
             values = yaml.safe_load(after.get('values', ['{}'])[0])
             if (values.get('nodePathMap') != [
                     {'node': 'DEFAULT_PATH_FOR_NON_LISTED_NODES', 'paths': []},
-                    {'node': 'talos-worker-01', 'paths': ['/var/mnt/local-path-provisioner']}]
+                    {'node': 'talos-worker-02', 'paths': ['/var/mnt/local-path-provisioner']}]
                     or values.get('storageClass', {}).get('create') is not False):
                 raise StageError('Storage must use only the worker data mount and explicit storage classes')
         if address == 'helm_release.storage_policy':
@@ -105,13 +105,25 @@ def guard_storage_config(configs):
     laptop = {'apiVersion': 'v1alpha1', 'kind': 'UserVolumeConfig', 'name': 'pihole',
               'provisioning': {'diskSelector': {'match': "!system_disk && '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_homelab-dns' in disk.symlinks"},
                                'minSize': '2GiB', 'maxSize': '2GiB'}}
-    expected_by_node = {'talos-worker-01': [expected], 'talos-cp-01': [laptop]}
+    retained = [laptop]
+    for name, disk, minimum, maximum in [
+            ('power-coordinator', 'dns', '512MiB', '1GiB'),
+            ('prometheus', 'metrics', '12GiB', '12GiB'),
+            ('grafana', 'metrics', '3GiB', '3GiB'),
+            ('alertmanager', 'metrics', '2GiB', '2GiB'),
+            ('gemini-portable-backup', 'dns', '512MiB', '512MiB')]:
+        selector = laptop['provisioning']['diskSelector']['match'].replace('homelab-dns', 'homelab-' + disk)
+        retained.append({**laptop, 'name': name,
+                         'provisioning': {'diskSelector': {'match': selector},
+                                          'minSize': minimum, 'maxSize': maximum}})
+    expected_by_node = {'talos-worker-01': [[expected]], 'talos-worker-02': [[expected]],
+                        'talos-cp-01': [retained]}
     for name, config in configs.items():
         docs = list(yaml.safe_load_all(config))
-        if name == 'talos-worker-01' and docs[0].get('machine', {}).get('sysctls', {}).get('user.max_user_namespaces') != '11255':
+        if name in {'talos-worker-01', 'talos-worker-02'} and docs[0].get('machine', {}).get('sysctls', {}).get('user.max_user_namespaces') != '11255':
             raise StageError('Worker user namespaces are required to prevent project quota bypass')
         volumes = [d for d in docs if d.get('kind') == 'UserVolumeConfig']
-        if volumes != expected_by_node.get(name, []):
+        if volumes not in expected_by_node.get(name, [[]]):
             raise StageError('User volumes must match the dedicated disks and limits for each node')
 
 
@@ -287,7 +299,7 @@ class Session:
         if operation == 'apply':
             # CoreDNS is Talos-managed rather than a Helm release. Reassert the
             # same placement policy after Talos reconciliation, keeping a private audit.
-            self.run(['python3', str(ROOT / 'kubernetes/platform/main/placement/plan.py'),
+            self.run(['python3', str(ROOT / 'kubernetes/platform/main/placement/reconcile.py'),
                       '--kubeconfig', str(self.private / 'kubeconfig'),
                       '--output', str(self.private / 'main-placement'), '--apply'])
         print('PASS: OpenTofu ' + operation + ' (private diagnostics suppressed)')

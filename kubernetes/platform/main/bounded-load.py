@@ -50,7 +50,7 @@ def main():
                             "restartPolicy": "Never",
                             "automountServiceAccountToken": False,
                             "nodeSelector": {
-                                "homelab.tfdraw.dev/worker-role": "primary"
+                                "homelab.tfdraw.dev/worker-role": "secondary"
                             },
                             "securityContext": {
                                 "runAsNonRoot": True,

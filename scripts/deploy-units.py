@@ -76,13 +76,16 @@ def storage_checks_required(files, selected):
                     '.github/workflows/storage-foundation.yml') for path in files)
 
 
-def acceptance_gate(needs, apply_requested, reboot_requested):
+def acceptance_gate(needs, apply_requested, reboot_requested, already_applied=False):
     if needs['detect']['result'] != 'success':
         raise ValueError('Deployment/acceptance selection failed')
     outputs = needs['detect']['outputs']
     units = json.loads(outputs['units'])
     if outputs.get('storage') == 'true' and needs.get('storage-foundation', {}).get('result') != 'success':
         raise ValueError('Selected storage checks must succeed, including test-only changes')
+    if units and not apply_requested and already_applied and needs['apply']['result'] == 'skipped':
+        # That run passed this gate for the same commit, acceptance included.
+        return
     if units and not apply_requested:
         raise ValueError('Infrastructure changes require the apply label and a successful CI apply before merge')
     apply_expected = bool(units) and apply_requested
@@ -118,7 +121,8 @@ def main():
         try:
             acceptance_gate(json.loads(os.environ['NEEDS_JSON']),
                             os.environ['APPLY_REQUESTED'] == 'true',
-                            os.environ['REBOOT_REQUESTED'] == 'true')
+                            os.environ['REBOOT_REQUESTED'] == 'true',
+                            os.environ['ALREADY_APPLIED'] == 'true')
         except ValueError as error:
             raise SystemExit(str(error))
         return

@@ -31,11 +31,11 @@ def test_private_parameters_never_enter_state_or_feed_permissions():
     assert 'refresh_timezone         = "UTC"' in config
 
 
-def test_deploy_unit_tracks_runtime_and_initializes_after_apply():
+def test_deploy_unit_tracks_release_and_initializes_after_apply():
     manifest = json.loads((ROOT / "deploy-units.json").read_text())
     units = manifest["units"]
     unit = next(u for u in units if u["id"] == "aws-staging-zwift-calendar")
-    assert "apps/lambda/python/3.14/zwift-calendar/" in unit["watch"]
+    assert "config/environments/aws/staging/zwift-calendar.tfvars" in unit["watch"]
     workflow = (ROOT / ".github/workflows/tofu-apply.yml").read_text()
     assert workflow.index(
         "- name: Initialize Zwift calendar after apply"

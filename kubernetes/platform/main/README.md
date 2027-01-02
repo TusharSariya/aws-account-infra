@@ -12,7 +12,9 @@ acceptance, Argo CD stays on the control plane while the worker sleeps.
 
 ## Placement and storage
 
-`placement/plan.py` discovers only the named existing main workloads. Without
+`placement/reconcile.py` discovers the named existing main workloads.
+It excludes Chat after its Argo CD handoff. Use this entrypoint for live
+reconciliation. The underlying Helm renderer still serves legacy releases. Without
 `--apply`, it saves originals and UID/spec guarded patches outside
 Git and performs server dry-runs. CoreDNS and Cilium operator stay on the tainted
 control plane. Backups, local worker storage and persistent applications
@@ -47,7 +49,7 @@ explicit limits, minimal RBAC and private network policies. Claims are 10 GiB
 Prometheus, 10 GiB Loki, 2 GiB Grafana, 1 GiB Alloy and 1 GiB Alertmanager.
 Prometheus, Loki and Alertmanager retain 48 hours. Prometheus caps retained blocks
 at 8 GB; WAL/head storage needs additional reserve. Requests total 700m CPU and
-1120 MiB; memory limits total 3584 MiB. Grafana/Alloy storage holds configuration
+1056 MiB; memory limits total 3584 MiB. Grafana/Alloy storage holds configuration
 and collection state, not an independent 48-hour log database.
 
 Alloy reads the Kubernetes API only in `monitoring`, and only Pods opting in with

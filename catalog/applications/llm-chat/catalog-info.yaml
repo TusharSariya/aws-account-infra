@@ -1,0 +1,196 @@
+apiVersion: backstage.io/v1alpha1
+kind: System
+metadata:
+  name: llm-chat
+  title: AI Chat
+  labels:
+    homelab.tfdraw.dev/application: llm-chat
+  links:
+  - title: Operations
+    url: https://github.com/TusharSariya/aws-account-infra/blob/main/docs/runbooks/automatic-server-power.md
+  - title: GitHub Actions
+    url: https://github.com/TusharSariya/aws-account-infra/actions
+spec:
+  domain: ai
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: open-webui
+  title: Open WebUI
+  annotations:
+    backstage.io/kubernetes-namespace: homelab-services
+    backstage.io/kubernetes-label-selector: app=open-webui
+    github.com/project-slug: TusharSariya/aws-account-infra
+    homelab.tfdraw.dev/deploy-unit: kubernetes-homelab
+    backstage.io/source-location: url:https://github.com/TusharSariya/aws-account-infra/tree/main/charts/homelab-llm-chat/
+    argocd/app-name: homelab-llm-chat
+  labels:
+    homelab.tfdraw.dev/application: llm-chat
+  links:
+  - title: Operations
+    url: https://github.com/TusharSariya/aws-account-infra/blob/main/docs/runbooks/automatic-server-power.md
+  - title: GitHub Actions
+    url: https://github.com/TusharSariya/aws-account-infra/actions
+spec:
+  system: llm-chat
+  type: website
+  lifecycle: production
+  dependsOn:
+  - component:litellm
+  - resource:llm-chat-postgres
+  - resource:pgvector
+  - resource:llm-chat-s3
+  - resource:roles-anywhere
+  - resource:stateless-compute
+  - resource:kubernetes
+  - resource:argocd
+  - resource:monitoring
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: litellm
+  title: LiteLLM
+  annotations:
+    backstage.io/kubernetes-namespace: homelab-services
+    backstage.io/kubernetes-label-selector: app=litellm
+    github.com/project-slug: TusharSariya/aws-account-infra
+    homelab.tfdraw.dev/deploy-unit: kubernetes-homelab
+    backstage.io/source-location: url:https://github.com/TusharSariya/aws-account-infra/tree/main/charts/homelab-llm-chat/
+    argocd/app-name: homelab-llm-chat
+  labels:
+    homelab.tfdraw.dev/application: llm-chat
+  links:
+  - title: Operations
+    url: https://github.com/TusharSariya/aws-account-infra/blob/main/docs/runbooks/automatic-server-power.md
+  - title: GitHub Actions
+    url: https://github.com/TusharSariya/aws-account-infra/actions
+spec:
+  system: llm-chat
+  type: service
+  lifecycle: production
+  dependsOn:
+  - resource:stateless-compute
+  - resource:kubernetes
+  - resource:argocd
+  - resource:monitoring
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: llm-chat-gateway
+  title: Chat Gateway
+  annotations:
+    backstage.io/kubernetes-namespace: homelab-services
+    backstage.io/kubernetes-label-selector: app=llm-chat-gateway
+    github.com/project-slug: TusharSariya/aws-account-infra
+    homelab.tfdraw.dev/deploy-unit: kubernetes-homelab-management
+    backstage.io/source-location: url:https://github.com/TusharSariya/aws-account-infra/tree/main/charts/homelab-always-on/
+  labels:
+    homelab.tfdraw.dev/application: llm-chat
+  links:
+  - title: Operations
+    url: https://github.com/TusharSariya/aws-account-infra/blob/main/docs/runbooks/automatic-server-power.md
+  - title: GitHub Actions
+    url: https://github.com/TusharSariya/aws-account-infra/actions
+spec:
+  system: llm-chat
+  type: service
+  lifecycle: production
+  dependsOn:
+  - component:open-webui
+  - resource:power-coordinator
+  - resource:kubernetes
+  - resource:argocd
+  - resource:monitoring
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: llm-chat-postgres
+  title: Supabase PostgreSQL
+  annotations:
+    homelab.tfdraw.dev/deploy-unit: supabase-llm-chat
+    homelab.tfdraw.dev/region: us-east-1
+    homelab.tfdraw.dev/status: planned
+  labels:
+    homelab.tfdraw.dev/application: llm-chat
+  links:
+  - title: Operations
+    url: https://github.com/TusharSariya/aws-account-infra/blob/main/docs/runbooks/automatic-server-power.md
+  - title: GitHub Actions
+    url: https://github.com/TusharSariya/aws-account-infra/actions
+spec:
+  system: llm-chat
+  type: database
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: pgvector
+  title: pgvector
+  annotations:
+    homelab.tfdraw.dev/deploy-unit: supabase-llm-chat
+    homelab.tfdraw.dev/region: us-east-1
+    homelab.tfdraw.dev/status: planned
+  labels:
+    homelab.tfdraw.dev/application: llm-chat
+  links:
+  - title: Operations
+    url: https://github.com/TusharSariya/aws-account-infra/blob/main/docs/runbooks/automatic-server-power.md
+  - title: GitHub Actions
+    url: https://github.com/TusharSariya/aws-account-infra/actions
+spec:
+  system: llm-chat
+  type: extension
+  owner: group:default/homelab
+  dependsOn:
+  - resource:llm-chat-postgres
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: llm-chat-s3
+  title: AWS S3
+  annotations:
+    homelab.tfdraw.dev/deploy-unit: aws-staging-llm-chat
+    homelab.tfdraw.dev/region: us-east-1
+    homelab.tfdraw.dev/status: planned
+  labels:
+    homelab.tfdraw.dev/application: llm-chat
+  links:
+  - title: Operations
+    url: https://github.com/TusharSariya/aws-account-infra/blob/main/docs/runbooks/automatic-server-power.md
+  - title: GitHub Actions
+    url: https://github.com/TusharSariya/aws-account-infra/actions
+spec:
+  system: llm-chat
+  type: object-storage
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: roles-anywhere
+  title: IAM Roles Anywhere
+  annotations:
+    homelab.tfdraw.dev/deploy-unit: aws-staging-llm-chat
+    homelab.tfdraw.dev/region: us-east-1
+    homelab.tfdraw.dev/status: planned
+  labels:
+    homelab.tfdraw.dev/application: llm-chat
+  links:
+  - title: Operations
+    url: https://github.com/TusharSariya/aws-account-infra/blob/main/docs/runbooks/automatic-server-power.md
+  - title: GitHub Actions
+    url: https://github.com/TusharSariya/aws-account-infra/actions
+spec:
+  system: llm-chat
+  type: workload-identity
+  owner: group:default/homelab

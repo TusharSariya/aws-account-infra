@@ -1,0 +1,33 @@
+# Staged only. Apply through a separately reviewed promotion after bootstrap.
+# Existing resources are patched through argocd-adopt.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: argocd-gemini-portable, namespace: homelab-services}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [gemini-generation, gemini-sync-owner]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [gemini-background-jobs]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [gemini-generation, gemini-sync-owner]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    resourceNames: [gemini-sync-owner]
+    verbs: [patch]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    resourceNames: [gemini-generation, gemini-sync-owner]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: argocd-gemini-portable, namespace: homelab-services}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: argocd-gemini-portable}
+subjects:
+  - {kind: ServiceAccount, name: argocd-application-controller, namespace: argocd}

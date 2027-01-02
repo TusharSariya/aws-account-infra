@@ -4,13 +4,13 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
-
+from homelab_capacity import chat, studio
 from homelab_capacity.config import INVENTORY
 from homelab_capacity.coordinator import Coordinator
 from homelab_capacity.journal import Journal
 from homelab_capacity.kube import RESOURCES
 from homelab_capacity.kueue import CONTROLLER
-from homelab_capacity.lifecycle import State
+from homelab_capacity.lifecycle import Observation, State
 
 
 class Api:
@@ -201,3 +201,43 @@ def test_inventory_outage_cannot_hide_expired_shutdown(tmp_path):
         controller.tick()
     assert journal.read("primary.json")["phase"] == "blocked"
     assert api.writes == 0
+
+
+def test_legacy_studio_coordinator_preserves_parked_release(tmp_path, monkeypatch):
+    config, api, management, journal, _ = setup(tmp_path)
+    config["modes"] = dict.fromkeys(INVENTORY, "observe")
+    gateway = {
+        "name": studio.GATEWAY,
+        "namespace": chat.NAMESPACE,
+        "host": "primary",
+        "activityPolicy": studio.WEB,
+    }
+    config["gateways"] = [gateway]
+    api.objects["leases"] = [
+        {
+            "metadata": {
+                "name": studio.GATEWAY,
+                "namespace": chat.NAMESPACE,
+                "annotations": {chat.DRAIN: "parked:gemini-release:123:fixture"},
+            },
+        }
+    ]
+    api.objects["deployments"].append(
+        {
+            "metadata": {"name": studio.WEB, "namespace": chat.NAMESPACE},
+            "spec": {"replicas": 1},
+        }
+    )
+    controller = Coordinator(config, kube=api, management=management, journal=journal)
+    controller.states = {host: State(phase="ready") for host in INVENTORY}
+    monkeypatch.setattr(
+        controller,
+        "observation",
+        lambda *_: Observation(power="on", identity_ok=True, ready=True, complete=True),
+    )
+    assert chat.enabled(gateway) and not studio.enabled(gateway)
+    assert not studio.deployments(api.objects)
+    controller.tick()
+    assert api.writes == 0
+    assert chat.parked(api.objects["leases"][0])
+    assert journal.read(studio.JOURNAL, {}) == {}

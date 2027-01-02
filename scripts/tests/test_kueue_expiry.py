@@ -35,6 +35,13 @@ class ExpiryTests(unittest.TestCase):
             self.assertEqual(remove.call_args.args[1]['blocker_uid'], 'owned-uid')
             return json.loads((private / 'expiry-record.json').read_text())
 
+    def test_blockers_only_fill_standard_flavors(self):
+        flavors = [{'name': name} for name in
+                   ('homelab-secondary-protected', 'homelab-worker-protected', 'homelab-secondary', 'homelab-worker')]
+        queue = {'spec': {'resourceGroups': [{'flavors': flavors}]}}
+        self.assertEqual([f['name'] for f in expiry.standard_flavors(queue)],
+                         ['homelab-secondary', 'homelab-worker'])
+
     def test_manual_early_cancellation_is_not_expiry_and_cleans_up(self):
         result = self.observe(3600)
         self.assertEqual(result['state'], 'failed-or-interrupted')

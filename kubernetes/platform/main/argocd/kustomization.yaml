@@ -38,7 +38,7 @@ patches:
   patch: |-
     - op: replace
       path: /spec/template/spec/containers/0/resources/requests/memory
-      value: 64Mi
+      value: 32Mi
 - target:
     kind: Deployment
     name: argocd-repo-server
@@ -46,7 +46,7 @@ patches:
     - op: replace
       path: /spec/template/spec/containers/0/resources
       value:
-        requests: {cpu: 200m, memory: 128Mi}
+        requests: {cpu: 200m, memory: 96Mi}
         limits: {cpu: '1', memory: 512Mi}
 - target:
     kind: StatefulSet

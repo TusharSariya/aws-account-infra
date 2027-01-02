@@ -1,0 +1,156 @@
+{
+  "negative_cases": {
+    "impossible_cpu": "denied",
+    "forged_interactive_priority": "denied"
+  },
+  "strict_equal": {
+    "fifo-running-ci": {
+      "role": "ci",
+      "cpu_m": 900,
+      "submitted_ms": 60,
+      "namespace": "arc-runners",
+      "priority": 0,
+      "created": "2026-12-23T02:25:10Z",
+      "reserved_ms": 191,
+      "admitted_ms": 191,
+      "running_ms": 4484,
+      "finished_ms": 33578,
+      "succeeded_ms": 33578
+    },
+    "fifo-compression": {
+      "role": "compression",
+      "cpu_m": 900,
+      "submitted_ms": 4541,
+      "namespace": "homelab-services",
+      "priority": 0,
+      "created": "2026-12-23T02:25:15Z",
+      "reserved_ms": 64927,
+      "admitted_ms": 64927,
+      "running_ms": 65614,
+      "succeeded_ms": 69811,
+      "finished_ms": 70842
+    },
+    "fifo-ci": {
+      "role": "ci",
+      "cpu_m": 900,
+      "submitted_ms": 5839,
+      "namespace": "arc-runners",
+      "priority": 0,
+      "created": "2026-12-23T02:25:16Z",
+      "reserved_ms": 70842,
+      "admitted_ms": 70842,
+      "running_ms": 71530,
+      "finished_ms": 75705,
+      "succeeded_ms": 75705
+    },
+    "fifo-sync": {
+      "role": "sync",
+      "cpu_m": 900,
+      "submitted_ms": 7130,
+      "namespace": "homelab-services",
+      "priority": 0,
+      "created": "2026-12-23T02:25:17Z",
+      "reserved_ms": 75705,
+      "admitted_ms": 75705,
+      "running_ms": 76753,
+      "succeeded_ms": 80626,
+      "finished_ms": 81671
+    },
+    "fifo-interactive": {
+      "role": "interactive",
+      "cpu_m": 900,
+      "submitted_ms": 8408,
+      "namespace": "homelab-services",
+      "priority": 1000,
+      "created": "2026-12-23T02:25:19Z",
+      "reserved_ms": 33578,
+      "admitted_ms": 33578,
+      "running_ms": 34722,
+      "succeeded_ms": 64191
+    }
+  },
+  "strict_mixed": {
+    "strict-running-ci": {
+      "role": "ci",
+      "cpu_m": 700,
+      "submitted_ms": 62,
+      "namespace": "arc-runners",
+      "priority": 0,
+      "created": "2026-12-23T02:26:32Z",
+      "reserved_ms": 155,
+      "admitted_ms": 155,
+      "running_ms": 846,
+      "finished_ms": 16140,
+      "succeeded_ms": 16140
+    },
+    "strict-large": {
+      "role": "compression",
+      "cpu_m": 900,
+      "submitted_ms": 892,
+      "namespace": "homelab-services",
+      "priority": 0,
+      "created": "2026-12-23T02:26:33Z",
+      "reserved_ms": 16140,
+      "admitted_ms": 16140,
+      "running_ms": 17181,
+      "succeeded_ms": 22124,
+      "finished_ms": 23185
+    },
+    "strict-small": {
+      "role": "sync",
+      "cpu_m": 200,
+      "submitted_ms": 2138,
+      "namespace": "homelab-services",
+      "priority": 0,
+      "created": "2026-12-23T02:26:34Z",
+      "reserved_ms": 23185,
+      "admitted_ms": 23185,
+      "running_ms": 23907,
+      "succeeded_ms": 28127,
+      "finished_ms": 29174
+    }
+  },
+  "raw_backfill_mixed": {
+    "backfill-running-ci": {
+      "role": "ci",
+      "cpu_m": 700,
+      "submitted_ms": 59,
+      "namespace": "arc-runners",
+      "priority": 0,
+      "created": "2026-12-23T02:27:01Z",
+      "reserved_ms": 169,
+      "admitted_ms": 169,
+      "running_ms": 1611,
+      "finished_ms": 16971,
+      "succeeded_ms": 16971
+    },
+    "backfill-large": {
+      "role": "compression",
+      "cpu_m": 900,
+      "submitted_ms": 1659,
+      "namespace": "homelab-services",
+      "priority": 0,
+      "created": "2026-12-23T02:27:03Z",
+      "reserved_ms": 18011,
+      "admitted_ms": 18011,
+      "running_ms": 18722,
+      "succeeded_ms": 23712,
+      "finished_ms": 24795
+    },
+    "backfill-small": {
+      "role": "sync",
+      "cpu_m": 200,
+      "submitted_ms": 2930,
+      "namespace": "homelab-services",
+      "priority": 0,
+      "created": "2026-12-23T02:27:04Z",
+      "reserved_ms": 3031,
+      "admitted_ms": 3031,
+      "running_ms": 3851,
+      "succeeded_ms": 7980,
+      "finished_ms": 8690
+    }
+  },
+  "final_reserving_workloads": 0,
+  "final_pending_workloads": 0
+}

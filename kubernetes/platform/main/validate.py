@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import runpy
 import subprocess
 from pathlib import Path
 
@@ -77,7 +78,7 @@ for o in items:
             assert name in {"loki", "alloy"} and claim == name
             assert pod["nodeSelector"] == {
                 "homelab.tfdraw.dev/storage": "local-primary",
-                "homelab.tfdraw.dev/worker-role": "primary",
+                "homelab.tfdraw.dev/worker-role": "secondary",
             }
             assert not pod.get("tolerations")
         assert o["spec"]["replicas"] == 1
@@ -132,8 +133,8 @@ for o in items:
                 "secrets" not in rule["resources"]
                 and "nodes/proxy" not in rule["resources"]
             )
-assert sum(v[1] for v in module.BUDGETS.values()) == 1120
-assert sum(module.BUDGETS[n][1] for n in module.LAPTOP) == 736
+assert sum(v[1] for v in module.BUDGETS.values()) == 1056
+assert sum(module.BUDGETS[n][1] for n in module.LAPTOP) == 672
 assert len([o for o in items if o["kind"] == "PersistentVolume"]) == 3
 assert sum(v[2] for v in module.BUDGETS.values()) == 3584
 for name, lock in json.loads((ROOT / "argocd/release.json").read_text())[
@@ -213,9 +214,9 @@ for o in argocd:
         assert (
             pod["containers"][0]["resources"]["requests"]["memory"]
             == {
-                "argocd-redis": "64Mi",
+                "argocd-redis": "32Mi",
                 "argocd-server": "96Mi",
-                "argocd-repo-server": "128Mi",
+                "argocd-repo-server": "96Mi",
                 "argocd-application-controller": "256Mi",
             }[o["metadata"]["name"]]
         )
@@ -255,11 +256,18 @@ assert (
     == "argocd-observe"
 )
 assert adopt["metadata"]["name"] == "argocd-adopt"
-apps = {"gemini-studio", "gemini-compression", "gemini-sync", "litellm", "open-webui"}
+apps = {
+    "gemini-studio",
+    "gemini-compression",
+    "gemini-sync",
+    "gemini-backup-monitor",
+    "litellm",
+    "open-webui",
+}
 expected_patches = {
     ("apps", "deployments"): apps,
     ("", "services"): apps - {"gemini-compression"},
-    ("", "configmaps"): {"litellm-config", "open-webui-activity"},
+    ("", "configmaps"): {"litellm-config", "open-webui-activity", "gemini-full-backup"},
     ("", "serviceaccounts"): {"gemini-studio"},
     ("", "persistentvolumeclaims"): {
         "gemini-catalog",
@@ -276,3 +284,6 @@ for rule in adopt["rules"]:
     (resource,) = rule["resources"]
     assert set(rule["resourceNames"]) == expected_patches.pop((group, resource))
 assert not expected_patches
+
+# Guard the named Argo patch grants even before the separate portal bootstrap.
+runpy.run_path(str(ROOT / "argocd/portal/validate.py"))["check"]()

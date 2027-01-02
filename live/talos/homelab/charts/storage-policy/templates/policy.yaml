@@ -55,6 +55,6 @@ allowVolumeExpansion: false
 allowedTopologies:
   - matchLabelExpressions:
       - key: kubernetes.io/hostname
-        values: [talos-worker-01]
+        values: [talos-worker-02]
 ---
 {{ end }}

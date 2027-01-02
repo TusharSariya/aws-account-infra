@@ -49,6 +49,70 @@ def test_cold_post_gets_retry_without_replay():
         server.server_close()
 
 
+def test_legacy_studio_parked_token_stays_closed_before_tracking():
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    server = gateway(probe.getsockname())
+    server.chat_policy = True
+    server.studio_login = "owner@example.test"
+    server.activity.chat_drain = "parked:gemini-release:123:fixture"
+    assert not server.portable_studio
+    try:
+        client = http.client.HTTPConnection(*server.server_address, timeout=8)
+        client.request(
+            "POST",
+            "/api/images/generate",
+            headers={"tailscale-user-login": server.studio_login},
+        )
+        response = client.getresponse()
+        assert response.status == 503 and response.getheader("Retry-After") == "10"
+        response.read()
+        assert server.activity.begins == 0
+        client.close()
+    finally:
+        probe.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_legacy_studio_acknowledges_a_parked_token_without_rewriting_it(monkeypatch):
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from homelab_capacity.gateway import Activity as RealActivity
+    from homelab_capacity.gateway import STARTUP_ACK, STUDIO_REQUEST
+
+    token = "parked:gemini-release:123:fixture"
+    lease_annotations = {"homelab.tfdraw.dev/chat-drain": token}
+    response = SimpleNamespace(
+        status=200,
+        read=lambda _: json.dumps(
+            {"metadata": {"annotations": lease_annotations}}
+        ).encode(),
+        will_close=False,
+    )
+    payloads = []
+    activity = RealActivity.__new__(RealActivity)
+    activity._conn = SimpleNamespace(
+        request=lambda *_, body, **_kwargs: payloads.append(json.loads(body)),
+        getresponse=lambda: response,
+    )
+    activity.uid = "gateway"
+    activity.path = "/lease"
+    activity.chat_backend = ("studio", 3001)
+    activity.chat_drain = token
+    monkeypatch.setattr(Path, "read_text", lambda _: "synthetic-token")
+
+    activity._patch_lease(0, 12, 10)
+    annotations = payloads[0]["metadata"]["annotations"]
+    assert annotations[STARTUP_ACK] == token
+    assert annotations["homelab.tfdraw.dev/active"] == "0"
+    assert "homelab.tfdraw.dev/chat-drain" not in annotations
+    assert STUDIO_REQUEST not in annotations
+    assert activity.chat_drain == token
+
+
 def test_http_post_auth_and_response_stream_are_preserved_once():
     received = []
 
@@ -349,8 +413,11 @@ def test_concurrent_spa_asset_burst_succeeds_without_drops():
         def log_message(self, *_args):
             pass
 
-    backend = ThreadingHTTPServer(("127.0.0.1", 0), AssetBackend)
-    backend.request_queue_size = 128
+    class AssetServer(ThreadingHTTPServer):
+        # The constructor uses this setting when it starts listening.
+        request_queue_size = 128
+
+    backend = AssetServer(("127.0.0.1", 0), AssetBackend)
     threading.Thread(target=backend.serve_forever, daemon=True).start()
     server = gateway(backend.server_address)
     try:
@@ -458,6 +525,8 @@ def test_upstream_pool_reuses_backend_sockets_and_evicts_stale_without_replay():
                 body, buf = buf[:cl], buf[cl:]
                 if method == "POST":
                     posts_received.append((target, body))
+                # Decide before replying: the test may set the event as soon as it reads the reply.
+                closing = close_after_next.is_set()
                 resp_body = f"ok:{target}".encode()
                 conn.sendall(
                     (
@@ -467,7 +536,7 @@ def test_upstream_pool_reuses_backend_sockets_and_evicts_stale_without_replay():
                     ).encode()
                     + resp_body
                 )
-                if close_after_next.is_set():
+                if closing:
                     close_after_next.clear()
                     # Simulate server closing an idle keep-alive socket after responding.
                     time.sleep(0.05)
@@ -617,6 +686,7 @@ def test_activity_coalesces_concurrent_burst_into_minimal_lease_patches():
     act._cond = threading.Condition(act.lock)
     act.active = 0
     act.last_activity = 0.0
+    act.last_request = 0.0
     act.healthy = False
     act.published_active = 0
     act.published_last_activity = 0.0
@@ -633,8 +703,8 @@ def test_activity_coalesces_concurrent_burst_into_minimal_lease_patches():
     patch_gate = threading.Event()
     first_patch_entered = threading.Event()
 
-    def fake_patch(active, last_activity):
-        patches.append((active, last_activity))
+    def fake_patch(active, last_activity, last_request):
+        patches.append((active, last_activity, last_request))
         if len(patches) == 1:
             first_patch_entered.set()
             patch_gate.wait(timeout=5.0)
@@ -676,7 +746,10 @@ def test_activity_coalesces_concurrent_burst_into_minimal_lease_patches():
         deadline = time.monotonic() + 3.0
         while len(patches) < 2 and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert any(a == 0 for a, _ in patches[1:])
+        idle = next((patch for patch in patches[1:] if patch[0] == 0), None)
+        assert idle is not None
+        assert 0 < patches[0][2] <= idle[2] < idle[1]
+        assert idle[2] == act.last_request
         assert act.published_active == 0
     finally:
         act.stop()
@@ -691,6 +764,7 @@ def test_activity_fail_closed_when_initial_publish_fails():
     act._cond = threading.Condition(act.lock)
     act.active = 0
     act.last_activity = 0.0
+    act.last_request = 0.0
     act.healthy = False
     act.published_active = 0
     act.published_last_activity = 0.0
@@ -703,7 +777,7 @@ def test_activity_fail_closed_when_initial_publish_fails():
     act.idle_flush_seconds = 1.0
     act.heartbeat_seconds = 5.0
 
-    def failing_patch(_active, _last):
+    def failing_patch(_active, _last, _last_request):
         time.sleep(0.05)
         raise OSError("apiserver unreachable")
 
@@ -921,6 +995,11 @@ def test_warm_chat_navigation_does_not_extend_idle_and_drain_rejects_writes():
         server.activity.chat_drain = "closing"
         assert request("POST", "/api/chat/completions") == 503
         assert server.activity.begins == 2
+        server.activity.chat_drain = "startup:test"
+        assert request("POST", "/api/chat/completions") == 503
+        assert request("GET", "/") == 503
+        assert request("GET", "/_power/healthz") == 200
+        assert server.activity.begins == 2
         assert received == ["/", "/api/v1/auths/update/timezone", "/api/chat/completions"]
     finally:
         server.shutdown()
@@ -929,12 +1008,14 @@ def test_warm_chat_navigation_does_not_extend_idle_and_drain_rejects_writes():
         backend.server_close()
 
 
-def test_studio_access_precedes_wake_and_passive_polls_do_not_wake():
+@pytest.mark.parametrize("portable", [False, True])
+def test_studio_access_precedes_wake_and_passive_polls_do_not_wake(portable):
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     server = gateway(probe.getsockname())
     server.chat_policy = True
     server.studio_login = "owner@example.com"
+    server.portable_studio = portable
     server.activity.chat_drain = ""
     try:
         def request(method, path, **headers):
@@ -953,6 +1034,9 @@ def test_studio_access_precedes_wake_and_passive_polls_do_not_wake():
         assert request("GET", "/_power/chat-activity", **owner)[0] == 404
         assert request("GET", "/api/images/library/stars", **owner)[0] == 503
         assert request("GET", "/ready", **owner)[0] == 503
+        if portable:
+            assert request("GET", "/api/images/library/stars", **owner, **{"X-Studio-Action": "1"})[0] == 503
+            assert request("POST", "/api/chat/stream", **owner, **{"Tailscale-User-Tags": "tag:non-owner"})[0] == 403
         assert server.activity.begins == 0
         assert request("GET", "/", Accept="text/html", **owner) == (503, "10")
         assert request("GET", "/api/images/library", **owner, **{"X-Studio-Action":"1"}) == (503, None)

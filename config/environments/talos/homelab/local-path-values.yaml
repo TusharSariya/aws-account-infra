@@ -9,10 +9,10 @@ storageClass:
 nodePathMap:
   - node: DEFAULT_PATH_FOR_NON_LISTED_NODES
     paths: []
-  - node: talos-worker-01
+  - node: talos-worker-02
     paths: [/var/mnt/local-path-provisioner]
 nodeSelector:
-  kubernetes.io/hostname: talos-worker-01
+  kubernetes.io/hostname: talos-worker-02
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 65534

@@ -1,7 +1,6 @@
 # OpenAPI specs
 
-Canonical HTTP API contracts. Superpowers design notes live under
-`docs/superpowers/specs/` and are not APIs.
+Canonical HTTP API contracts.
 
 | API | Spec | Notes |
 | --- | --- | --- |

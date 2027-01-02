@@ -2,13 +2,14 @@
 
 import argparse
 import json
+import os
 import socket
 import time
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import chat
+from . import chat, placement, studio
 from .capacity import verify, verify_storage
 from .config import INVENTORY, load
 from .effective import effective
@@ -16,7 +17,15 @@ from .errors import RetryObservation, UncertainShutdown
 from .interlock import Interlock, PowerBlocked
 from .journal import Journal
 from .kube import Kube
-from .kueue import CHECK, CONTROLLER, admission_patch
+from .kueue import (
+    CHECK,
+    CONTROLLER,
+    admission_patch,
+    assigned_hosts,
+    interactive_headroom,
+    pending_hosts,
+    unreserved_demand,
+)
 from .lifecycle import (
     Observation,
     State,
@@ -30,6 +39,7 @@ from .mains import mode as mains_mode
 from .management import Management
 from .platform import Platform
 from .policy import DAEMONSETS, classify, done, housekeeping_jobs, owner
+from .roles import SERVICE_HOST
 
 
 def condition(obj, name):
@@ -171,6 +181,15 @@ class Coordinator:
             host + "-command-result.json", {"id": request["id"], "action": action}
         )
 
+    def application_route(self, gateway, objects):
+        if studio.enabled(gateway):
+            if not studio.deployments(objects):
+                raise RetryObservation(
+                    "Portable Studio gateway requires portable Deployments"
+                )
+            return studio.owner(objects)
+        return placement.route(gateway, objects)
+
     def observation(self, host, objects):
         registration = INVENTORY[host]
         node = next(
@@ -276,21 +295,25 @@ class Coordinator:
                     and 0 <= time.time() - sources[name].get("at", 0) <= 15
                     for name in ["ollama", "odysseus"]
                 )
-        demand, blockers = classify(host, objects, verified_ai_idle=ai_idle)
-        from .kueue import unreserved_demand
-
-        potential = {
-            h: self.journal.read(h + "-capacity.json", {}).get("quotas", {})
-            for h in INVENTORY
-        }
-        demand |= host in unreserved_demand(objects, potential)
+        record = self.journal.read(host + "-platform.json", {})
+        demand, blockers = classify(
+            host,
+            objects,
+            verified_ai_idle=ai_idle,
+            portable_studio_off=power == "off",
+            retiring_chat=frozenset(record.get("chat_pods", []))
+            if record.get("phase") in {"captured", "quiesced"}
+            else frozenset(),
+        )
 
         chat_activity = None
         applications = {}
         registered = {
-            g["name"] for g in self.config.get("gateways", []) if chat.enabled(g)
+            g["name"]
+            for g in self.config.get("gateways", [])
+            if chat.enabled(g) or studio.enabled(g)
         }
-        if host == "primary":
+        if host == SERVICE_HOST:
             for name, workloads in chat.REGISTRY.items():
                 if name not in registered and any(
                     d["metadata"]["namespace"] == chat.NAMESPACE
@@ -299,7 +322,7 @@ class Coordinator:
                 ):
                     blockers.append("Application activity policy is missing: " + name)
         for gateway in self.config.get("gateways", []):
-            if gateway["host"] != host:
+            if self.application_route(gateway, objects) != host:
                 continue
             lease = next(
                 (
@@ -332,9 +355,26 @@ class Coordinator:
                 active = int(annotations["homelab.tfdraw.dev/active"])
                 if active < 0:
                     raise ValueError("Invalid activity")
+                # Portable wake selection must run before asking the old owner to boot.
+                if studio.enabled(gateway) and power == "off":
+                    continue  # Studio placement owns cold wake and fenced failover.
+                if gateway["name"] == chat.GATEWAY and placement.deployments(objects):
+                    if power == "on" and self.journal.read(placement.INTENT, {}):
+                        blockers.append("Chat handoff pending")
+                    if power == "off":
+                        continue
                 demand |= active > 0
-                if chat.enabled(gateway):
+                if chat.enabled(gateway) or studio.enabled(gateway):
                     sample = chat.observe(objects, annotations, active, gateway["name"])
+                    if studio.enabled(gateway) and chat.expecting_telemetry(
+                        objects, gateway["name"]
+                    ):
+                        token = self.journal.read(studio.JOURNAL, {}).get("generation")
+                        if (
+                            not token
+                            or chat.read_status(annotations).get("generation") != token
+                        ):
+                            raise ValueError("Studio telemetry has stale ownership")
                     applications[gateway["namespace"] + "/" + gateway["name"]] = sample
                     if gateway["name"] == chat.GATEWAY:
                         chat_activity = sample
@@ -360,7 +400,6 @@ class Coordinator:
                 # expire protection while its external infrastructure apply runs.
                 demand = True
                 blockers.append("Durable CI hold: " + meta["name"])
-        record = self.journal.read(host + "-platform.json", {})
         quiesced = record.get("phase") == "quiesced"
         obs = Observation(
             power=power,
@@ -383,7 +422,7 @@ class Coordinator:
                 and (mains_state != "on" or mains_record.get("phase") == "energizing")
             ),
             retirement_ready=not (
-                host == "primary" and (ai_pods or housekeeping_jobs(objects))
+                host == SERVICE_HOST and (ai_pods or housekeeping_jobs(objects))
             ),
         )
         if power == "on":
@@ -477,24 +516,54 @@ class Coordinator:
             ) == "disabled" and mains_record.get("phase") in {"off", "energizing"}
         return obs
 
+    def queue_blocks_retirement(self, host, objects):
+        # Prefer the worker under retirement preflight so a newly submitted
+        # workload that fits here can cancel the pending power transition.
+        unavailable = {
+            h
+            for h, state in self.states.items()
+            if state.paused or state.phase == "blocked" or state.shutdown_requested
+        }
+        potential = {
+            h: self.journal.read(h + "-capacity.json", {}).get("quotas", {})
+            for h in INVENTORY.keys() - unavailable
+        }
+        pool = self.config.get("capacity", {}).get("pool", {})
+        return host in unreserved_demand(
+            objects,
+            potential,
+            unavailable=unavailable,
+            awake={host},
+            profiles=pool.get("feasibilityProfiles"),
+            headroom=interactive_headroom(pool),
+            sleep_records={host: self.journal.read(host + "-platform.json", {})},
+        )
+
     def effect(self, host, action, objects):
         # Quiesce acquires protection separately for each application stage.
         if action == "quiesce":
             self.require_acceptance(host)
-            if host == "primary" and any(
-                map(chat.enabled, self.config.get("gateways", []))
-            ):
-                seen = self.journal.read("gateway-activity.json", {})
+            gateways = [
+                g
+                for g in self.config.get("gateways", [])
+                if (chat.enabled(g) or studio.enabled(g))
+                and self.application_route(g, objects) == host
+            ]
+            if gateways:
+                seen = self.journal.read(placement.ACTIVITY_JOURNAL, {})
                 # Close every admission gate in this reconciliation, even if one is busy.
                 acknowledgements = [
-                    chat.drained(
+                    studio.drained(
+                        self, objects, seen.get(g["namespace"] + "/" + g["name"], 0)
+                    )
+                    if studio.enabled(g)
+                    else chat.drained(
                         self.kube,
                         objects,
                         seen.get(g["namespace"] + "/" + g["name"], 0),
                         g["name"],
                     )
-                    for g in self.config["gateways"]
-                    if chat.enabled(g)
+                    for g in gateways
                 ]
                 if not all(acknowledgements):
                     self.states[
@@ -509,7 +578,8 @@ class Coordinator:
         if action in {"mains-on", "mains-off"}:
             if action == "mains-off":
                 self.require_mains_acceptance(host)
-                fresh = self.observation(host, self.kube.inventory())
+                latest = self.kube.inventory()
+                fresh = self.observation(host, latest)
                 if (
                     fresh.power != "off"
                     or not fresh.mains_retire
@@ -518,6 +588,7 @@ class Coordinator:
                     or fresh.blockers
                     or not fresh.complete
                     or fresh.maintenance
+                    or self.queue_blocks_retirement(host, latest)
                 ):
                     return "cancel"
             self.mains[host].advance("on" if action == "mains-on" else "off")
@@ -546,9 +617,10 @@ class Coordinator:
         elif action == "stop-worker":
             self.require_acceptance(host)
             # A fresh observation after quiescing closes the submission race.
-            fresh = self.observation(host, self.kube.inventory())
+            latest = self.kube.inventory()
+            fresh = self.observation(host, latest)
             seen = (
-                self.journal.read("gateway-activity.json", {})
+                self.journal.read(placement.ACTIVITY_JOURNAL, {})
                 if fresh.applications
                 else {}
             )
@@ -563,6 +635,7 @@ class Coordinator:
                 or not fresh.complete
                 or not fresh.retirement_ready
                 or not fresh.quiesced
+                or self.queue_blocks_retirement(host, latest)
             ):
                 return "cancel"
             self.interlocks[host].begin("stop-worker")
@@ -642,19 +715,34 @@ class Coordinator:
         ):
             raise RuntimeError("Automatic shutdown acceptance is incomplete")
 
+    def observation_failed(self, host, error):
+        state = self.states[host]
+        state.idle_since = None
+        if host in self.mains:
+            self.mains[host].off_since = self.mains[host].last_off_sample = None
+        state.reason = "Observation failed: " + type(error).__name__
+        self.persist(host)
+
     def tick(self):
+        pool = self.config.get("capacity", {}).get("pool", {})
+        headroom = interactive_headroom(pool)
         for host, state in self.states.items():
             recovery_expired(state, time.monotonic())
             self.persist(host)
         try:
             objects = self.kube.inventory()
         except Exception:
-            if self.config.get("capacity", {}).get("pool", {}).get("dynamic") and any(
+            if pool.get("dynamic") and any(
                 mode != "observe" for mode in self.config["modes"].values()
             ):
                 from .kueue import reconcile_quotas
 
-                reconcile_quotas(self.kube, {})
+                if pool.get("batchAging", {}).get("sharedCohort"):
+                    from .aging_quota import reconcile_shared_quotas
+
+                    reconcile_shared_quotas(self.kube, {}, interactive_headroom(pool))
+                else:
+                    reconcile_quotas(self.kube, {})
                 for workload in self.kube.get("workloads.kueue.x-k8s.io")["items"]:
                     patch = admission_patch(workload, set())
                     if patch:
@@ -688,8 +776,55 @@ class Coordinator:
                     and token in lock.read()["holds"]
                 ):
                     lock.release(token)
-        seen = self.journal.read("gateway-activity.json", {})
+        seen = self.journal.read(placement.ACTIVITY_JOURNAL, {})
+        portable = placement.deployments(objects)
+        if portable and not any(
+            chat.enabled(g) and g["name"] == chat.GATEWAY
+            for g in self.config.get("gateways", [])
+        ):
+            raise RetryObservation("Missing portable gateway activity policy")
+
+        observations, starting = {}, set()
+        for host in INVENTORY:
+            self.command(host)
+            try:
+                obs = self.observation(host, objects)
+                observe_off(self.states[host], obs)
+                self.reconcile_protection(host, objects, obs)
+                protected = self.interlocks[host].read()
+                obs.maintenance = bool(protected["holds"] or protected["pending"])
+                pending_action = (protected["pending"] or {}).get("action")
+                if (
+                    self.states[host].phase in {"waking", "restoring"}
+                    and not protected["holds"]
+                    and pending_action
+                    in {None, "imm-on", "mains-on", "start-worker", "platform-stage"}
+                ):
+                    starting.add(host)
+                observations[host] = obs
+            except Exception as exc:  # noqa: BLE001 - fail closed per host
+                self.observation_failed(host, exc)
+
+        placement_wait = False
+        if portable:
+            try:
+                placement.reconcile(self, objects, seen, observations)
+            except (PowerBlocked, RetryObservation) as exc:
+                placement_wait = True
+                # Keep observing host power even when no worker is eligible.
+                print(
+                    json.dumps(
+                        {"event": "chat-placement-wait", "reason": str(exc)}
+                    ),
+                    flush=True,
+                )
         for gateway in self.config.get("gateways", []):
+            if studio.enabled(gateway):
+                continue  # Studio verifies activity and owns its separate request cursor.
+            portable_chat = portable and gateway["name"] == chat.GATEWAY
+            target = placement.route(gateway, objects)
+            if target is None or (placement_wait and gateway["name"] == chat.GATEWAY):
+                continue
             key = gateway["namespace"] + "/" + gateway["name"]
             lease = next(
                 (
@@ -706,8 +841,11 @@ class Coordinator:
                 if (
                     chat.enabled(gateway)
                     and lease["metadata"].get("annotations", {}).get(chat.DRAIN)
-                    and self.states[gateway["host"]].phase
-                    not in {"draining", "stopping"}
+                    and self.states[target].phase not in {"draining", "stopping"}
+                    and not chat.parked(lease)
+                    and not (
+                        gateway["name"] == chat.GATEWAY and placement.startup_fenced(self)
+                    )
                 ):
                     chat.set_drain(self.kube, lease, "")
                 activity = float(
@@ -715,24 +853,85 @@ class Coordinator:
                     .get("annotations", {})
                     .get("homelab.tfdraw.dev/last-activity", 0)
                 )
-                if activity > seen.get(key, 0) and (
-                    key in seen or 0 <= time.time() - activity <= 30
+                if (
+                    activity > seen.get(key, 0)
+                    and (key in seen or 0 <= time.time() - activity <= 30)
+                    and not portable_chat
                 ):
-                    self.states[gateway["host"]].wake_requested = True
-                    self.persist(gateway["host"])
-                seen[key] = activity
-        self.journal.write("gateway-activity.json", seen)
+                    self.states[target].wake_requested = True
+                    self.persist(target)
+                seen[key] = max(seen.get(key, 0), activity) if portable_chat else activity
+        self.journal.write(placement.ACTIVITY_JOURNAL, seen)
+
+        if studio.deployments(objects):
+            if not any(studio.enabled(g) for g in self.config.get("gateways", [])):
+                raise RetryObservation("Portable Studio requires a registered gateway")
+            try:
+                studio.reconcile(self, objects, observations)
+            except (PowerBlocked, RetryObservation) as exc:
+                print(
+                    json.dumps({"event": "studio-placement-wait", "reason": str(exc)}),
+                    flush=True,
+                )
+
+        # Compare both freshly observed workers before issuing any generic wake.
+        awake, sleeping, recovering = set(), set(), set()
+        for host, obs in observations.items():
+            state = self.states[host]
+            if (
+                state.paused
+                or state.shutdown_requested
+                or state.phase in {"blocked", "stopping"}
+                or not obs.identity_ok
+            ):
+                continue
+            if host in starting and obs.power in {"on", "off"}:
+                # Count an already committed, bounded start while its interlock
+                # inhibits new effects so another worker need not wake for it.
+                recovering.add(host)
+            elif obs.maintenance or not obs.complete:
+                continue
+            elif obs.power == "on" and obs.ready:
+                awake.add(host)
+            elif self.config["modes"][host] != "observe":
+                if obs.power == "on" and state.phase in {
+                    "waking",
+                    "restoring",
+                    "draining",
+                }:
+                    recovering.add(host)
+                elif obs.power == "off" and (
+                    not obs.mains_transition or obs.cloud_healthy
+                ):
+                    sleeping.add(host)
+        potential = {
+            h: self.journal.read(h + "-capacity.json", {}).get("quotas", {})
+            for h in awake | recovering | sleeping
+        }
+        queue_demand = unreserved_demand(
+            objects,
+            potential,
+            unavailable=INVENTORY.keys() - awake - recovering - sleeping,
+            awake=awake,
+            recovering=recovering,
+            profiles=pool.get("feasibilityProfiles"),
+            headroom=headroom,
+            sleep_records={
+                h: self.journal.read(h + "-platform.json", {})
+                for h in sleeping | recovering
+            },
+        )
+        for obs in observations.values():
+            key = chat.NAMESPACE + "/" + studio.GATEWAY
+            if key in obs.applications:
+                seen[key] = obs.applications[key]["last_activity"]
+        self.journal.write(placement.ACTIVITY_JOURNAL, seen)
         observed, ready = {}, set()
-        for host in INVENTORY:
-            self.command(host)
+        for host, obs in observations.items():
             state = self.states[host]
             try:
-                obs = self.observation(host, objects)
+                obs.demand |= host in queue_demand
                 observed[host] = asdict(obs)
-                observe_off(state, obs)
-                self.reconcile_protection(host, objects, obs)
-                protected = self.interlocks[host].read()
-                obs.maintenance = bool(protected["holds"] or protected["pending"])
                 action = decide(
                     state,
                     obs,
@@ -808,16 +1007,20 @@ class Coordinator:
                             ],
                         )
             except Exception as exc:  # noqa: BLE001 - fail closed at external-effect boundaries
-                state.idle_since = None
-                if host in self.mains:
-                    self.mains[host].off_since = self.mains[host].last_off_sample = None
-                state.reason = "Observation failed: " + type(exc).__name__
-                self.persist(host)
-        if self.config.get("capacity", {}).get("pool", {}).get("dynamic") and any(
+                ready.discard(host)
+                self.observation_failed(host, exc)
+        if pool.get("dynamic") and any(
             mode != "observe" for mode in self.config["modes"].values()
         ):
             from .kueue import reconcile_quotas
 
+            reserved = set()
+            for workload in objects["workloads"]:
+                try:
+                    reserved.update(assigned_hosts(workload))
+                except ValueError:
+                    # Malformed reservations already block retirement and admission.
+                    continue
             budgets = {}
             for host in INVENTORY:
                 sample = self.journal.read(host + "-capacity.json", {})
@@ -827,10 +1030,19 @@ class Coordinator:
                 )
                 if not fresh:
                     ready.discard(host)
-                sleeping = observed.get(host, {}).get("power") == "off"
-                budgets[host] = sample.get("quotas", {}) if fresh or sleeping else {}
-            reconcile_quotas(self.kube, budgets)
-        # Nexus must be healthy before primary counts as a CI dependency.
+                retained_reservation = (
+                    host in sleeping
+                    and host in reserved
+                    and not self.states[host].paused
+                    and self.states[host].phase != "blocked"
+                    and not self.states[host].shutdown_requested
+                )
+                budgets[host] = (
+                    sample.get("quotas", {}) if fresh or retained_reservation else {}
+                )
+            if not pool.get("batchAging", {}).get("sharedCohort"):
+                reconcile_quotas(self.kube, budgets, headroom=headroom)
+        # Nexus must be healthy before the service host counts as a CI dependency.
         nexus = next(
             (
                 o
@@ -840,17 +1052,16 @@ class Coordinator:
             ),
             None,
         )
-        if not nexus or nexus.get("status", {}).get("availableReplicas", 0) < 1:
-            ready.discard("primary")
-        elif "primary" in ready:
-            self.milestone("primary", "nexus_ready")
+        registry_ready = bool(
+            nexus and nexus.get("status", {}).get("availableReplicas", 0) >= 1
+        )
+        if registry_ready and SERVICE_HOST in ready:
+            self.milestone(SERVICE_HOST, "nexus_ready")
         for workload in objects["workloads"]:
             if any(
                 c["type"] == "Admitted" and c["status"] == "True"
                 for c in workload.get("status", {}).get("conditions", [])
             ):
-                from .kueue import assigned_hosts
-
                 for host in assigned_hosts(workload):
                     self.milestone(host, "kueue_admitted")
         for pod in objects["pods"]:
@@ -880,14 +1091,86 @@ class Coordinator:
                                     ).timestamp(),
                                 )
         allowed = None
-        if self.config.get("capacity", {}).get("pool", {}).get("dynamic"):
+        first_eligible = None
+        aging_alert_seconds = 1800
+        if pool.get("dynamic"):
             from .kueue import admission_budget
 
             samples = {
                 h: self.journal.read(h + "-capacity.json", {}).get("quotas", {})
                 for h in ready
             }
-            allowed = admission_budget(objects["workloads"], samples, ready)
+            allowed = admission_budget(
+                objects["workloads"], samples, ready, registry_ready=registry_ready
+            )
+            pool = self.config["capacity"]["pool"]
+            aging = pool.get("batchAging", {})
+            complete_observations = observations.keys() == INVENTORY.keys() and all(
+                obs.complete for obs in observations.values()
+            )
+            shared_aging = aging.get("sharedCohort") and any(
+                mode != "observe" for mode in self.config["modes"].values()
+            )
+            protection = None
+            if (aging.get("observe") or shared_aging) and complete_observations:
+                from .aging import JOURNAL, Thresholds, observe_batch_protection
+
+                partition = pool.get("interactiveHeadroom", {})
+                try:
+                    previous = self.journal.read(JOURNAL, {}).get("lastMissedTarget")
+                    thresholds = Thresholds(**aging.get("thresholdsSeconds", {}))
+                    protection = observe_batch_protection(
+                        self.journal,
+                        objects,
+                        samples,
+                        registry_ready=registry_ready,
+                        headroom=partition.get("byWorker", {})
+                        if partition.get("flavorsEnabled")
+                        else {},
+                        now=time.time(),
+                        profiles=pool.get("feasibilityProfiles"),
+                        native_only=shared_aging,
+                        deployments=aging.get("deployments", ()),
+                        thresholds=thresholds,
+                    )
+                    aging_state = self.journal.read(JOURNAL, {})
+                    first_eligible = aging_state.get("firstEligible", {})
+                    aging_alert_seconds = thresholds.alert
+                    missed = aging_state.get("lastMissedTarget")
+                    if missed and missed != previous:
+                        print(
+                            json.dumps(
+                                {
+                                    "event": "kueue-aging-target-missed",
+                                    "worker": missed["worker"],
+                                    "blockingResources": missed["blockingResources"],
+                                }
+                            ),
+                            flush=True,
+                        )
+                except (KeyError, OSError, TypeError, ValueError):
+                    # Shadow policy errors cannot block the current release.
+                    print(
+                        json.dumps({"event": "kueue-aging-observation-skipped"}),
+                        flush=True,
+                    )
+            if shared_aging:
+                from .aging_quota import reconcile_native_aging, reconcile_shared_quotas
+
+                if complete_observations:
+                    reconcile_native_aging(
+                        self.kube,
+                        objects,
+                        budgets,
+                        headroom,
+                        protection,
+                        ready,
+                        profiles=pool.get("feasibilityProfiles"),
+                        registry_ready=registry_ready,
+                        deployments=aging.get("deployments", ()),
+                    )
+                else:
+                    reconcile_shared_quotas(self.kube, {}, headroom)
         if any(mode != "observe" for mode in self.config["modes"].values()):
             check = self.kube.get("admissionchecks.kueue.x-k8s.io", CHECK)
             if check["spec"]["controllerName"] != CONTROLLER:
@@ -930,19 +1213,49 @@ class Coordinator:
                     ready
                     if allowed is None or workload["metadata"]["uid"] in allowed
                     else set(),
+                    registry_ready=registry_ready,
                 )
                 if patch:
                     self.kube.patch(
                         "workloads.kueue.x-k8s.io", workload, patch, status=True
                     )
+        queue_wait = not queue_demand and any(
+            pending_hosts(w) for w in objects["workloads"]
+        )
         self.journal.write(
             "observations.json",
             {
                 "observed_at": time.time(),
                 "hosts": observed,
                 "admission_ready": sorted(ready),
+                "queue_wake": {
+                    "targets": sorted(queue_demand),
+                    "reason": "No eligible worker with verified free capacity"
+                    if queue_wait
+                    else "",
+                },
             },
         )
+
+        metrics = getattr(self, "queue_metrics", None)
+        if metrics is not None:
+            try:
+                metrics.publish(
+                    objects,
+                    now=time.time(),
+                    first_eligible=first_eligible,
+                    aging_alert_seconds=aging_alert_seconds,
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                print(
+                    json.dumps(
+                        {
+                            "event": "queue-metrics-observation-skipped",
+                            "type": type(exc).__name__,
+                        }
+                    ),
+                    flush=True,
+                )
 
 
 def main():
@@ -952,6 +1265,15 @@ def main():
     args = parser.parse_args()
     coordinator = Coordinator(load(args.config))
     with coordinator.journal.locked():
+        if os.environ.get("HOMELAB_QUEUE_METRICS") == "true":
+            from .queue_metrics import QueueMetrics
+
+            metrics = QueueMetrics()
+            try:
+                metrics.start(9095)
+                coordinator.queue_metrics = metrics
+            except OSError:
+                print(json.dumps({"event": "queue-metrics-bind-failed"}), flush=True)
         while True:
             started = time.monotonic()
             try:

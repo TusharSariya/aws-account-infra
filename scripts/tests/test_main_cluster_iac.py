@@ -32,7 +32,8 @@ class MainClusterTests(unittest.TestCase):
         self.assertEqual({o['metadata']['name'] for o in deployments}, {'nexus', 'nexus-postgres'})
         for obj in deployments:
             pod = obj['spec']['template']['spec']
-            self.assertEqual(pod['nodeSelector']['kubernetes.io/hostname'], 'talos-worker-01')
+            self.assertEqual(pod['nodeSelector']['kubernetes.io/hostname'], 'talos-worker-02')
+            self.assertEqual(pod['nodeSelector']['homelab.tfdraw.dev/worker-role'], 'secondary')
             self.assertIn('nodeAffinity', pod['affinity'])
         # Re-rendering must not accumulate preferences or change specs.
         again = subprocess.check_output([str(RENDER), '--namespace', 'homelab-cache'], input=out, text=True)
@@ -64,3 +65,19 @@ class MainClusterTests(unittest.TestCase):
         with patch.object(guard.subprocess, 'check_output', side_effect=[json.dumps(node), json.dumps({'metadata': {}})]) as call:
             guard.require_primary_ready('kubectl', {'KUBECONFIG': '/private/config'})
             self.assertEqual(call.call_args.kwargs['env'], {'KUBECONFIG': '/private/config'})
+
+
+class PromotedWorkerReadiness(unittest.TestCase):
+    def test_check_the_service_host_without_waking_overflow(self):
+        node = {'spec': {}, 'status': {'conditions': [{'type': 'Ready', 'status': 'True'}]}}
+        with patch.object(guard, 'SERVICE_HOST', 'secondary'), patch.object(
+                guard.subprocess, 'check_output',
+                side_effect=[json.dumps(node), json.dumps({'metadata': {}})]) as query:
+            guard.require_primary_ready('kubectl')
+            self.assertEqual(guard.service_node(), ('talos-worker-02', '10.0.0.225'))
+            self.assertIn('talos-worker-02', query.call_args_list[0].args[0])
+            self.assertNotIn('talos-worker-01', str(query.call_args_list))
+
+    def test_unknown_service_host_fails_before_contact(self):
+        with patch.object(guard, 'SERVICE_HOST', 'unknown'), self.assertRaises(KeyError):
+            guard.require_primary_ready('kubectl')

@@ -19,10 +19,28 @@ OPERATOR = ("vars.CI_OPERATOR == 'mac' && "
 # the workflow. Anything not listed here must route through vars.CI_EXECUTOR so
 # that routine CI runs on ARC and ubuntu-latest remains only the unset fallback.
 CIRCULAR = {
+    # Operate on the always-on cluster that hosts runner admission.
+    ('portal-requests', 'reconcile'),
+    # Reconcile protected Studio credentials independently of worker admission.
+    ('gemini-credentials', 'reconcile'),
+    # Deliver Studio release Secrets independently of worker admission.
+    ('gemini-release-secrets', 'deliver'),
+    ('gemini-physical-storage-canary', 'canary'),
+    ('gemini-physical-database-canary', 'proof'),
+    ('gemini-legacy-image-smoke', 'smoke'),
+    ('gemini-recovery-ledger-init', 'ledger'),
+    # Fences Studio and must keep working while worker admission is affected.
+    ('gemini-portable-cutover', 'cutover'),
+    ('kueue-physical-headroom', 'smoke'),
+    ('gemini-physical-storage-canary', 'registry'),
     # Mutate the cluster, nodes or admission path that ARC runners depend on.
     ('homelab-ci-admission', 'admission'),
+    # Frees the admission apply's lock, which must work when ARC does not.
+    ('homelab-ci-admission', 'unlock'),
     ('homelab-worker-maintenance', '*'),
     ('homelab-capacity-host', '*'),
+    # Prove Kueue independently of the production runner admission path.
+    ('kueue-contention', 'fixture'),
     # External coordinator and helpers control the hosts running ARC.
     ('retained-power-deploy', 'deploy'),
     # Initial freeze RBAC must not depend on admission by that coordinator.
@@ -31,27 +49,47 @@ CIRCULAR = {
     ('homelab-etcd-backup', '*'),
     # Weekly vulnerability cron must not depend on homelab/ARC nodes being awake.
     ('security-scan', '*'),
+    # The expiration alert must never wake the workers.
+    ('chat-certificate', 'check'),
     # Weekly/PR CodeQL SAST and OpenSSF Scorecard stay hosted (large CodeQL bundle + cron independence).
     ('codeql', '*'),
     ('scorecard', '*'),
     # Builds the control-plane power coordinator that wakes the hosts running ARC.
     ('homelab-coordinator-image', 'build'),
+    # Builds the image that the ARC runners themselves run.
+    ('ci-runner-image', 'build'),
+    # Recovery must finish if worker admission or power fails.
+    ('portal-databases', 'configure'),
+    # Hosted database change with no cluster access, like portal-databases.
+    ('gemini-schema', 'schema'),
 }
 # Circular or bootstrap jobs that stay hosted and never use CI_OPERATOR.
 HOSTED_ONLY = {
+    # Private registry preflight requires neither cluster access nor the operator Mac.
+    ('gemini-physical-storage-canary', 'registry'),
+    # Docker-hosted kind workers must be independent of homelab admission.
+    ('kueue-contention', 'fixture'),
     # Daily cron must not depend on the operator Mac being awake; age is Linux amd64.
     ('homelab-etcd-backup', '*'),
     # Weekly vulnerability cron stays hosted so it runs even when homelab nodes are asleep.
     ('security-scan', '*'),
+    # The expiration alert must never wake the workers.
+    ('chat-certificate', 'check'),
     # CodeQL SAST and OpenSSF Scorecard stay hosted for cron reliability and tool bundle size.
     ('codeql', '*'),
     ('scorecard', '*'),
     # Builds a linux/amd64 image with Docker, which the operator runner lacks.
     ('ci-runner-image', 'build'),
     ('homelab-coordinator-image', 'build'),
+    # Recovery must finish if worker admission or power fails.
+    ('portal-databases', 'configure'),
+    # Hosted database change with no cluster access, like portal-databases.
+    ('gemini-schema', 'schema'),
 }
 # Operator jobs whose runs-on also carries a CI_EXECUTOR branch for other units.
 MIXED_OPERATOR = {
+    # PRs follow CI_EXECUTOR. Dispatched bootstrap always uses CI_OPERATOR.
+    ('homelab-ci-admission', 'contracts'),
     # Proxmox/Talos units use the operator expression; other units follow CI_EXECUTOR.
     ('tofu-apply', 'apply'),
 }
@@ -64,9 +102,6 @@ HARD_WIRED_ARC = {
     # Pinned to a specific ARC scale set rather than the executor switch.
     ('homelab-arc-acceptance', '*'),
     ('postgres-backup-image', 'build'),
-    # PRs use homelab-talos-checks; dispatched bootstrap uses the off-cluster
-    # operator runners (CI_OPERATOR) and falls back to hosted.
-    ('homelab-ci-admission', 'contracts'),
 }
 ALLOWLIST = CIRCULAR | OFF_CLUSTER | HARD_WIRED_ARC
 
@@ -136,6 +171,12 @@ class ExecutorRouting(unittest.TestCase):
                         self.assertNotIn('homelab-operator', runs_on)
         self.assertEqual(seen, HOSTED_ONLY, 'stale HOSTED_ONLY entry')
 
+    def test_runner_units_are_never_applied_from_the_runners_they_manage(self):
+        runs_on = next(value for workflow, job, value in jobs() if (workflow, job) == ('tofu-apply', 'apply'))
+        off_cluster = runs_on.split('(' + OPERATOR + ')')[0]
+        for unit in ('kubernetes-homelab-management', 'kubernetes-homelab-ci'):
+            self.assertIn("contains(fromJSON(needs.detect.outputs.units).*.id, '" + unit + "')", off_cluster)
+
     def test_operator_jobs_require_the_prod_environment(self):
         # prod holds the operator secrets and OIDC trust; it is unrestricted because PR
         # plans and apply-before-merge deploy from refs/pull/N/merge. See
@@ -149,6 +190,29 @@ class ExecutorRouting(unittest.TestCase):
                 if isinstance(environment, dict):
                     environment = environment.get('name')
                 self.assertEqual(environment, 'prod')
+
+
+    def test_canary_registry_uses_only_the_protected_read_pair(self):
+        jobs = {
+            name: job for workflow, name, _, job in job_specs()
+            if workflow == 'gemini-physical-storage-canary'
+        }
+        self.assertEqual(
+            jobs['registry']['permissions'], {'contents': 'read'}
+        )
+        self.assertEqual(
+            jobs['canary']['permissions'],
+            {'contents': 'read', 'id-token': 'write'}
+        )
+        for step in jobs['canary']['steps']:
+            self.assertTrue({'GHCR_READ_USER', 'GHCR_READ_TOKEN'}.isdisjoint(step.get('env', {})))
+        registry_steps = jobs['registry']['steps']
+        self.assertEqual(len(registry_steps), 2)
+        self.assertTrue(registry_steps[1]['run'].endswith(' registry'))
+        self.assertEqual(
+            set(registry_steps[1]['env']),
+            {'GHCR_READ_USER', 'GHCR_READ_TOKEN'},
+        )
 
 
 if __name__ == '__main__':

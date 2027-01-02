@@ -5,11 +5,13 @@ metadata:
   labels:
     pod-security.kubernetes.io/enforce: restricted
 ---
+{{- if not (has .Values.node (list "talos-worker-01" "talos-worker-02")) }}{{ fail "Invalid Nexus data node" }}{{ end }}
+{{- $prefix := ternary "w02-" "" (eq .Values.node "talos-worker-02") }}
 {{- range $name, $volume := .Values.volumes }}
 apiVersion: v1
 kind: PersistentVolume
 metadata:
-  name: homelab-cache-{{ $name }}
+  name: {{ $prefix }}homelab-cache-{{ $name }}
   annotations:
     helm.sh/resource-policy: keep
     homelab/project-id: {{ $volume.project | quote }}
@@ -36,7 +38,7 @@ metadata:
 spec:
   accessModes: [ReadWriteOnce]
   storageClassName: ''
-  volumeName: homelab-cache-{{ $name }}
+  volumeName: {{ $prefix }}homelab-cache-{{ $name }}
   resources: {requests: {storage: {{ $volume.size }}}}
 ---
 {{- end }}

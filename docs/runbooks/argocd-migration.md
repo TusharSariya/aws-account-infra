@@ -1,9 +1,19 @@
 # Argo CD application migration
 
+**Status: complete.** Checked on 2026-12-24. Argo CD runs on the control plane and manages
+AI Chat (`homelab-llm-chat`) and Gemini Studio (`homelab-gemini-studio`). Both now run on
+worker 02. The release workflow pins each app to a reviewed revision and asks Argo CD to
+sync it. Nothing deploys automatically on merge.
+
+Still current: [Dashboard and release access](#dashboard-and-release-access) and
+[Recovery](#recovery). The load test in [Platform sequence](#platform-sequence) is still the
+gate for control-plane changes. Everything else is the December 2026 migration record, and
+its worker 01 placement no longer applies. Don't run the transfer steps again.
+
 The platform installer owns Argo CD. Monitoring, logging, Nexus, PostgreSQL,
 wake gateways, ARC, Kueue and Argo Workflows keep their existing owners.
-All five application Deployments stay on worker 01. The files under
-`live/kubernetes/homelab/transfers/` are inactive until copied into the parent
+At the time, all five application Deployments stayed on worker 01. The files under
+`live/kubernetes/homelab/transfers/` were copied into the parent
 root in separate reviewed PRs. Never apply the Application templates directly.
 
 ## Baseline and stop condition
@@ -215,7 +225,7 @@ bypasses or exclusions and both update and deletion disabled. If a release
 fails after the hold is acquired and handoff begins, the hold remains active.
 Match its UID and GitHub run ID before releasing after verified recovery.
 
-## Transfer one release
+## Transfer one release (completed)
 
 1. Start with `unit=gemini`. Keep the worker held and exclude concurrent writes
    during backups. Create and restore-test an application-consistent private

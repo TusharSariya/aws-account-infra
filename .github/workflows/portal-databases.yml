@@ -1,0 +1,74 @@
+name: portal-databases
+on:
+  pull_request:
+    paths: ['platform/databases/**', '.github/workflows/portal-databases.yml', '.github/workflows/gemini-schema.yml']
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Inventory both existing projects or configure private schemas and logins
+        type: choice
+        options: [inventory, configure]
+        default: inventory
+      evidence:
+        description: Reviewed #495 comment with the inventory, backup custody and restore results (required for configure)
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: portal-databases-${{ github.event_name == 'pull_request' && github.run_id || 'live' }}
+  cancel-in-progress: false
+jobs:
+  rehearse:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-docker-small"}')[vars.CI_EXECUTOR || 'github-hosted'] }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          docker: 'true'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - run: uv run --no-project --python 3.13 --with 'psycopg[binary]==3.3.3' python platform/databases/test_runtime.py
+      - run: uv run --no-project --python 3.13 --with 'psycopg[binary]==3.3.3' python platform/databases/test_gemini_schema.py
+  configure:
+    name: Protected database check
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: rehearse
+    runs-on: ubuntu-latest
+    environment: prod
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - name: Prepare locked PostgreSQL client
+        run: |
+          uv venv --python 3.13 "$RUNNER_TEMP/portal-client"
+          uv pip install --python "$RUNNER_TEMP/portal-client/bin/python" --require-hashes -r apps/containers/postgres-backup/requirements.txt
+      - name: Check project inventory and runtime isolation
+        env:
+          OPERATION: ${{ inputs.operation }}
+          EVIDENCE: ${{ inputs.evidence }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_LLM_CHAT_DB_PASSWORD: ${{ secrets.SUPABASE_LLM_CHAT_DB_PASSWORD }}
+          SUPABASE_BACKSTAGE_DB_PASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_DB_PASSWORD }}
+          SUPABASE_LLM_CHAT_RUNTIME_PASSWORD: ${{ secrets.SUPABASE_LLM_CHAT_RUNTIME_PASSWORD }}
+          SUPABASE_BACKSTAGE_RUNTIME_PASSWORD: ${{ secrets.SUPABASE_BACKSTAGE_RUNTIME_PASSWORD }}
+          SUPABASE_GEMINI_PROD_RUNTIME_PASSWORD: ${{ secrets.SUPABASE_GEMINI_PROD_RUNTIME_PASSWORD }}
+          SUPABASE_GEMINI_PROD_MIGRATION_PASSWORD: ${{ secrets.SUPABASE_GEMINI_PROD_MIGRATION_PASSWORD }}
+          SUPABASE_GEMINI_PROD_RECOVERY_PASSWORD: ${{ secrets.SUPABASE_GEMINI_PROD_RECOVERY_PASSWORD }}
+          SUPABASE_GEMINI_PROD_BACKLOG_PASSWORD: ${{ secrets.SUPABASE_GEMINI_PROD_BACKLOG_PASSWORD }}
+          SUPABASE_CHAT_SANDBOX_RUNTIME_PASSWORD: ${{ secrets.SUPABASE_CHAT_SANDBOX_RUNTIME_PASSWORD }}
+          SUPABASE_GEMINI_SANDBOX_RUNTIME_PASSWORD: ${{ secrets.SUPABASE_GEMINI_SANDBOX_RUNTIME_PASSWORD }}
+          SUPABASE_GEMINI_SANDBOX_MIGRATION_PASSWORD: ${{ secrets.SUPABASE_GEMINI_SANDBOX_MIGRATION_PASSWORD }}
+          SUPABASE_GEMINI_SANDBOX_RECOVERY_PASSWORD: ${{ secrets.SUPABASE_GEMINI_SANDBOX_RECOVERY_PASSWORD }}
+          SUPABASE_GEMINI_SANDBOX_BACKLOG_PASSWORD: ${{ secrets.SUPABASE_GEMINI_SANDBOX_BACKLOG_PASSWORD }}
+        run: '"$RUNNER_TEMP/portal-client/bin/python" platform/databases/bootstrap.py "$OPERATION" "$EVIDENCE"'

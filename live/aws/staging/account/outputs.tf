@@ -55,24 +55,6 @@ output "codeartifact_sdk_stable_repository" {
   value = module.artifacts.sdk_stable_repository
 }
 
-# IAM Roles Anywhere coordinates the homelab nodes pass to aws_signing_helper. All
-# three are needed for the credential_process invocation on each kubelet host — feed
-# them into the ansible inventory (kubernetes_node_ecr_rolesanywhere_*_arn).
-output "ecr_pull_trust_anchor_arn" {
-  value       = module.identity.ecr_pull_trust_anchor_arn
-  description = "Roles Anywhere trust anchor ARN (CA registered for the homelab ECR-pull identity). null until a CA cert is supplied."
-}
-
-output "ecr_pull_profile_arn" {
-  value       = module.identity.ecr_pull_profile_arn
-  description = "Roles Anywhere profile ARN the node's aws_signing_helper requests against. null until a CA cert is supplied."
-}
-
-output "ecr_pull_role_arn" {
-  value       = module.identity.ecr_pull_role_arn
-  description = "IAM role the homelab nodes assume via Roles Anywhere to pull ECR images. null until a CA cert is supplied."
-}
-
 output "cloudtrail_arn" {
   value       = module.governance.cloudtrail_arn
   description = "Multi-region management-event trail. Confirm SNS opt-in mail for security alerts."

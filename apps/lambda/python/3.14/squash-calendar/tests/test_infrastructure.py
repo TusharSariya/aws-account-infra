@@ -16,4 +16,4 @@ def test_independent_public_service_and_two_local_time_refreshes():
     assert "schedule_expression_timezone = var.refresh_timezone" in module
     units = json.loads((ROOT / "deploy-units.json").read_text())["units"]
     unit = next(u for u in units if u["id"] == "aws-staging-squash-calendar")
-    assert "scripts/squash-package.py" in unit["watch"]
+    assert "config/environments/aws/staging/squash-calendar.tfvars" in unit["watch"]

@@ -60,9 +60,10 @@ concurrency:
 jobs:
   contracts:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # PR tests use the server; dispatched bootstrap remains independent of ARC:
+    # Respect the same maintenance routing as other PR suites. A deliberate
+    # ARC acceptance run still exercises the physical pool. Dispatch stays independent of ARC.
     # it runs on the off-cluster operator runners, or hosted when they are unset.
-    runs-on: ${{ github.event_name == 'pull_request' && 'homelab-talos-checks' || (vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest') }}
+    runs-on: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'homelab-talos-checks' || fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[vars.CI_EXECUTOR || 'talos']) || (vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest') }}
     environment: prod
     # The Go CEL contract tests compile under Rosetta on the operator containers.
     timeout-minutes: 30
@@ -106,12 +107,14 @@ jobs:
           uv run --with pytest --with PyYAML==6.0.3 --project controllers/homelab-capacity python -m pytest controllers/homelab-capacity/tests -q
           PYTHONPATH=scripts uv run --with pytest --with PyYAML==6.0.3 python -m pytest scripts/tests/test_homelab_node_readiness.py scripts/tests/test_homelab_power_hold.py scripts/tests/test_ci_management_preflight.py -q
           uv run --with PyYAML==6.0.3 python scripts/runner_catalog.py
+          uv run --with PyYAML==6.0.3 python scripts/kueue-feasibility.py
           PYTHONPATH=scripts uv run --with PyYAML==6.0.3 python -m unittest discover -s scripts/tests -p 'test_kueue_*.py'
           for pattern in 'test_local_cache.py' 'test_capacity_*.py' 'test_cache_download.py' 'test_cache_transport.py' 'test_build_cache.py' 'test_nexus_observation.py' 'test_registry_enrollment.py' 'test_ci_pod_usage.py'; do
             PYTHONPATH=scripts uv run --with PyYAML==6.0.3 python -m unittest discover -s scripts/tests -p "$pattern"
           done
           uv run --with PyYAML==6.0.3 python scripts/tests/kueue_cel/generate.py "$RUNNER_TEMP/cel-cases.json"
-          (cd scripts/tests/kueue_cel && CGO_ENABLED=0 go run . "$RUNNER_TEMP/cel-cases.json")
+          uv run --with PyYAML==6.0.3 python scripts/tests/kueue_cel/feasibility.py "$RUNNER_TEMP/feasibility-cel-cases.json"
+          (cd scripts/tests/kueue_cel && CGO_ENABLED=0 go run . "$RUNNER_TEMP/cel-cases.json" "$RUNNER_TEMP/feasibility-cel-cases.json")
           tofu -chdir=live/kubernetes/homelab-management init -backend=false -input=false -lockfile=readonly
           tofu -chdir=live/kubernetes/homelab-management validate
       - uses: ./.github/actions/nexus-dependency-cache
@@ -139,6 +142,12 @@ jobs:
           password: ${{ secrets.NEXUS_BUILD_CACHE_PASSWORD }}
         if: ${{ success() }}
   admission:
+    permissions:
+      contents: read
+      id-token: write
+      # To see whether the holder of the apply lock has finished.
+      actions: read
+      pull-requests: read
     strategy:
       max-parallel: 1
       matrix:
@@ -146,7 +155,8 @@ jobs:
           - {scope: management, root: homelab-management}
           - {scope: cache, root: homelab-ci}
     needs: contracts
-    if: (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    # By hand only, for when CI cannot apply. tofu-plan and tofu-apply cover pull requests.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     # Bootstrap, upgrade and recovery cannot depend on ARC or CI_EXECUTOR: the
     # macOS operator runner when vars.CI_OPERATOR == 'mac', else hosted.
     runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
@@ -227,6 +237,16 @@ jobs:
           uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py setup --scope "${{ matrix.scope }}"
           tofu -chdir=live/kubernetes/${{ matrix.root }} init -input=false -lockfile=readonly
           tofu -chdir=live/kubernetes/${{ matrix.root }} validate
+      # Both scopes take it under the same run, and the unlock job frees it, so it
+      # is held between them. A dispatched plan only holds capacity and skips it.
+      - name: Take the apply lock
+        id: lock
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'apply'
+        uses: ./.github/actions/apply-lock
+        with:
+          command: take
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}
+          state: kubernetes-homelab-${{ matrix.scope == 'cache' && 'ci' || 'management' }}
       - name: Hold application capacity during infrastructure work
         if: inputs.mode == 'apply' || matrix.scope == 'cache'
         env:
@@ -236,7 +256,8 @@ jobs:
           hosts=primary
           if [[ "$SCOPE" == management ]]; then hosts=primary,secondary; fi
           python3 scripts/homelab-power-hold.py acquire --kubeconfig "$PRIVATE/kubeconfig" --receipt "$PRIVATE/power-hold.json" --hosts "$hosts" --wait
-      - name: Guard exact plan and capacity
+      - name: Guard plan and capacity
+        if: inputs.mode != 'apply'
         env:
           PRIVATE: ${{ steps.private.outputs.path }}
         run: uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py plan --scope "${{ matrix.scope }}" --private "$PRIVATE"
@@ -257,23 +278,11 @@ jobs:
           PY
           uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py enroll --scope "${{ matrix.scope }}" --private "$PRIVATE" --app-json "$PRIVATE/github-app.json"
           rm "$PRIVATE/github-app.json"
-      - name: Apply saved plan and require fresh empty post-plan
+      - name: Plan, guard and apply
         if: inputs.mode == 'apply'
         env:
           PRIVATE: ${{ steps.private.outputs.path }}
         run: uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py apply --scope "${{ matrix.scope }}" --private "$PRIVATE"
-      - name: Preserve non-secret execution receipt
-        if: always() && steps.private.outputs.path != ''
-        env:
-          PRIVATE: ${{ steps.private.outputs.path }}
-        run: |
-          if [[ -f "$PRIVATE/ci-record.json" ]]; then cp "$PRIVATE/ci-record.json" ci-record.json; fi
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: homelab-ci-receipt-${{ matrix.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ci-record.json
-          if-no-files-found: ignore
       - name: Release only this run's maintenance hold
         if: always() && steps.private.outputs.path != ''
         env:
@@ -287,3 +296,23 @@ jobs:
         env:
           PRIVATE: ${{ steps.private.outputs.path }}
         run: rm -rf -- "$PRIVATE"
+  unlock:
+    permissions:
+      contents: read
+      id-token: write
+    needs: admission
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'apply' && github.ref == 'refs/heads/main'
+    # Must not depend on ARC, like the jobs that take the lock.
+    runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
+    environment: prod
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Free the apply lock
+        if: always()
+        uses: ./.github/actions/apply-lock
+        with:
+          command: free
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}

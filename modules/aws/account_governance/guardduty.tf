@@ -24,6 +24,12 @@ resource "aws_guardduty_detector_feature" "disabled" {
   detector_id = aws_guardduty_detector.this.id
   name        = each.value
   status      = "DISABLED"
+
+  # AWS adds an RDS_DATA_RISK sub-setting that this provider version rejects.
+  # Without this, every apply repeats a no-op update.
+  lifecycle {
+    ignore_changes = [additional_configuration]
+  }
 }
 
 resource "aws_guardduty_detector_feature" "runtime_monitoring" {

@@ -29,7 +29,7 @@ to the pilot. No images or credentials go into Git.
 The dedicated laptop management key is `~/.ssh/main-proxmox`, authorized on PVE
 only from `10.0.0.181` with SSH forwarding disabled. Protect it as a host-root
 credential; revoke the matching `main-control-plane-management` key if abandoning
-this migration. Do not use Pi-hole, Tailscale application proxies, Nexus or Argo
+this migration. Do not use Tailscale application proxies, Nexus or Argo
 for recovery access. Keep private material and a checksummed copy off the laptop
 as well as outside this repository before stopping the source.
 
@@ -143,7 +143,7 @@ after confirming the owning run has ended.
 ## Placement and ownership
 
 After identity/network checks, generate and server-dry-run the
-[placement plan](../../kubernetes/platform/main/placement/plan.py), inspect it and
+[placement plan](../../kubernetes/platform/main/placement/reconcile.py), inspect it and
 apply with a new private output directory. UID/spec tests prevent
 stale writes. Wait for each essential and platform Deployment rollout. Apply
 controller-owned ProxyClass/listener configuration; do not patch ephemeral Pods.
@@ -185,7 +185,7 @@ Do not check these off based on a rendered manifest or process start:
 - Main workers regain connectivity; run existing two-worker smoke in both directions
   for Pod-IP, Service-IP and DNS. Confirm Cilium overlay traffic over Wi-Fi and
   kubelet TLS; CoreDNS and Cilium operator are on the laptop. Check upstream DNS
-  forwarding does not depend on sleeping Pi-hole. Keep CP taints.
+  forwarding does not depend on a sleeping worker. Keep CP taints.
 - `capacity.py --seconds 600 --output PRIVATE.json` during four bounded worker Jobs:
   host and guest MemAvailable >=512 MiB every sample; no sustained swap I/O
   >=64 KiB/s for 60 seconds; no gaps >45 seconds. Check Ready nodes, healthy
@@ -207,7 +207,7 @@ Do not check these off based on a rendered manifest or process start:
   recovery after worker restart with zero Applications and no repository Secret;
   no application changes, automatic sync or pruning occur.
 - Run secondary sleep/wake, then primary sleep/wake, then both off together through
-  [the manual procedure](manual-server-sleep.md). Observe laptop API/etcd/DNS
+  [the power coordinator](automatic-server-power.md). Observe laptop API/etcd/DNS
   throughout. Finally test laptop reboot and Wi-Fi reconnection with both hosts off.
   Verify KVM, networking, guest startup, IP/VIP advertisement and DNS recover
   without a worker-host or Kubernetes-managed proxy dependency.
@@ -238,7 +238,7 @@ keep both copies stopped and use the saved recovery material; never boot stale e
 
 Monitoring and Argo can be rolled back independently by scaling their own workloads
 to zero, preserving claims, namespaces, Secrets and CRDs. This never rolls back
-existing PostgreSQL, Pi-hole, Nexus or dormant AI data.
+existing PostgreSQL, Nexus or dormant AI data.
 
 ## Resize the existing laptop VM
 
@@ -277,3 +277,34 @@ This is a single-member control plane. Expect a temporary API and DNS outage.
    and `sudo systemctl start display-manager.service`. Confirm the previous QEMU process has stopped
    or is healthy enough for ACPI, then use the same bounded restart and repeat
    the checks. Never roll back the data disks to change VM size.
+
+## Portal capacity trials
+
+The baseline headless host has no configured print destination, queued
+job, mobile profile or modem. After review run
+`sudo bash platform/main-control-plane/portal-host.sh headless` on that host.
+This rechecks those conditions and masks only printing and modem services.
+Use `restore-services` to reverse it, including after a partial failure.
+Leave Wi-Fi, SSH, updates, power handling and disk services running.
+
+Require the Talos dry run to preserve DNS, power coordinator and all three
+monitoring volumes. Check that the sole live delta is system disk read-ahead.
+Use the protected Talos plan and apply. Verify
+`talosctl read /sys/block/sda/queue/read_ahead_kb` returns 128 on the main node
+and all five user mounts are ready. Repeat the pressure comparison. If worse,
+restore 8192 in the same field through a reviewed apply. Keep all five volumes.
+
+The [placement measurements](portal-capacity.md) exclude all three
+candidate sizes on this laptop. Keep 5632 MiB as the recovery configuration
+with all five data volumes attached. Do not repeat a failed trial or place
+the portal until host capacity changes and the full load gate passes.
+
+For recovery from a staged trial, use the reviewed portal-host.sh helper
+with `rollback` on the laptop. It checks the saved original before installing
+the 5632 MiB launcher. Compare the file with launch.sh on main. Check the
+running QEMU allocation separately. A staged change only affects the next
+start. If the trial VM is running, follow the offline procedure above after
+confirming idle gateways, no running jobs, a verified snapshot and acknowledged
+maintenance protection. Use one bounded ACPI restart. Preserve all disks and
+repeat the identity and loaded health checks before releasing protection.
+Never run the historical pre-monitoring rollback for a portal resize.

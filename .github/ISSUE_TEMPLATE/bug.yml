@@ -1,0 +1,29 @@
+name: Bug
+description: Something is broken or behaves wrongly
+labels: ["type:bug"]
+projects: ["TusharSariya/2"]
+body:
+  - type: markdown
+    attributes:
+      value: Search for an existing ticket first. Then add at least one `app:` or `area:` label.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What you saw, when, and what you expected. Remove secrets and private data from logs.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact
+      description: What doesn't work because of this, and any workaround.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      value: "- [ ] "
+    validations:
+      required: true

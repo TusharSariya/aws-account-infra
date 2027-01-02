@@ -7,6 +7,9 @@ import unittest
 spec = importlib.util.spec_from_file_location('units', Path(__file__).resolve().parents[1] / 'deploy-units.py')
 units = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(units)
+spec = importlib.util.spec_from_file_location('approval', Path(__file__).resolve().parents[1] / 'apply_approval.py')
+approval = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(approval)
 
 
 class SelectionTests(unittest.TestCase):
@@ -39,17 +42,19 @@ class SelectionTests(unittest.TestCase):
                               workflow, name)
 
     def test_calendar_ci_contract_does_not_deploy_the_calendar(self):
+        # Code is released by lambda-package.yml. Only the release line deploys it.
         base = 'apps/lambda/python/3.14/iracing-calendar/'
-        self.assertEqual(units.select_units([base + 'tests/test_auth_infrastructure.py'], units.load_units()), [])
-        for source in ('iracing_calendar/cli.py', 'pyproject.toml', 'uv.lock'):
-            selected = units.select_units([base + source], units.load_units())
-            self.assertEqual([u['id'] for u in selected], ['aws-staging-iracing-calendar'])
+        for source in ('iracing_calendar/cli.py', 'pyproject.toml', 'uv.lock', 'tests/test_auth_infrastructure.py'):
+            self.assertEqual(units.select_units([base + source], units.load_units()), [], source)
+        self.assertEqual(units.select_units(['scripts/iracing-package.py'], units.load_units()), [])
+        selected = units.select_units(['config/environments/aws/staging/iracing-calendar.tfvars'], units.load_units())
+        self.assertEqual([u['id'] for u in selected], ['aws-staging-iracing-calendar'])
 
     def test_shared_module_selects_only_consumers(self):
         selected = units.select_units(['modules/aws/ecr_repository/main.tf'], units.load_units())
-        self.assertEqual({u['id'] for u in selected}, {'aws-staging-rag', 'aws-staging-court-booker'})
+        self.assertEqual({u['id'] for u in selected}, {'aws-staging-court-booker'})
         selected = units.select_units(['modules/aws/encrypted_s3_bucket/main.tf'], units.load_units())
-        self.assertEqual({u['id'] for u in selected}, {'aws-staging-rag', 'aws-staging-homelab-recovery'})
+        self.assertEqual({u['id'] for u in selected}, {'aws-staging-homelab-recovery'})
 
     def test_root_change_does_not_select_unchanged_prerequisites(self):
         selected = units.select_units(['config/environments/aws/staging/court-booker-api.tfvars'],
@@ -82,6 +87,15 @@ class ApplicationSelectionTests(unittest.TestCase):
     def test_application_edit_selects_only_application_root(self):
         for path in ['live/kubernetes/homelab/main.tf', 'config/environments/kubernetes/homelab/pihole-values.yaml', '.github/actions/kubernetes-deploy/action.yml']:
             self.assertEqual([u['id'] for u in units.select_units([path], units.ordered(units.load_units()))], ['kubernetes-homelab'])
+
+    def test_runner_units_are_planned_and_applied_by_ci(self):
+        ordered = units.ordered(units.load_units())
+        selected = units.select_units(['config/environments/kubernetes/homelab-ci/pool-values.yaml'], ordered)
+        self.assertEqual([u['id'] for u in selected], ['kubernetes-homelab-management', 'kubernetes-homelab-ci'])
+        # The apply job checks its stages against this order.
+        tail = [u['id'] for u in ordered if u['cloud'] in ('talos', 'kubernetes')]
+        workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/tofu-apply.yml').read_text()
+        self.assertIn('order = (' + ', '.join(repr(name) for name in tail) + ')', workflow)
 
     def test_order_places_applications_after_foundation(self):
         ordered = [u['id'] for u in units.ordered(units.load_units())]
@@ -146,6 +160,99 @@ class GateTests(unittest.TestCase):
                 units.acceptance_gate(self.needs, True, requested)
             self.needs['worker-maintenance']['result'] = 'success'
             units.acceptance_gate(self.needs, True, requested)
+
+
+class ApprovalTests(unittest.TestCase):
+    """One `apply` label approves one commit."""
+
+    HEAD, OLD, MAIN = 'a' * 40, 'b' * 40, 'c' * 40
+
+    def setUp(self):
+        self.event = {'action': 'labeled', 'label': {'name': 'apply'},
+                      'pull_request': {'head': {'sha': self.HEAD}}}
+        self.live = {'state': 'open', 'head': {'sha': self.HEAD}, 'labels': [{'name': 'apply'}]}
+
+    def check(self, merged_onto=None):
+        approval.check(self.event, self.live, merged_onto or self.MAIN, self.MAIN)
+
+    def test_current_approval_passes(self):
+        self.check()
+
+    def test_push_or_other_label_cannot_start_an_apply(self):
+        for event in ({'action': 'synchronize'}, {'action': 'labeled', 'label': {'name': 'type:bug'}}):
+            self.event = {**self.event, **event}
+            with self.subTest(event=event), self.assertRaisesRegex(ValueError, 'Only adding'):
+                self.check()
+
+    def test_new_commit_removed_label_closed_or_moved_main_stops(self):
+        for change, message in (({'head': {'sha': self.OLD}}, 'new commits'), ({'labels': []}, 'removed'),
+                                ({'state': 'closed'}, 'no longer open')):
+            live, self.live = self.live, {**self.live, **change}
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.check()
+            self.live = live
+        with self.assertRaisesRegex(ValueError, 'has moved'):
+            self.check(self.OLD)
+
+    def applied(self, *runs, reboot=False):
+        """Each run is (head, jobs), oldest first. Run 99 is the current one."""
+        listed = [{'id': n, 'head_sha': head, 'created_at': f'2027-01-02T00:00:{n:02}Z'}
+                  for n, (head, _) in enumerate(runs)]
+        return approval.applied(
+            listed, lambda run: [{'name': k, 'conclusion': v} for k, v in runs[run][1].items()],
+            self.HEAD, '2027-01-01T00:00:00Z', 99, reboot)
+
+    def test_earlier_apply_of_the_same_commit_counts(self):
+        done = {'apply': 'success', 'apply-gate': 'success'}
+        skipped = {'apply': 'skipped', 'apply-gate': 'failure'}
+        self.assertTrue(self.applied((self.HEAD, done)))
+        self.assertTrue(self.applied((self.HEAD, done), (self.HEAD, skipped)))
+        self.assertFalse(self.applied())
+        self.assertFalse(self.applied((self.HEAD, skipped)))
+        self.assertFalse(self.applied((self.HEAD, {**done, 'apply-gate': 'failure'})))
+
+    def test_later_apply_of_another_commit_or_failure_wins(self):
+        done = {'apply': 'success', 'apply-gate': 'success'}
+        # A force push back to a commit that was applied before a newer one.
+        self.assertFalse(self.applied((self.HEAD, done), (self.OLD, done)))
+        for result in ('failure', 'cancelled', None):
+            with self.subTest(result=result):
+                self.assertFalse(self.applied((self.HEAD, done), (self.HEAD, {'apply': result})))
+
+    def test_reboot_requested_afterwards_is_not_ignored(self):
+        done = {'apply': 'success', 'apply-gate': 'success', 'worker-maintenance': 'skipped'}
+        self.assertFalse(self.applied((self.HEAD, done), reboot=True))
+        del done['worker-maintenance']
+        done['worker-maintenance / reboot'] = 'success'
+        self.assertTrue(self.applied((self.HEAD, done), reboot=True))
+
+    def test_apply_from_before_this_pull_request_is_ignored(self):
+        run = {'id': 1, 'head_sha': self.HEAD, 'created_at': '2026-12-31T00:00:00Z'}
+        self.assertFalse(approval.applied([run], self.fail, self.HEAD, '2027-01-01T00:00:00Z', 99, False))
+
+    def test_gate_accepts_an_earlier_apply_but_not_a_failed_one(self):
+        needs = {'detect': {'result': 'success', 'outputs': {'units': '[{"id":"talos-homelab"}]', 'suite': 'all'}},
+                 'apply': {'result': 'skipped'}, 'acceptance': {'result': 'skipped'},
+                 'worker-maintenance': {'result': 'skipped'}}
+        units.acceptance_gate(needs, False, False, True)
+        with self.assertRaisesRegex(ValueError, 'require the apply label'):
+            units.acceptance_gate(needs, False, False, False)
+        with self.assertRaisesRegex(ValueError, 'must succeed'):
+            units.acceptance_gate(needs, True, False, True)
+        needs['apply']['result'] = 'failure'
+        with self.assertRaises(ValueError):
+            units.acceptance_gate(needs, False, False, True)
+
+    def test_workflow_applies_only_when_the_label_is_added(self):
+        workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/tofu-apply.yml').read_text()
+        job = workflow.split('\n  apply:\n', 1)[1].split('\n  worker-maintenance:\n', 1)[0]
+        condition = job.split('    concurrency:', 1)[0]
+        self.assertIn("github.event.action == 'labeled' && github.event.label.name == 'apply'", condition)
+        # Checked before any credential or deployment step.
+        self.assertLess(job.index('apply_approval.py check'), job.index('talos-runner-setup'))
+        remove = workflow.split('\n  remove-approval:\n', 1)[1].split('\n  detect:\n', 1)[0]
+        self.assertIn("github.event.action == 'synchronize'", remove)
+        self.assertIn('removeLabel', remove)
 
 
 class StorageSelectionTests(unittest.TestCase):

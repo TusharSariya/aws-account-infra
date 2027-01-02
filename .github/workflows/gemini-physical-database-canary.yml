@@ -1,0 +1,79 @@
+name: Protected Gemini physical database canary
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Render or execute a reviewed read-only proof
+        type: choice
+        options: [plan, apply]
+        default: plan
+      run_id:
+        description: New 32-character lowercase hexadecimal run identifier
+        required: true
+        type: string
+      reviewed_digest:
+        description: Exact SHA-256 from the protected plan
+        type: string
+      reviewed_addresses:
+        description: Exact poolerAddresses JSON array from the protected plan
+        type: string
+
+permissions: {}
+jobs:
+  proof:
+    if: github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.event.repository.fork == false
+    runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    environment: prod
+    concurrency:
+      group: tofu-apply
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          tailscale: 'true'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8
+        if: runner.environment == 'github-hosted'
+        with:
+          use-cache: false
+          oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
+          audience: ${{ vars.TS_OIDC_AUDIENCE }}
+          tags: tag:github-ci
+          version: 1.102.4
+          hostname: gh-gemini-db-canary-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: runner.environment == 'github-hosted'
+        run: sudo tailscale set --accept-routes=true --accept-dns=false
+      - run: uv run scripts/talos-ci.py setup --acceptance --checks-only
+      - name: Review or execute the read-only database canary
+        env:
+          TALOS_SECRETS_B64: ${{ secrets.TALOS_SECRETS_B64 }}
+          SUPABASE_GEMINI_SANDBOX_RUNTIME_PASSWORD: ${{ inputs.operation == 'apply' && secrets.SUPABASE_GEMINI_SANDBOX_RUNTIME_PASSWORD || '' }}
+          OPERATION: ${{ inputs.operation }}
+          RUN_ID: ${{ inputs.run_id }}
+          REVIEWED_DIGEST: ${{ inputs.reviewed_digest }}
+          REVIEWED_ADDRESSES: ${{ inputs.reviewed_addresses }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ "$OPERATION" == apply && ( ! "$REVIEWED_DIGEST" =~ ^[a-f0-9]{64}$ || -z "$REVIEWED_ADDRESSES" ) ]]; then
+            echo "A reviewed database canary digest and pooler address list are required."
+            exit 1
+          fi
+          runtime=$SUPABASE_GEMINI_SANDBOX_RUNTIME_PASSWORD
+          private=$(mktemp -d "$RUNNER_TEMP/gemini-db-canary.XXXXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          unset SUPABASE_GEMINI_SANDBOX_RUNTIME_PASSWORD
+          uv run scripts/talos-ci.py prepare --private "$private"
+          unset TALOS_SECRETS_B64
+          uv run scripts/talos-ci.py connect --private "$private"
+          SUPABASE_GEMINI_SANDBOX_RUNTIME_PASSWORD="$runtime"             python3 scripts/gemini-physical-database-canary.py "$OPERATION"             --run "$RUN_ID" --revision "$GITHUB_SHA" --reviewed-digest "$REVIEWED_DIGEST"             --reviewed-addresses "$REVIEWED_ADDRESSES" --kubeconfig "$private/kubeconfig"             --kubectl "$HOME/.cache/aws-account-infra/talos/kubectl-v1.36.3"

@@ -1,0 +1,76 @@
+name: terragrunt
+
+# Proves the Terragrunt setup: the saved plan tests and scripts, a plan of a test unit that owns
+# no resources, and on real AWS what the plan role may do with that plan once saved. The saved
+# plan expires after seven days. Applies nothing in AWS. Not a required check.
+on:
+  pull_request:
+    paths:
+      - ".terragrunt-version"
+      - "config/terragrunt.sha256"
+      - "config/environments/aws/staging/terragrunt-test.tfvars"
+      - "live/root.hcl"
+      - "live/**/*.hcl"
+      - "live/aws/staging/terragrunt-test/**"
+      - "scripts/terragrunt.py"
+      - "scripts/cache_download.py"
+      - "scripts/saved_plan.py"
+      - "scripts/plan_storage_check.py"
+      - "scripts/apply_approval.py"
+      - "scripts/unit_planner.py"
+      - "scripts/deploy-units.py"
+      - "scripts/tests/test_terragrunt.py"
+      - "scripts/tests/test_saved_plan.py"
+      - "scripts/tests/test_plan_storage_check.py"
+      - "scripts/tests/test_unit_planner.py"
+      - ".github/actions/setup-terragrunt/**"
+      - ".github/actions/setup-opentofu/**"
+      - ".github/workflows/terragrunt.yml"
+
+concurrency:
+  group: terragrunt-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  plan:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # saved_plan.py records the `main` commit, the merge commit's first parent.
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          aws: "true"
+      - uses: ./.github/actions/setup-opentofu
+        with:
+          tofu_version: 1.11.5
+          tofu_wrapper: false
+      - uses: ./.github/actions/setup-terragrunt
+        id: terragrunt
+      # Before any credentials: the tests need none.
+      - name: Test settings and saved plans
+        env:
+          TERRAGRUNT_BIN: ${{ steps.terragrunt.outputs.path }}
+        run: python3 -m unittest -v scripts/tests/test_terragrunt.py scripts/tests/test_saved_plan.py scripts/tests/test_plan_storage_check.py scripts/tests/test_unit_planner.py
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.TOFU_PLAN_ROLE_ARN }}
+          aws-region: us-east-1
+      # The comment goes to the job summary only, not to the pull request.
+      - name: Save a plan of the test unit
+        env:
+          TERRAGRUNT_BIN: ${{ steps.terragrunt.outputs.path }}
+        shell: bash
+        run: |
+          python3 scripts/saved_plan.py save --unit live/aws/staging/terragrunt-test --record "$RUNNER_TEMP/plan.json"
+          python3 scripts/saved_plan.py comment "$RUNNER_TEMP/plan.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check what the plan role may do with it, and with state
+        run: python3 scripts/plan_storage_check.py "$RUNNER_TEMP/plan.json"

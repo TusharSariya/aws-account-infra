@@ -1,4 +1,8 @@
-{{- if .Values.enabled }}
+{{- if and .Values.interactiveHeadroom (not .Values.portable) }}
+{{- fail "interactiveHeadroom requires portable Studio admission" }}
+{{- end }}
+{{- if and .Values.enabled (not .Values.portable) }}
+{{- if not (has .Values.node (list "talos-worker-01" "talos-worker-02")) }}{{ fail "Invalid Gemini storage node" }}{{ end }}
 {{- if not (regexMatch "^ghcr[.]io/tusharsariya/gemini-studio@sha256:[a-f0-9]{64}$" (default "" .Values.images.web)) }}{{ fail "Pin private web digest" }}{{ end }}
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -40,7 +44,7 @@ spec:
   automountServiceAccountToken: false
   imagePullSecrets: [{name: gemini-ghcr}]
   nodeSelector:
-    kubernetes.io/hostname: talos-worker-01
+    kubernetes.io/hostname: {{ $.Values.node }}
     homelab.tfdraw.dev/storage: local-primary
   securityContext:
     runAsNonRoot: true
@@ -110,6 +114,10 @@ spec:
     - {name: http, port: 3000}
     - {name: activity, port: 3001}
     - {name: jobs, port: 3002}
+    {{- if .Values.fullBackup.enabled }}
+    # Prometheus discovers backup status by this name. The listener also serves /activity.
+    - {name: metrics, port: 9101, targetPort: 3001}
+    {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -134,6 +142,10 @@ spec:
   template:
     metadata:
       labels: {app: {{ $app }}}
+      {{- if and $web $.Values.fullBackup.enabled }}
+      annotations:
+        homelab.tfdraw.dev/full-backup-config: {{ dict "source_revision" $.Values.fullBackup.sourceRevision "infrastructure_revision" $.Values.fullBackup.infrastructureRevision "config_revision" $.Values.fullBackup.configRevision | toJson | sha256sum }}
+      {{- end }}
     spec:
       {{- if $web }}
       serviceAccountName: gemini-studio
@@ -142,8 +154,8 @@ spec:
       imagePullSecrets: [{name: gemini-ghcr}]
       terminationGracePeriodSeconds: 360
       nodeSelector:
-        kubernetes.io/hostname: talos-worker-01
-        homelab.tfdraw.dev/worker-role: primary
+        kubernetes.io/hostname: {{ $.Values.node }}
+        homelab.tfdraw.dev/worker-role: {{ ternary "secondary" "primary" (eq $.Values.node "talos-worker-02") }}
         homelab.tfdraw.dev/storage: local-primary
       securityContext:
         runAsNonRoot: true
@@ -179,6 +191,15 @@ spec:
             - {name: S3_PREFIX, value: v1}
           {{- end }}
           {{- if $web }}
+            {{- if $.Values.fullBackup.enabled }}
+            - {name: STUDIO_FULL_BACKUP_RECIPIENT, value: {{ $.Values.fullBackup.recipient | quote }}}
+            - {name: STUDIO_FULL_BACKUP_BYTES, value: {{ $.Values.fullBackup.maxBytes | quote }}}
+            - {name: STUDIO_FULL_BACKUP_CONFIG, value: /recovery/recovery-config.json}
+            - {name: STUDIO_FULL_BACKUP_LEDGER, value: /recovery-budget/ledger.sqlite}
+            {{- if $.Values.fullBackup.incremental }}
+            - {name: STUDIO_INCREMENTAL_BACKUP, value: "1"}
+            {{- end }}
+            {{- end }}
             {{- if $.Values.megaCmd }}
             - {name: STUDIO_LOCAL_STARS, value: "1"}
             {{- end }}
@@ -193,7 +214,16 @@ spec:
             - {name: S3_ARCHIVE_ENABLED, value: "true"}
             - {name: MEGA_ENABLED, value: "true"}
           {{- else if $sync }}
+            {{- if $.Values.fullBackup.enabled }}
+            - {name: STUDIO_BACKUP_AWS_CONFIG, value: /backup-identity/config}
+            - {name: STUDIO_BACKUP_AWS_REGION, value: us-east-1}
+            - name: STUDIO_BACKUP_BUCKET
+              valueFrom: {secretKeyRef: {name: gemini-backup-writer, key: bucket}}
+            {{- end }}
             - {name: S3_REGION, value: us-east-1}
+            {{- if and $.Values.fullBackup.enabled $.Values.fullBackup.incremental }}
+            - {name: STUDIO_INCREMENTAL_BACKUP, value: "1"}
+            {{- end }}
             - {name: AWS_CONFIG_FILE, value: /remote/config}
             - {name: AWS_EC2_METADATA_DISABLED, value: "true"}
             {{- if $.Values.megaCmd }}
@@ -213,8 +243,15 @@ spec:
             - {name: data, mountPath: /app/generated-images, subPath: generated-images}
             - {name: data, mountPath: /app/saved-chats, subPath: saved-chats}
             - {name: identity, mountPath: /identity, readOnly: true}
+            {{- if $.Values.fullBackup.enabled }}
+            - {name: recovery-config, mountPath: /recovery, readOnly: true}
+            - {name: data, mountPath: /recovery-budget, subPath: recovery-budget}
+            {{- end }}
           {{- else if $sync }}
             - {name: remote, mountPath: /remote, readOnly: true}
+            {{- if $.Values.fullBackup.enabled }}
+            - {name: backup-identity, mountPath: /backup-identity, readOnly: true}
+            {{- end }}
           {{- end }}
       volumes:
         - name: tmp
@@ -224,6 +261,10 @@ spec:
           emptyDir: {sizeLimit: 2Gi}
         - name: data
           persistentVolumeClaim: {claimName: {{ ternary "gemini-catalog" "gemini-data" (default false $.Values.compact) }}}
+        {{- if $.Values.fullBackup.enabled }}
+        - name: recovery-config
+          configMap: {name: gemini-full-backup}
+        {{- end }}
         - name: identity
           projected:
             sources:
@@ -232,6 +273,10 @@ spec:
       {{- else if $sync }}
         - name: remote
           secret: {secretName: gemini-remote, defaultMode: 0440}
+        {{- if $.Values.fullBackup.enabled }}
+        - name: backup-identity
+          secret: {secretName: gemini-backup-writer, defaultMode: 0440}
+        {{- end }}
       {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -246,6 +291,12 @@ spec:
       ports: [{port: 3000}, {port: 3001}]
     - from: [{podSelector: {matchLabels: {app: gemini-compression}}}]
       ports: [{port: 3002}]
+    {{- if $.Values.fullBackup.enabled }}
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+          podSelector: {matchLabels: {app: prometheus}}
+      ports: [{port: 3001, protocol: TCP}]
+    {{- end }}
   {{- else if $sync }}
   ingress:
     - from: [{podSelector: {matchLabels: {app: gemini-studio}}}]

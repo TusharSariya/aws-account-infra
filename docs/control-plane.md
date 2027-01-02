@@ -1,0 +1,60 @@
+# Control plane design
+
+How the always-on part of the homelab is built. Checked against the running system on
+2026-12-24. For the whole system, see [High-level architecture](high-level-arch.md).
+
+## The laptop
+
+| Part | Value |
+| --- | --- |
+| Model | Dell Studio 1458, from about 2010 |
+| CPU | Intel Core i3 M 350, 2 cores and 4 threads |
+| Memory | 8 GB |
+| Disk | One 112 GB SSD |
+| Network | Wi-Fi only, `10.0.0.181` |
+| System | Ubuntu 26.04, no desktop running |
+
+## The VM
+
+QEMU runs the VM directly as a systemd service. There is no Proxmox on the laptop.
+
+| Part | Value |
+| --- | --- |
+| CPU and memory | 3 vCPUs, 5.5 GiB |
+| System disk | 100 GiB: Talos, etcd and container images |
+| Services disk | 4 GiB: the power coordinator's state and small service data |
+| Monitoring disk | 18 GiB: metrics, dashboards and alerts |
+
+**Startup:** Ubuntu boots, `main-control-plane-network.service` sets up the network, then
+`main-control-plane.service` starts the VM. Talos then starts etcd, Kubernetes and the pods.
+Nobody needs to log in.
+
+## Network
+
+The VM has two addresses: `10.0.0.221` for the machine and `10.0.0.231` for the Kubernetes API.
+
+## What runs on it
+
+| Group | What it does | Memory reserved |
+| --- | --- | --- |
+| **Kubernetes** | API, scheduler, controllers, cluster DNS | 1,484 MiB |
+| **Monitoring** | Prometheus, Grafana, Alertmanager | 672 MiB |
+| **Deployments and workflows** | Argo CD, Argo Workflows | 608 MiB |
+| **Cilium** | Pod networking | 448 MiB |
+| **Queueing** | Kueue decides which jobs run and where | 256 MiB |
+| **CI** | Starts GitHub Actions runners on the workers | 224 MiB |
+| **Tailscale** | The operator, app addresses and subnet router | 224 MiB |
+| **Database backup** | Copies an app database to S3 | 192 MiB |
+| **Power coordinator** | Wakes and sleeps the workers | 64 MiB |
+| **App gateways** | Receive requests while a worker sleeps | 64 MiB |
+
+That is 4,236 MiB, or **94% of the memory pods can use**. etcd runs directly under Talos and is
+not in the table. Ordinary workloads are blocked from this node, so anything placed here has to
+be allowed on purpose.
+
+## Read more
+
+- [Control plane runbook](runbooks/main-control-plane.md): resizing, recovery and rollback
+- [Sleep, wake and power](runbooks/automatic-server-power.md)
+- [Monitoring placement](runbooks/monitoring-placement.md)
+- [Recovery plan](plans/homelab-recovery.md)

@@ -1,0 +1,72 @@
+# High-level architecture
+
+An always-on control plane, two workers that sleep when idle, and a few outside services.
+
+## The whole system
+
+```mermaid
+flowchart LR
+  client["Client"] --> ts["Tailscale"] --> cp["Control plane"]
+  cp --> w2["Worker 02<br/>database and persistent disk"]
+  cp --> w1["Worker 01<br/>no database or persistent disk"]
+
+  subgraph outside["Outside services"]
+    gh["GitHub"]
+    supabase["Supabase"]
+    aws["AWS"]
+    gcp["GCP"]
+    mega["MEGA"]
+  end
+
+  w2 --> outside
+  w1 --> outside
+```
+
+The control plane makes decisions and the workers do the heavy work.
+
+## The machines
+
+| Machine | Power | Database | Persistent disk |
+| --- | --- | --- | --- |
+| **Control plane** | Always on | No | Small, for its own state |
+| **Worker 02** | Sleeps when idle | PostgreSQL | Yes |
+| **Worker 01** | Sleeps when idle | No | No, temporary files only |
+
+The control plane is a virtual machine on a laptop. Each worker is a virtual machine on its
+own server. All three run Talos and form one Kubernetes cluster.
+
+## Outside services
+
+| Service | Used for |
+| --- | --- |
+| **Tailscale** | Private access. Nothing at home is open to the public internet |
+| **GitHub** | Code, CI and container images |
+| **Supabase** | Hosted PostgreSQL |
+| **AWS** | File storage, backups, infrastructure state and scheduled functions |
+| **GCP** | AI models |
+| **MEGA** | Extra file storage |
+
+## How changes get deployed
+
+```mermaid
+flowchart LR
+  pr["Pull request"] --> checks["Checks and plan"] --> release["Release"] --> merge["Merge to main"]
+  release --> tofu["OpenTofu<br/>infrastructure"]
+  release --> argo["Argo CD<br/>cluster workloads"]
+```
+
+## Known weak points
+
+- **One control plane node, and it is compute constrained.** It has little spare capacity, and
+  nothing takes over if it fails.
+- **Two workers do not make a quorum.** If one is lost, the other is not a majority, so a
+  database or storage replicated across them can't fail over safely.
+
+## Read more
+
+- [Home network](homelab-network-inventory.md)
+- [Control plane](control-plane.md)
+- [Sleep, wake and power](runbooks/automatic-server-power.md)
+- [How jobs run](jobs.md)
+- [Who owns which part of the code](runbooks/main-cluster-iac.md)
+- [Recovery plan](plans/homelab-recovery.md)

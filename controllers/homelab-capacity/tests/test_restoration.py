@@ -18,7 +18,7 @@ class Kube:
         assert resource == "nodes"
         return deepcopy(self.node)
 
-    def guarded(self, resource, obj, operations):
+    def guarded(self, resource, obj, operations, **_):
         self.patches.extend(operations)
         for op in operations:
             if op["path"] == "/spec/unschedulable":

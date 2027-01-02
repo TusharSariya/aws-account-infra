@@ -1,5 +1,7 @@
 # Repository guidance
 
+@AGENTS.md
+
 This repository manages AWS staging infrastructure, Talos/Proxmox infrastructure,
 Helm-managed cluster workloads, and a LocalStack sandbox. GCP and Azure are future
 provider namespaces, not implemented environments.
@@ -8,7 +10,6 @@ provider namespaces, not implemented environments.
 
 ```bash
 ./scripts/infra.sh aws-staging-account plan
-./scripts/infra.sh aws-staging-rag plan
 ./scripts/infra.sh aws-staging-court-booker plan
 ./scripts/infra.sh aws-staging-court-booker-api plan
 ./scripts/localstack.sh up

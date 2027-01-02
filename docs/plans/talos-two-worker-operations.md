@@ -1,7 +1,7 @@
 # Two-worker Talos operations
 
-Status: secondary Kubernetes capacity is active, accepted 2026-09-19.
-All three nodes are Ready. Worker-02 passed Talos health, Cilium reachability,
+Original join acceptance, 2026-09-19.
+All three nodes were Ready. Worker-02 passed Talos health, Cilium reachability,
 bidirectional Pod/Service/DNS and gVisor stateless placement tests. All 17 PVCs
 and 16 PVs retain their baseline identities/bindings, with protected consumers
 on worker-01. Temporary acceptance resources have been removed.
@@ -22,10 +22,10 @@ repair, nor evidence of full-platform disaster-recovery readiness.
 | --- | --- | ---: | ---: | ---: | --- |
 | Primary PVE 10.0.0.224 | talos-cp-01 | 100 | 4 GiB | 100 GiB | 10.0.0.221 |
 | Primary PVE 10.0.0.224 | talos-worker-01 | 102 | 112 GiB | 320 GiB OS + 1,200 GiB data | 10.0.0.222 |
-| Secondary PVE 10.0.0.223 | talos-worker-02 | 103 | 112 GiB | 320 GiB | 10.0.0.225 |
+| Secondary PVE 10.0.0.223 | talos-worker-02 | 103 | 96 GiB | 320 GiB | 10.0.0.225 |
 
-Ballooning remains disabled. Each 128-GiB PVE host retains 12 GiB or more for
-the host. Worker-02 uses the QEMU Guest Agent and gVisor schematic, starts on
+Ballooning remains disabled. The secondary host retains 16 GiB of its installed
+112 GiB after DIMM 9 removal (#416). Worker-02 uses the QEMU Guest Agent and gVisor schematic, starts on
 boot, and has no local-PVC data disk. 10.0.0.225 is guest-configured static:
 do not create a Rogers DHCP reservation. Recheck it is unused immediately before
 provisioning. The API VIP is 10.0.0.231; .230 remains occupied.
@@ -61,10 +61,10 @@ policy rollout. Run `talosctl health` against the control plane, specifying
 `.221` as control-plane and `.222,.225` as workers; query node Ready and CoreDNS
 separately because the server-side health check skips those two checks.
 
-1. Verify secondary IMM at .67, primary IMM at .98, and trusted PVE access at
+1. Verify both IMM addresses against the network inventory, and trusted PVE access at
    .223/.224 after boot. Capture installed DIMMs, `free -h`, EDAC/ECC counters,
    hardware event logs, and `qm config` on both hosts. Confirm 128 GiB installed
-   per host and budgets of 12 GiB primary / 16 GiB secondary reserve. Missing
+   on primary and 112 GiB on secondary with 16 GiB reserved on secondary. Missing
    EDAC reporting is not evidence of zero errors.
 2. Verify worker-01 has 112 GiB fixed RAM and retains its 320-GiB OS
    and 1,200-GiB data disks. If it is stopped with the old 172-GiB setting after

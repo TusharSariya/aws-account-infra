@@ -133,7 +133,7 @@ def test_chat_drain_requires_new_ack_and_no_background_tasks(monkeypatch):
     a = {"homelab.tfdraw.dev/active": "0", "homelab.tfdraw.dev/last-activity": "1"}
     lease = {"metadata": {"annotations": a}}
 
-    def patch(resource, item, ops):
+    def patch(resource, item, ops, **_):
         assert resource == chat.LEASE and item is lease
         a[chat.DRAIN] = ops[0]["value"]
 

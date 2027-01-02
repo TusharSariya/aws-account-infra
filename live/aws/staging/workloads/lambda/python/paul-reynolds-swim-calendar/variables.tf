@@ -21,3 +21,8 @@ variable "default_tags" {
   type    = map(string)
   default = {}
 }
+
+variable "release_zip_key" {
+  description = "Zip to run, from lambda-releases. Set in the unit's tfvars."
+  type        = string
+}

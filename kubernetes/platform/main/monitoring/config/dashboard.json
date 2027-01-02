@@ -92,6 +92,62 @@
           "expr": "ALERTS{alertstate=\"firing\"}"
         }
       ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Oldest retained queue wait",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "main-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "homelab_kueue_oldest_wait_seconds{job=\"retained-queue\"}",
+          "legendFormat": "{{priority_class}} · {{role}} · {{stage}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Retained workloads waiting",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "main-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "homelab_kueue_waiting_workloads{job=\"retained-queue\"}",
+          "legendFormat": "{{priority_class}} · {{role}} · {{stage}}"
+        }
+      ]
     }
   ]
 }

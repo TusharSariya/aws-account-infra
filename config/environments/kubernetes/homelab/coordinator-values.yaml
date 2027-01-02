@@ -10,15 +10,16 @@ subnetRouter:
     - 10.0.0.221/32
     - 10.0.0.222/32
 coordinator:
+  serviceHost: secondary
   enabled: true
-  image: ghcr.io/tusharsariya/homelab-coordinator@sha256:21936357e71a02f1779e1f2e7b7991c7d449fa3e58d3db7280e06d576bdf5bd2
+  image: ghcr.io/tusharsariya/homelab-coordinator@sha256:0f2dbf4828cbe4288dd4d842244372601f8149493fc750534f4a50502e2ca1e1
   imagePullSecrets:
     - name: ghcr-read
   secretName: retained-host-coordinator-secrets
   immUsername: capacity
   immAddresses:
-    primary: 10.0.0.202
-    secondary: 10.0.0.4
+    primary: 10.0.0.7
+    secondary: 10.0.0.19
   modes:
     primary: automatic
     secondary: automatic
@@ -41,3 +42,26 @@ coordinator:
       outlets:
         - device_id: eb152e9f5e60a96ed6b2vc
           component_id: main
+# Starts Gemini compression and sync Jobs from the PostgreSQL backlog. Caps stay
+# at zero until the portable cutover asks for them (docs/runbooks/gemini-studio.md).
+geminiDispatcher:
+  enabled: true
+  image: ghcr.io/tusharsariya/homelab-coordinator@sha256:0f2dbf4828cbe4288dd4d842244372601f8149493fc750534f4a50502e2ca1e1
+  imagePullSecrets:
+    - name: ghcr-read
+  # UID of ConfigMap homelab-services/gemini-background-jobs, created by operation=stage.
+  templateUID: "ddcbcbc5-f2b8-42ab-8418-3ddbc6e717d1"
+  studioRevision: e5ada1566467ac21dcfc1948f4f255f06b3fe141
+  templateSha256:
+    compression: bd8bb9df8a199ee2b2cc5603d1d77e0e4f186b12231c7d9614766191af1a2010
+    sync: e907ea068239c99282aca363f1283037d0f8d9c357cbec0c14f7b72ed948bbdd
+  maxOutstanding:
+    compression: 2
+    sync: 1
+  # Same reviewed bounds as feasibilityProfiles in homelab-ci/pool-values.yaml.
+  potentialProfiles:
+    talos-worker-01: {cpu: "37950m", memory: "114688000Ki", ephemeral-storage: "306828856017", pods: "110"}
+    talos-worker-02: {cpu: "37950m", memory: "98201600Ki", ephemeral-storage: "1157142799697", pods: "110"}
+# Budget ledger of the Studio portable backup, on the laptop's DNS disk.
+geminiPortableBackupVolume:
+  enabled: true

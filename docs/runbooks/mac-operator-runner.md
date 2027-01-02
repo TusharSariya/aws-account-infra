@@ -22,7 +22,7 @@ Routing has three classes:
 | --- | --- | --- | --- |
 | 1. Routine | Everything else | `vars.CI_EXECUTOR` (`talos` = ARC) | `ubuntu-latest` |
 | 2. Circular / off-cluster | See the table below | `vars.CI_OPERATOR` (`mac` = this runner) | `ubuntu-latest` |
-| Hosted by design | `homelab-etcd-backup/backup`, `ci-runner-image/build` (dispatch) | none | n/a |
+| Hosted by design | `homelab-etcd-backup/backup`, `ci-runner-image/build` | none | n/a |
 
 Class 2 jobs use exactly this expression, which
 `scripts/tests/test_ci_executor_routing.py` enforces:
@@ -35,7 +35,7 @@ Every class 2 job also declares `environment: prod`.
 
 | Workflow / job | Trigger |
 | --- | --- |
-| `homelab-ci-admission` / `admission`; `contracts` only when dispatched (PR runs use ARC) | PR plan, dispatch plan/apply |
+| `homelab-ci-admission` / `admission`, `unlock` (dispatched apply); `contracts` only when dispatched (PR runs use ARC) | Dispatch plan/apply |
 | `tofu-plan` / `proxmox-plan`, `talos-plan` | PR |
 | `tofu-apply` / `apply`, only when a Proxmox or Talos unit is selected (other units follow `CI_EXECUTOR`) | PR with `apply` label |
 | `homelab-worker-maintenance` / `worker-reboot` | dispatch, or called from `tofu-apply` |

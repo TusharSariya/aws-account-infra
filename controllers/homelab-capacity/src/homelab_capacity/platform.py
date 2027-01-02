@@ -1,17 +1,28 @@
-"""UID/CAS guarded quiescing of registered primary applications only."""
+"""UID/CAS guarded quiescing of registered service applications only."""
 
 import uuid
 from contextlib import nullcontext
 
-from .chat import APPLICATIONS
+from . import placement, studio
+from .chat import APPLICATIONS, GATEWAY, NAMESPACE, parked
 from .config import INVENTORY
-from .policy import AWAKE_ONLY, NODES, PLATFORM
+from .policy import (
+    AWAKE_ONLY,
+    NODES,
+    PLATFORM,
+    chat_workloads,
+    done,
+    grouped_chat_pods,
+)
+from .roles import SERVICE_HOST
 
 # Quiesce order. Every Deployment in policy.PLATFORM must appear here or its pods
 # survive the quiesce and the host never reaches "quiesced" (blocked at the deadline).
 ORDER = [
     "gemini-compression",
     "gemini-sync",
+    studio.SYNC,
+    studio.GENERATION,
     "gemini-studio",
     "open-webui",
     "litellm",
@@ -96,6 +107,16 @@ class Platform:
     def record_name(self, host):
         return host + "-platform.json"
 
+    def unfinished(self, host):
+        record = self.journal.read(self.record_name(host))
+        if record and record["phase"] != "complete":
+            # Older journals predate promotion and always belonged to worker 01.
+            if record.get("service_host", "primary") != SERVICE_HOST:
+                raise RuntimeError(
+                    "Unfinished operation belongs to previous service host"
+                )
+        return record
+
     def capture(self, host, objects):
         old = self.journal.read(self.record_name(host))
         if old and old["phase"] != "complete":
@@ -108,15 +129,34 @@ class Platform:
         record = {
             "id": str(uuid.uuid4()),
             "phase": "captured",
+            "service_host": SERVICE_HOST,
             "node": node,
             "storage": storage_for_host(storage_identity(objects), host),
             "volume": self.management.storage(host),
             "objects": [],
         }
-        if host == "primary":
+        portable = placement.deployments(objects)
+        if portable and placement.owner(objects) == host:
+            record["objects"].extend(
+                {"resource": "deployments", "object": d, "portable": True}
+                for d in portable.values()
+            )
+            # Remember whose Workload may linger once the Deployment is stopped.
+            record["chat_pods"] = sorted(grouped_chat_pods(host, objects))
+        studio_items = studio.deployments(objects)
+        if studio_items and studio.owner(objects) == host:
+            record["objects"].extend(
+                {"resource": "deployments", "object": item, "studio": True}
+                for item in studio_items.values()
+            )
+        if host == SERVICE_HOST:
             for resource in ["deployments", "statefulsets"]:
                 for obj in objects[resource]:
                     m = obj["metadata"]
+                    if (portable and placement.member(m)) or (
+                        studio_items and studio.member(m)
+                    ):
+                        continue
                     if (m["namespace"], m["name"]) in PLATFORM and (
                         resource == "deployments"
                         or (m["namespace"], m["name"]) not in APPLICATIONS
@@ -241,7 +281,7 @@ class Platform:
             )
 
     def quiesce(self, host, objects):
-        record = self.journal.read(self.record_name(host))
+        record = self.unfinished(host)
         if not record or record["phase"] == "complete":
             record = self.capture(host, objects)
         node = self.current("nodes", record["node"])
@@ -269,7 +309,7 @@ class Platform:
         entries = {e["object"]["metadata"]["name"]: e for e in record["objects"]}
         for name in ORDER:
             if (
-                host == "primary"
+                host == SERVICE_HOST
                 and name == "cnpg"
                 and not self.shutdown_stage(
                     host,
@@ -288,8 +328,20 @@ class Platform:
                     lambda entry=entry: self.scale(entry, False),
                 ):
                     return
+                if name == "open-webui" and self.chat_unreleased(record, objects):
+                    return
         record["phase"] = "quiesced"
         self.journal.write(self.record_name(host), record)
+
+    def chat_unreleased(self, record, objects):
+        """Grouped Chat is stopped only after its Pod and quota are both gone."""
+        return any(
+            any(
+                p["metadata"].get("uid") == uid and not done(p) for p in objects["pods"]
+            )
+            or chat_workloads(objects, uid)
+            for uid in record.get("chat_pods", [])
+        )
 
     def shutdown_stage(self, host, obj, resource, callback):
         lock = self.interlocks.get(host)
@@ -336,7 +388,7 @@ class Platform:
         )
 
     def restore(self, host, objects):
-        record = self.journal.read(self.record_name(host))
+        record = self.unfinished(host)
         if not record or record["phase"] == "complete":
             return
         observed_storage = storage_identity(objects)
@@ -361,6 +413,27 @@ class Platform:
             [{"op": "add", "path": "/spec/unschedulable", "value": False}],
         )
         entries = {e["object"]["metadata"]["name"]: e for e in record["objects"]}
+        # The other worker may now own the pair. Never replay its old replicas.
+        if any(e.get("portable") for e in entries.values()):
+            chat_deployments = placement.deployments(objects)
+            if not chat_deployments:
+                raise RuntimeError("Chat rollback requires a reconciled power journal")
+            # Queued Chat starts from gateway demand after power restoration.
+            # Restore observes readiness before the host-ready check can admit it.
+            release_parked = any(
+                lease["metadata"]["namespace"] == NAMESPACE
+                and lease["metadata"]["name"] == GATEWAY
+                and parked(lease)
+                for lease in objects.get("leases", [])
+            )
+            if (
+                release_parked
+                or placement.grouped(chat_deployments)
+                or placement.owner(objects) != host
+            ):
+                entries = {k: e for k, e in entries.items() if not e.get("portable")}
+        # Studio reconciles its own replicas after live owner verification.
+        entries = {k: entry for k, entry in entries.items() if not entry.get("studio")}
         # Start every independent chain before waiting on any one service.
         # Reconciliation observes readiness without a serial 20-second wait per
         # component. UID/CAS guards and the journal remain authoritative.

@@ -47,29 +47,26 @@ SCOPES.update(
 )
 # Shared runner and selection changes invalidate every suite. Dependencies for
 # application suites are explicit, including packaging helpers and lockfiles.
+# A calendar app: its builder, and the calendars that run its zip. Each calendar is
+# a folder in lambda-releases, a deploy unit and a tfvars file of the same name.
+# lambda-package.yml runs one job for each app selected here.
+CALENDARS = {
+    "iracing-calendar": ("scripts/iracing-package.py", ["iracing-calendar"]),
+    "squash-calendar": ("scripts/squash-package.py", ["squash-calendar"]),
+    "swim-calendar": ("scripts/swim-package.py", ["swim-calendar", "paul-reynolds-swim-calendar"]),
+    "zwift-calendar": ("scripts/zwift-package.py", ["zwift-calendar"]),
+}
 APPLICATIONS = {
-    "squash-calendar": [
-        "apps/lambda/python/3.14/squash-calendar/**",
-        "scripts/squash-package.py",
-    ],
     "court-booker": [
         "apps/lambda/python/3.14/court-booker/**",
         "apps/ecr/court-booker/bookings.yaml",
         "scripts/lambda-package*.sh",
         "apps/platform/ci_runner/arm-package/**",
     ],
-    "zwift-calendar": [
-        "apps/lambda/python/3.14/zwift-calendar/**",
-        "scripts/zwift-package.py",
-    ],
-    "iracing-calendar": [
-        "apps/lambda/python/3.14/iracing-calendar/**",
-        "scripts/iracing-package.py",
-    ],
-    "swim-calendar": [
-        "apps/lambda/python/3.14/swim-calendar/**",
-        "scripts/swim-package.py",
-    ],
+    **{
+        app: [f"apps/lambda/python/3.14/{app}/**", builder, "scripts/lambda-build.py"]
+        for app, (builder, _) in CALENDARS.items()
+    },
 }
 SHARED = [
     ".github/actions/**",
@@ -200,24 +197,71 @@ def sdk_required(paths):
     )
 
 
-def selection(paths):
+def load_script(name):
     spec = importlib.util.spec_from_file_location(
-        "deploy_units", ROOT / "scripts/deploy-units.py"
+        name.replace("-", "_"), ROOT / f"scripts/{name}.py"
     )
-    deploy = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(deploy)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def held_states(event, paths, lock=None):
+    """States this pull request has applied, from the apply lock.
+
+    If the lock cannot be read, only a pull request that never touched a state
+    goes on. History counts, so a full revert is not mistaken for one.
+    """
+    lock = lock or load_script("apply_lock")
+    pr = event["pull_request"]
+    try:
+        row = lock.read()
+    except lock.LockError as error:
+        history = subprocess.check_output(
+            ["git", "log", "--format=", "--name-only", "--no-renames",
+             f"{pr['base']['sha']}..{pr['head']['sha']}", "--"],
+            cwd=ROOT, text=True,
+        ).split()
+        deploy = load_script("deploy-units")
+        if deploy.select_units(paths + history, deploy.load_units()):
+            raise SystemExit(f"::error::{error}") from None
+        print("::warning::Could not read the apply lock. No state is touched here.")
+        return []
+    if row is None or row["holder"] != f"pr/{pr['number']}":
+        return []
+    return row["states"]
+
+
+def selection(paths, held=()):
+    deploy = load_script("deploy-units")
     units = deploy.ordered(deploy.load_units())
-    selected = (
+    unknown = set(held) - {u["id"] for u in units}
+    if unknown:
+        raise ValueError(
+            "The apply lock lists states missing from deploy-units.json: "
+            + ", ".join(sorted(unknown))
+        )
+    changed = (
         [u for u in units if u["ci"]]
         if paths is None
         else deploy.select_units(paths, units)
     )
+    # Applied states are planned until the lock is freed, even if the pull
+    # request no longer changes them. CI cannot plan the ones it never applies.
+    for unit in units:
+        if unit["id"] in held and not unit["ci"]:
+            print("::warning::Applied by hand and not planned by CI: " + unit["id"])
+    selected = [u for u in units if u in changed or (u["ci"] and u["id"] in held)]
     for unit in selected:
         if unit["cloud"] != "aws" and (unit["cloud"], unit["id"]) not in {
+            ("supabase", "supabase-backstage"),
+            ("supabase", "supabase-llm-chat"),
             ("github", "github-aws-account-infra"),
             ("proxmox", "proxmox-homelab"),
             ("talos", "talos-homelab"),
             ("kubernetes", "kubernetes-homelab"),
+            ("kubernetes", "kubernetes-homelab-management"),
+            ("kubernetes", "kubernetes-homelab-ci"),
         }:
             raise ValueError("No deployment gate for selected unit: " + unit["id"])
     checks = [name for name in SCOPES if paths is None or relevant(name, paths)]
@@ -258,17 +302,27 @@ def selection(paths):
         "storage": str(deploy.storage_checks_required(paths or [], selected)).lower(),
         "checks": checks,
         "applications": apps,
+        "calendars": [app for app in apps if app in CALENDARS],
         "units": selected,
         "aws_units": [u for u in selected if u["cloud"] == "aws"],
         "images": ecr_images(paths),
         "sdk_required": str(sdk_required(paths)).lower(),
+        # Every change to an applied state was reverted.
+        "undo": str(bool(held) and not changed).lower(),
     }
 
 
 def main():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    print("event:", json.dumps(event))
     paths = changed_paths(event, os.environ["GITHUB_EVENT_NAME"])
-    values = selection(paths)
+    print("paths: ")
+    print(paths)
+    held = []
+    # Only the OpenTofu workflows read the lock. The others have no AWS access.
+    if os.environ.get("APPLY_LOCK") == "read":
+        held = held_states(event, paths)
+    values = selection(paths, held)
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         output.writelines(
             key

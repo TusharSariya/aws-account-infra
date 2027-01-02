@@ -28,10 +28,12 @@ after that point shutdown completes before another wake. Platform snapshots reta
 UIDs, storage bindings, original replicas, schedule settings, and node state.
 
 Kueue's custom admission check waits for the assigned worker and its dependencies.
-Secondary CI still depends on primary Nexus. Housekeeping schedules never wake a
-server or reset application idle time; an unfinished housekeeping job must finish
-before shutdown. Unregistered
-workloads prevent shutdown. Monitoring stays on primary. After the
+Worker 02 (`secondary`) serves Nexus and is preferred for cold wake and queue
+admission. Jobs on worker 01 (`primary`) still need worker 02 when they use Nexus.
+Housekeeping schedules never wake a server or reset application idle time.
+Unfinished housekeeping jobs and unregistered workloads block shutdown.
+Loki and Alloy sleep with worker 02. Prometheus, Alertmanager and Grafana
+stay on the control plane. After the
 [Argo CD handoff](../../docs/runbooks/argocd-migration.md), the dashboard stays on
 the control plane. Only an explicit release takes a worker maintenance hold.
 

@@ -22,3 +22,8 @@ variable "default_tags" {
   default = {}
 }
 
+
+variable "release_zip_key" {
+  description = "Zip to run, from lambda-releases. Set in the unit's tfvars."
+  type        = string
+}

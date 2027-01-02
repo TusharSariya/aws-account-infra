@@ -1,23 +1,21 @@
-# YMCA and swimming calendars
+# Swimming calendars
 
-Three independent public ICS services share this runtime and the
+Two independent public ICS services share this runtime and the
 `modules/aws/swimming-calendar` OpenTofu module:
 
 | Service | Deployment unit | Source | Sync function |
 | --- | --- | --- | --- |
 | Ches Penney Swimming | `aws-staging-swim-calendar` | Public Upace | `swim-calendar-sync` |
-| Ches Penney Yoga | `aws-staging-ymca-yoga-calendar` | Public Upace | `ymca-yoga-calendar-sync` |
 | Paul Reynolds Swimming | `aws-staging-paul-reynolds-swim-calendar` | City of St. John's calendar | `paul-reynolds-swim-calendar-sync` |
 
 Each service has its own API Gateway hostname, sync/feed Lambdas, IAM roles,
 private S3 snapshot and lease, daily schedule, failure queue and alarms.
-The swimming services expose `GET /calendars/swimming.ics`; yoga exposes `GET /calendars/yoga.ics`
-on its own API Gateway hostname. Each feed contains only its selected activities,
+Both expose `GET /calendars/swimming.ics`. Each feed contains only its selected activities,
 and a failure refreshing one does not block the others. All remain
 separate from personal court reservations. The existing Ches Penney URL and
 UIDs are preserved when resources move into the shared module using `moved` blocks.
 
-`CALENDAR_SOURCE` selects exactly one source (`ymca`, `ymca_yoga` or `paul_reynolds`).
+`CALENDAR_SOURCE` selects exactly one source (`ymca` or `paul_reynolds`).
 `CALENDAR_NAME`, `UID_DOMAIN` and `SERVICE_NAME` identify the deployment. Existing
 YMCA defaults remain valid. IAM prevents each service accessing another service's
 snapshot. Release objects have separate service prefixes even though all use
@@ -31,13 +29,6 @@ aquatic fitness classes are excluded. The collector queries both public Upace
 endpoints for each date. It checks season boundaries, cancellations and closure
 blocks. Recognized blocks subtract closed time from open windows; unfamiliar or
 malformed blocks fail the refresh. It never logs in, books, or cancels anything.
-
-Ches Penney Yoga includes classes whose published name contains the word Yoga,
-including Yoga / Pilates, preserving age limits in the title. It queries only
-the public Upace classes endpoint for each date, validates dates, season bounds
-and closure flags, and excludes cancelled classes and other facilities. Yoga
-never appears in the swimming feed. Calendar entries are schedule information,
-not registrations or live availability; book through the My Y Canada app.
 
 Paul Reynolds includes Lane Swim, Open Swim, Leisure Swim and Therapeutic Swim.
 Fitness classes and Pop in Tot are excluded. Dated
@@ -77,15 +68,14 @@ control polling and colours; we cannot force Outlook/Google to fetch immediately
 
 ## Deployment
 
-Everything is managed by the three OpenTofu units above. Plans build the zip from
-locked dependencies using `scripts/swim-package.py`; apply uploads it under
-`stable/<service-name>/<content-sha256>.zip` and deploys that exact artifact.
+Everything is managed by the OpenTofu units above. Each runs the zip that `release_zip_key`
+in its tfvars names. Merging code does not deploy it: see
+[ship a change](../../../README.md#ship-a-change).
 Existing court packaging and schedules are unchanged. Reapplying identical
 inputs is a no-op. Each unit exports `calendar_url` and `sync_function`.
 
 CI applies via the existing `apply` label and initializes each affected calendar
 with a sync that reads the upstream schedule and writes the private snapshot.
-The yoga unit exports its own `calendar_url` ending in `/calendars/yoga.ics`.
 Manual IAM-authenticated refresh waits for completion:
 
 ```sh
@@ -96,10 +86,6 @@ AWS_PROFILE=admin AWS_DEFAULT_REGION=us-east-1 \
 AWS_PROFILE=admin AWS_DEFAULT_REGION=us-east-1 \
   uv run --frozen --directory apps/lambda/python/3.14/swim-calendar \
   python -m swim_calendar sync --function paul-reynolds-swim-calendar-sync
-
-AWS_PROFILE=admin AWS_DEFAULT_REGION=us-east-1 \
-  uv run --frozen --directory apps/lambda/python/3.14/swim-calendar \
-  python -m swim_calendar sync --function ymca-yoga-calendar-sync
 ```
 
 Independent sync/feed and failed-delivery alarms use the existing SNS/SES alert

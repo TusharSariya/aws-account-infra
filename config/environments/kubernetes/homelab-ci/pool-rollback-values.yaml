@@ -7,6 +7,8 @@ scratch: 240Gi
 storageHeadroom: 8Gi
 podHeadroom: 10
 strategy: StrictFIFO
+# Enable only with feasibility and starvation protection (#463, #464).
+backfillSafeguardsReady: false
 power:
   enabled: true
 platformReserve:
@@ -16,3 +18,5 @@ queues:
   - {namespace: homelab-models, name: ai}
   - {namespace: arc-runners, name: ci}
   - {namespace: homelab-jobs, name: argo}
+  - {namespace: homelab-services, name: homelab-interactive}
+  - {namespace: homelab-services, name: homelab-background}

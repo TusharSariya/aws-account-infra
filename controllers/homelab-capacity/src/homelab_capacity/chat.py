@@ -4,6 +4,9 @@ import json
 import math
 import time
 import uuid
+from datetime import datetime
+
+from .errors import RetryObservation
 
 NAMESPACE = "homelab-services"
 GATEWAY = "llm-chat-gateway"
@@ -14,6 +17,10 @@ REGISTRY = {
 APPLICATIONS = {(NAMESPACE, name) for group in REGISTRY.values() for name in group}
 DRAIN = "homelab.tfdraw.dev/chat-drain"
 STATUS = "homelab.tfdraw.dev/chat-status"
+STARTUP_ACK = "homelab.tfdraw.dev/chat-startup-ack"
+STARTUP_PREFIX = "startup:"
+PARKED_PREFIX = "parked:"
+PARKED_ACK = "homelab.tfdraw.dev/chat-parked-ack"
 LEASE = "leases.coordination.k8s.io"
 
 
@@ -24,6 +31,37 @@ def enabled(gateway):
         and gateway["host"] == "primary"
         and gateway.get("activityPolicy") == REGISTRY[gateway["name"]][0]
     )
+
+
+def gateway_lease(objects, name):
+    lease = next(
+        (
+            obj
+            for obj in objects["leases"]
+            if obj["metadata"].get("namespace") == NAMESPACE
+            and obj["metadata"]["name"] == name
+        ),
+        None,
+    )
+    try:
+        age = (
+            time.time() - datetime.fromisoformat(lease["spec"]["renewTime"]).timestamp()
+        )
+        if 0 <= age <= 30 and any(
+            pod["metadata"].get("namespace") == NAMESPACE
+            and pod["metadata"].get("labels", {}).get("app") == name
+            and pod["metadata"]["uid"] == lease["spec"]["holderIdentity"]
+            and not pod["metadata"].get("deletionTimestamp")
+            and any(
+                c["type"] == "Ready" and c["status"] == "True"
+                for c in pod.get("status", {}).get("conditions", [])
+            )
+            for pod in objects["pods"]
+        ):
+            return lease
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise RetryObservation("Gateway Lease is unverified")
 
 
 def expecting_telemetry(objects, name=GATEWAY):
@@ -63,18 +101,51 @@ def observe(objects, annotations, active, name=GATEWAY):
     return result
 
 
-def set_drain(kube, lease, value):
+# Fields the gateway rewrites every few seconds. Everything else is ownership or a fence.
+HEARTBEAT = {
+    STATUS,
+    STARTUP_ACK,
+    "homelab.tfdraw.dev/active",
+    "homelab.tfdraw.dev/last-activity",
+    "homelab.tfdraw.dev/studio-request",
+}
+
+
+def fence_unchanged(before, after):
+    def stable(lease):
+        meta = lease["metadata"]
+        return (
+            meta.get("deletionTimestamp"),
+            meta.get("labels") or {},
+            {
+                k: v
+                for k, v in (meta.get("annotations") or {}).items()
+                if k not in HEARTBEAT
+            },
+            {k: v for k, v in lease["spec"].items() if k != "renewTime"},
+        )
+
+    return stable(before) == stable(after)
+
+
+def annotate(kube, lease, key, value):
+    """Write one coordinator annotation without losing to the gateway heartbeat."""
     kube.guarded(
         LEASE,
         lease,
         [
             {
                 "op": "add",
-                "path": "/metadata/annotations/homelab.tfdraw.dev~1chat-drain",
+                "path": "/metadata/annotations/" + key.replace("/", "~1"),
                 "value": value,
             }
         ],
+        unchanged=fence_unchanged,
     )
+
+
+def set_drain(kube, lease, value):
+    annotate(kube, lease, DRAIN, value)
 
 
 def drained(kube, objects, last_seen, name=GATEWAY):
@@ -99,3 +170,12 @@ def drained(kube, objects, last_seen, name=GATEWAY):
         )
     except (ValueError, KeyError, TypeError):
         return False
+
+
+def parked(lease):
+    return (
+        lease.get("metadata", {})
+        .get("annotations", {})
+        .get(DRAIN, "")
+        .startswith(PARKED_PREFIX)
+    )

@@ -1,0 +1,66 @@
+apiVersion: backstage.io/v1alpha1
+kind: System
+metadata:
+  name: backstage
+  title: Backstage
+  labels:
+    homelab.tfdraw.dev/application: backstage
+  links:
+  - title: Operations
+    url: https://github.com/TusharSariya/aws-account-infra/blob/main/docs/runbooks/main-control-plane.md
+  - title: GitHub Actions
+    url: https://github.com/TusharSariya/aws-account-infra/actions
+spec:
+  domain: developer-platform
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: backstage-portal
+  title: Backstage Portal
+  annotations:
+    backstage.io/kubernetes-namespace: backstage
+    backstage.io/kubernetes-label-selector: app=backstage-portal
+    github.com/project-slug: TusharSariya/aws-account-infra
+    homelab.tfdraw.dev/deploy-unit: kubernetes-homelab
+    backstage.io/source-location: url:https://github.com/TusharSariya/aws-account-infra/tree/main/charts/homelab-backstage/
+    argocd/app-name: homelab-backstage
+  labels:
+    homelab.tfdraw.dev/application: backstage
+  links:
+  - title: Operations
+    url: https://github.com/TusharSariya/aws-account-infra/blob/main/docs/runbooks/main-control-plane.md
+  - title: GitHub Actions
+    url: https://github.com/TusharSariya/aws-account-infra/actions
+spec:
+  system: backstage
+  type: website
+  lifecycle: experimental
+  dependsOn:
+  - resource:backstage-postgres
+  - resource:kubernetes
+  - resource:argocd
+  - resource:monitoring
+  owner: group:default/homelab
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: backstage-postgres
+  title: Supabase PostgreSQL
+  annotations:
+    homelab.tfdraw.dev/deploy-unit: supabase-backstage
+    homelab.tfdraw.dev/region: us-east-1
+    homelab.tfdraw.dev/status: planned
+  labels:
+    homelab.tfdraw.dev/application: backstage
+  links:
+  - title: Operations
+    url: https://github.com/TusharSariya/aws-account-infra/blob/main/docs/runbooks/main-control-plane.md
+  - title: GitHub Actions
+    url: https://github.com/TusharSariya/aws-account-infra/actions
+spec:
+  system: backstage
+  type: database
+  owner: group:default/homelab

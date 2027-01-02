@@ -1,13 +1,46 @@
 dynamic: true
+preferWorker02: true
+serviceNode: talos-worker-02
 worker: talos-worker-01
+# Capacity only interactive workloads can use, taken from standard admission.
+# Sizing and rollback are in docs/runbooks/shared-kueue-rollout.md.
+interactiveHeadroom:
+  flavorsEnabled: true
+  byWorker:
+    primary: {cpu: "2", memory: "11Gi", ephemeral-storage: "9Gi", pods: "3"}
+    secondary: {cpu: "2", memory: "11Gi", ephemeral-storage: "9Gi", pods: "3"}
 # Allocatable already excludes Kubernetes reservations and eviction thresholds.
 storageHeadroom: 0
 # StrictFIFO: the AI runtime needs the whole worker pool; at the head of the queue it blocks new runner
 # admission until admitted instead of being passed indefinitely (playground spec, #255).
 strategy: StrictFIFO
+# Enable only with feasibility and starvation protection (#463, #464).
+backfillSafeguardsReady: false
 power:
   enabled: true
 queues:
   - {namespace: homelab-models, name: ai}
   - {namespace: arc-runners, name: ci}
   - {namespace: homelab-jobs, name: argo}
+  - {namespace: homelab-services, name: homelab-interactive}
+  - {namespace: homelab-services, name: homelab-background}
+# Admits only Jobs from the Gemini dispatcher that match its admission policy.
+geminiJobs:
+  enabled: true
+# Durable upper bounds, reviewed separately from live safe quotas. Node
+# allocatable already excludes kubelet reservations and eviction headroom.
+# The coordinator further bounds admission by measured storage, desired
+# services and existing reservations. Update these when reviewing a resize.
+# Memory sits about 75 to 100 MiB below allocatable, which shifts by a few KiB
+# between boots.
+feasibilityProfiles:
+  talos-worker-01: {cpu: "37950m", memory: "114688000Ki", ephemeral-storage: "306828856017", pods: "110"}
+  talos-worker-02: {cpu: "37950m", memory: "98201600Ki", ephemeral-storage: "1157142799697", pods: "110"}
+ordinaryBatchPercent: 75
+# Initial batch benchmark based on the reviewed rollback CPU/memory/scratch
+# budget. Use a separate benchmark from the dynamic production quotas.
+ordinaryBatchReference:
+  cpu: "31250m"
+  memory: "84Gi"
+  ephemeral-storage: "240Gi"
+  pods: "100"

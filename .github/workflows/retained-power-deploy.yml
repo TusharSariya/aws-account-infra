@@ -22,7 +22,15 @@ concurrency:
   cancel-in-progress: false
 jobs:
   freeze-rbac:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      id-token: write
+      # To see whether the holder of the apply lock has finished.
+      actions: read
+      pull-requests: read
+    needs: contracts
+    # Changes the live cluster, so only a run started by hand from main.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
     environment: prod
     timeout-minutes: 10
@@ -49,6 +57,13 @@ jobs:
         run: |
           umask 077
           echo "path=$(mktemp -d "$RUNNER_TEMP/freeze-rbac.XXXXXXXX")" >> "$GITHUB_OUTPUT"
+      # Before anything changes, and freed when the run ends (docs/runbooks/apply-lock.md).
+      - name: Take the apply lock
+        id: lock
+        uses: ./.github/actions/apply-lock
+        with:
+          command: take
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}
       - name: Reconcile freeze permission
         env:
           PRIVATE: ${{ steps.private.outputs.path }}
@@ -63,11 +78,18 @@ jobs:
         env:
           PRIVATE: ${{ steps.private.outputs.path }}
         run: rm -rf -- "$PRIVATE"
+      # The deploy job frees it. This covers a run that never gets there.
+      - name: Free the apply lock
+        if: (failure() || cancelled()) && steps.lock.outcome != 'skipped'
+        uses: ./.github/actions/apply-lock
+        with:
+          command: free
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}
   contracts:
-    needs: freeze-rbac
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ vars.CI_EXECUTOR == 'talos' && fromJSON('["homelab-talos-checks"]') || fromJSON('["ubuntu-latest"]') }}
-    timeout-minutes: 10
+    # The same limit as the admission contracts, which run these tests too.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -76,7 +98,13 @@ jobs:
       - run: uv run --with pytest --project controllers/homelab-capacity python -m pytest controllers/homelab-capacity/tests -q
       - run: uv run --with pytest --with PyYAML==6.0.3 python -m pytest scripts/tests/test_homelab_power_hold.py scripts/tests/test_retained_power_deploy.py -q
   deploy:
-    needs: contracts
+    permissions:
+      contents: read
+      id-token: write
+      # To see whether the holder of the apply lock has finished.
+      actions: read
+      pull-requests: read
+    needs: freeze-rbac
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ${{ vars.CI_OPERATOR == 'mac' && fromJSON('["self-hosted","homelab-operator"]') || 'ubuntu-latest' }}
     environment: prod
@@ -100,6 +128,12 @@ jobs:
           hostname: gh-retained-power-${{ github.run_id }}-${{ github.run_attempt }}
       - if: runner.os != 'macOS'
         run: sudo tailscale set --accept-routes=true --accept-dns=false
+      - name: Take the apply lock
+        id: lock
+        uses: ./.github/actions/apply-lock
+        with:
+          command: take
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}
       - name: Wake and freeze both hosts
         id: hold
         uses: ./.github/actions/host-power-hold
@@ -149,3 +183,9 @@ jobs:
         env:
           PRIVATE: ${{ steps.hold.outputs.private-path }}
         run: rm -rf -- "$PRIVATE"
+      - name: Free the apply lock
+        if: always() && steps.lock.outcome != 'skipped'
+        uses: ./.github/actions/apply-lock
+        with:
+          command: free
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}

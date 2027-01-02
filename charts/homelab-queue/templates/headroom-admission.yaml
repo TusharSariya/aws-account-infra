@@ -1,0 +1,107 @@
+{{- if .Values.interactiveHeadroom.flavorsEnabled }}
+{{- $paths := list
+  (dict "name" "pods" "group" "" "version" "v1" "resources" (list "pods") "spec" "object.spec" "interactive" true)
+  (dict "name" "deployments" "group" "apps" "version" "v1" "resources" (list "deployments") "spec" "object.spec.template.spec" "interactive" true)
+  (dict "name" "replicasets" "group" "apps" "version" "v1" "resources" (list "replicasets") "spec" "object.spec.template.spec" "interactive" true)
+  (dict "name" "workload-templates" "group" "apps" "version" "v1" "resources" (list "daemonsets" "statefulsets") "spec" "object.spec.template.spec")
+  (dict "name" "replicationcontrollers" "group" "" "version" "v1" "resources" (list "replicationcontrollers") "spec" "object.spec.template.spec" "present" "has(object.spec.template)")
+  (dict "name" "podtemplates" "group" "" "version" "v1" "resources" (list "podtemplates") "spec" "object.template.spec" "present" "has(object.template)")
+  (dict "name" "jobs" "group" "batch" "version" "v1" "resources" (list "jobs") "spec" "object.spec.template.spec")
+  (dict "name" "cronjobs" "group" "batch" "version" "v1" "resources" (list "cronjobs") "spec" "object.spec.jobTemplate.spec.template.spec")
+  (dict "name" "runner-scale-sets" "group" "actions.github.com" "version" "v1alpha1" "resources" (list "autoscalingrunnersets") "spec" "object.spec.template.spec" "present" "has(object.spec.template) && has(object.spec.template.spec)"
+      "extra" "(has(object.spec.listenerTemplate) && has(object.spec.listenerTemplate.spec) && has(object.spec.listenerTemplate.spec.tolerations) ? object.spec.listenerTemplate.spec.tolerations : [])")
+  (dict "name" "ephemeral-runner-sets" "group" "actions.github.com" "version" "v1alpha1" "resources" (list "ephemeralrunnersets") "spec" "object.spec.ephemeralRunnerSpec.spec" "present" "has(object.spec.ephemeralRunnerSpec) && has(object.spec.ephemeralRunnerSpec.spec)")
+  (dict "name" "ephemeral-runners" "group" "actions.github.com" "version" "v1alpha1" "resources" (list "ephemeralrunners") "spec" "object.spec.spec" "present" "has(object.spec.spec)")
+  (dict "name" "runner-listeners" "group" "actions.github.com" "version" "v1alpha1" "resources" (list "autoscalinglisteners") "spec" "object.spec.template.spec" "present" "has(object.spec.template) && has(object.spec.template.spec)")
+-}}
+{{- range $path := $paths }}
+{{- $pod := eq $path.name "pods" }}
+{{- $template := ternary "object" "object.spec.template" $pod }}
+{{- $oldSpec := replace "object." "oldObject." $path.spec }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: homelab-interactive-headroom-{{ $path.name }}}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ include "homelab-queue.namespaces" $ }}
+    resourceRules:
+      - apiGroups: [{{ $path.group | quote }}]
+        apiVersions: [{{ $path.version }}]
+        operations: [CREATE, UPDATE]
+        resources: {{ $path.resources | toJson }}
+  variables:
+    - name: key
+      expression: "'homelab.tfdraw.dev/interactive-headroom'"
+    - name: tolerations
+      expression: >-
+        ({{ if $path.present }}{{ $path.present }} && {{ end }}has({{ $path.spec }}.tolerations) ? {{ $path.spec }}.tolerations : []){{ with $path.extra }} + {{ . }}{{ end }}
+    - name: matching
+      expression: >-
+        variables.tolerations.filter(t,
+          (has(t.key) && t.key == variables.key) ||
+          ((!has(t.key) || t.key == '') && has(t.operator) && t.operator == 'Exists' &&
+           (!has(t.effect) || t.effect in ['', 'NoSchedule'])))
+    {{- if $path.interactive }}
+    - name: previous
+      expression: >-
+        request.operation == 'UPDATE' && has({{ $oldSpec }}.tolerations) ?
+        {{ $oldSpec }}.tolerations.filter(t,
+          has(t.key) && t.key == variables.key &&
+          (!has(t.operator) || t.operator in ['', 'Equal']) &&
+          has(t.value) && t.value == 'true' && has(t.effect) && t.effect == 'NoSchedule') : []
+    - name: labels
+      expression: "has({{ $template }}.metadata.labels) ? {{ $template }}.metadata.labels : {}"
+    - name: app
+      expression: "'app' in variables.labels ? variables.labels['app'] : ''"
+    - name: interactive
+      expression: >-
+        request.namespace == 'homelab-services' &&
+        variables.app in {{ include "homelab-queue.interactive-apps" $ }} &&
+        has({{ $path.spec }}.serviceAccountName) && {{ $path.spec }}.serviceAccountName == variables.app &&
+        'kueue.x-k8s.io/queue-name' in variables.labels &&
+        variables.labels['kueue.x-k8s.io/queue-name'] == 'homelab-interactive' &&
+        'kueue.x-k8s.io/priority-class' in variables.labels &&
+        variables.labels['kueue.x-k8s.io/priority-class'] == 'homelab-interactive'
+    - name: lineage
+      expression: >-
+        {{- if eq $path.name "deployments" }}
+        object.metadata.name == variables.app
+        {{- else }}
+        has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o,
+          o.apiVersion == 'apps/v1' && has(o.controller) && o.controller &&
+          {{ if $pod }}o.kind == 'ReplicaSet' && o.name.startsWith(variables.app + '-'){{ else }}o.kind == 'Deployment' && o.name == variables.app{{ end }})
+        {{- end }}
+    - name: writer
+      expression: >-
+        {{- if eq $path.name "deployments" }}
+        (has(request.userInfo.groups) && 'system:masters' in request.userInfo.groups) ||
+        request.userInfo.username == 'system:serviceaccount:argocd:argocd-application-controller'
+        {{- else }}
+        request.userInfo.username in ['system:kube-controller-manager',
+          'system:serviceaccount:kube-system:{{ ternary "replicaset" "deployment" $pod }}-controller']
+        {{- end }}
+    {{- end }}
+  validations:
+    - expression: >-
+        size(variables.matching) == 0{{ if $path.interactive }} ||
+        (variables.interactive && variables.lineage && size(variables.matching) == 1 &&
+         variables.matching.all(t, has(t.key) && t.key == variables.key &&
+           (!has(t.operator) || t.operator in ['', 'Equal']) && has(t.value) && t.value == 'true' &&
+           has(t.effect) && t.effect == 'NoSchedule') &&
+         (variables.writer || (request.operation == 'UPDATE' && variables.matching == variables.previous))){{ end }}
+      message: Protected headroom requires an authorized interactive producer and exact toleration.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: homelab-interactive-headroom-{{ $path.name }}}
+spec:
+  policyName: homelab-interactive-headroom-{{ $path.name }}
+  validationActions: [Deny]
+{{- end }}
+{{- end }}

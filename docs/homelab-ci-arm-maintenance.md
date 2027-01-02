@@ -29,3 +29,33 @@ The [official extension instructions](https://github.com/siderolabs/extensions/b
 6. Rerun the real ARC acceptance job: checkout, Docker, ARM tests and private networking. Complete separate packaging/upload and guarded private-deployment acceptance before switching CI_EXECUTOR. Require fresh empty plans after configuration reconciliation.
 
 If the worker does not recover, stop and retain diagnostics. Use the previous pinned installer (`8e8827b5b91420728f8415f3dc200fbf23b425ec07bf27cdc92a676367ee9edf`, digest `d44d70c735408a1e51d2899da72276d7f5cf3b6f071becbcb72a1d0252ea190c`) and original private configuration through the existing independent recovery path. Never reset or wipe to recover an extension failure.
+
+## Worker 02 service host (#468, #473)
+
+VM 103 now needs the same installer and module as VM 102. The Docker
+sidecar mounts binfmt_misc before starting dockerd, even for amd64 jobs.
+An absent module causes ARC to recreate the runner before it registers.
+
+The historical helper above is hard-coded to VM 102. Never point that
+operation at VM 103. For 103, verify the VM, node UID, boot ID, system UUID,
+320 GiB OS disk and 1,200 GiB XFS disk against the private inventory.
+Capture the live Talos configuration privately and compare only the installer,
+kernel module and storage label with the validated recovery inputs. Verify
+the installer index and amd64 hashes above before staging. Keep the
+original installer and machine identity for rollback.
+
+Use the service-host drain in the worker 02 data migration runbook. Require
+acknowledged maintenance protection, idle gateways, a successful catalog
+checkpoint, suspended schedules, no jobs, a verified database backup and a
+hibernated cluster before stopping the operator. Verify that only system
+DaemonSets remain on the node. Keep the laptop control plane, power service
+and DNS online. Do not replace volumes or claims during OS maintenance.
+
+Apply the reviewed machine patch in staged mode. Use the graceful Talos
+upgrade path with the pinned installer digest, powercycle reboot mode,
+five-minute drain timeout and fifteen-minute upgrade timeout. Require a
+new boot ID, stable node identity, the three extensions, loaded binfmt_misc,
+the original XFS UUID and project quotas, unchanged PV and claim identities
+and a clean workload restart. Verify an admitted Docker build on worker 02.
+On failure keep the host protected and use the saved installer and config.
+Never fail back to the stale data on worker 01.

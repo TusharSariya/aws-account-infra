@@ -1,0 +1,78 @@
+name: Gemini storage rollout
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Review or apply a storage rollout or state-only refresh
+        type: choice
+        options: [plan, apply, refresh-plan, refresh-apply]
+        default: plan
+      reviewed_digest:
+        description: SHA-256 review digest from the approved plan summary
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  rollout:
+    permissions:
+      contents: read
+      id-token: write
+      # To see whether the holder of the apply lock has finished.
+      actions: read
+      pull-requests: read
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-checks"}')[vars.CI_EXECUTOR || 'github-hosted'] }}
+    environment: prod
+    concurrency:
+      group: tofu-apply
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/talos-runner-setup
+        with:
+          aws: 'true'
+      - uses: ./.github/actions/setup-opentofu
+        with:
+          tofu_version: 1.11.5
+          tofu_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          # The two modes that write state use the apply role. The plan role cannot.
+          role-to-assume: ${{ (inputs.mode == 'apply' || inputs.mode == 'refresh-apply') && vars.TOFU_APPLY_ROLE_ARN || vars.TOFU_PLAN_ROLE_ARN }}
+          aws-region: us-east-1
+      # Before anything changes, and freed when the run ends (docs/runbooks/apply-lock.md).
+      - name: Take the apply lock
+        id: lock
+        if: inputs.mode == 'apply' || inputs.mode == 'refresh-apply'
+        uses: ./.github/actions/apply-lock
+        with:
+          command: take
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}
+          state: aws-staging-homelab-recovery
+      - name: Review or apply the recovery plan
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          REVIEWED_DIGEST: ${{ inputs.reviewed_digest }}
+          GEMINI_ACTIVE_STORAGE: ${{ secrets.GEMINI_ACTIVE_STORAGE }}
+          GEMINI_CATALOG_BACKUP: ${{ secrets.GEMINI_CATALOG_BACKUP }}
+          GEMINI_PORTABLE_BACKUP: ${{ secrets.GEMINI_PORTABLE_BACKUP }}
+        run: |
+          set -o pipefail
+          python3 scripts/gemini-active-storage.py protected-rollout \
+            --mode "$MODE" --reviewed-digest "$REVIEWED_DIGEST" --revision "$GITHUB_SHA" \
+            --directory live/aws/staging/workloads/homelab-recovery \
+            --var-file "$GITHUB_WORKSPACE/config/environments/aws/staging/homelab-recovery.tfvars" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Free the apply lock
+        if: always() && steps.lock.outcome != 'skipped'
+        uses: ./.github/actions/apply-lock
+        with:
+          command: free
+          role-arn: ${{ vars.TOFU_APPLY_ROLE_ARN }}

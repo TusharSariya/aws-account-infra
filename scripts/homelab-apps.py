@@ -310,7 +310,7 @@ def execute(operation, private):
         data = run(command + ['show', '-json', plan])
         check_secrets(data, private)
         summary = guard_plan(json.loads(data))
-        from argocd_release import prepare, finish
+        from argocd_release import prepare, finish, release_phase
         pending = prepare(private, summary, release_credentials)
         # Idle capacity is a rollout prerequisite, not a prerequisite for a
         # verified no-op apply while the same PR's test runners are active.
@@ -325,7 +325,8 @@ def execute(operation, private):
         if pending:
             (private / 'release-in-progress').touch(exist_ok=False)
         try:
-            run(command + ['apply', '-input=false', '-lock-timeout=60s', plan])
+            with release_phase("tofu-apply", enabled=bool(pending)):
+                run(command + ['apply', '-input=false', '-lock-timeout=60s', plan])
         except AppError:
             try:
                 status = run([str(Path.home() / '.cache/aws-account-infra/talos/kubectl-v1.36.3'),
@@ -338,8 +339,10 @@ def execute(operation, private):
             except Exception:
                 print('Capacity release state unavailable', file=sys.stderr)
             raise
-        check_secrets(run(command + ['state', 'pull']), private)
-        finish(pending, release_credentials['ARGOCD_AUTH_TOKEN'])
+        with release_phase("state-validation", enabled=bool(pending)):
+            check_secrets(run(command + ['state', 'pull']), private)
+        with release_phase("application-release", enabled=bool(pending)):
+            finish(pending, release_credentials['ARGOCD_AUTH_TOKEN'])
         if pending:
             (private / 'release-in-progress').unlink()
         print('PASS: exact saved plan applied; application state excludes supplied credentials')

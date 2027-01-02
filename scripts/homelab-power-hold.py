@@ -50,7 +50,7 @@ def main():
     parser.add_argument("--kubeconfig", required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument(
-        "--hosts", choices=["primary", "primary,secondary"], default="primary"
+        "--hosts", choices=["primary", "secondary", "services", "primary,secondary"], default="primary"
     )
     parser.add_argument("--wait", action="store_true")
     parser.add_argument(
@@ -85,6 +85,10 @@ def main():
         return json.loads(result.stdout) if result.stdout.strip() else None
 
     if args.action == "acquire":
+        from main_cluster_guard import PHYSICAL, SERVICE_HOST
+
+        if args.hosts == "services":
+            args.hosts = SERVICE_HOST
         if args.receipt.exists():
             raise ValueError("Existing hold receipt requires explicit release")
         name = "host-hold-" + str(uuid.uuid4())
@@ -113,9 +117,7 @@ def main():
         if args.wait:
             deadline = time.monotonic() + 1200
             while time.monotonic() < deadline:
-                names = ["talos-worker-01"] + (
-                    ["talos-worker-02"] if "secondary" in args.hosts else []
-                )
+                names = [PHYSICAL[host][0] for host in args.hosts.split(",")]
                 nodes = [run("get", "node", n, "-o", "json") for n in names]
                 nexus = run(
                     "get", "deployment", "nexus", "-n", "homelab-cache", "-o", "json"

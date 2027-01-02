@@ -141,6 +141,12 @@ class StorageGuardTests(unittest.TestCase):
             ci.guard_storage_disks(self.disks, self.volumes)
 
     def test_checked_in_config_and_unsafe_selector(self):
+        target = (ci.ROOT / 'config/environments/proxmox/homelab/talos/patches/talos-worker-02.yaml').read_text()
+        ci.guard_storage_config({'talos-worker-02': target})
+        for unsafe in (target.replace(ci.SELECTOR, '!system_disk'),
+                       target.replace("projectQuotaSupport: true", "projectQuotaSupport: false")):
+            with self.assertRaises(ValueError):
+                ci.guard_storage_config({'talos-worker-02': unsafe})
         config = (ci.ROOT / 'config/environments/proxmox/homelab/talos/patches/talos-worker-01.yaml').read_text()
         laptop = (ci.ROOT / 'config/environments/proxmox/homelab/talos/patches/talos-cp-01.yaml').read_text()
         ci.guard_storage_config({'talos-worker-01': config, 'talos-cp-01': laptop})
@@ -148,6 +154,9 @@ class StorageGuardTests(unittest.TestCase):
                 ("!system_disk && ", ''),
                 ('homelab-dns', 'drive-scsi0'),
                 ('maxSize: 2GiB', 'maxSize: 4GiB'),
+                ('homelab-metrics', 'homelab-dns'),
+                ('minSize: 512MiB', 'minSize: 1GiB'),
+                ('maxSize: 12GiB', 'maxSize: 13GiB'),
                 ('name: pihole', 'name: unexpected')]:
             with self.subTest(change=after), self.assertRaises(ValueError):
                 ci.guard_storage_config({'talos-cp-01': laptop.replace(before, after)})
@@ -155,6 +164,16 @@ class StorageGuardTests(unittest.TestCase):
             ci.guard_storage_config({'talos-cp-01': laptop + '\n---\n' + laptop})
         with self.assertRaises(ValueError):
             ci.guard_storage_config({'talos-worker-02': laptop})
+        # The portable backup ledger is required, exact, and only on the control plane.
+        rest, name, ledger = laptop.rpartition('---\n# Budget ledger of the Studio portable backup.\n')
+        self.assertTrue(name)
+        for unsafe in (rest, laptop + '\n---\n' + ledger, ledger,
+                       rest + name + ledger.replace('maxSize: 512MiB', 'maxSize: 1GiB'),
+                       rest + name + ledger.replace('homelab-dns', 'homelab-metrics')):
+            with self.assertRaises(ValueError):
+                ci.guard_storage_config({'talos-cp-01': unsafe})
+        with self.assertRaises(ValueError):
+            ci.guard_storage_config({'talos-worker-01': config + '\n---\n' + ledger})
         with self.assertRaises(ValueError):
             ci.guard_storage_config({'talos-worker-01': config.replace(ci.SELECTOR, '!system_disk')})
 

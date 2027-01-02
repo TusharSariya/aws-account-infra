@@ -1,15 +1,15 @@
 # Keep metrics available while the workers sleep
 
-Transfer the three worker-local databases offline before activating this release.
-Keep the service names, private ClusterIPs and Grafana datasource UIDs stable.
+Keep service names, private ClusterIPs and Grafana datasource UIDs stable.
+The table describes placement after the worker 02 service cutover.
 
 | Component | Target | Request | Data |
 | --- | --- | --- | --- |
 | Prometheus | Laptop, talos-cp-01 | 250m / 288 MiB | New 10 GiB retained volume |
 | Alertmanager | Laptop, talos-cp-01 | 50m / 64 MiB | New 1 GiB retained volume |
 | Grafana | Laptop, talos-cp-01 | 100m / 384 MiB | New 2 GiB retained volume |
-| Loki | talos-worker-01 | 200m / 256 MiB | Existing local-primary claim |
-| Alloy | talos-worker-01 | 100m / 128 MiB | Existing local-primary claim |
+| Loki | talos-worker-02 | 200m / 256 MiB | Retained worker-local data on 02 |
+| Alloy | talos-worker-02 | 100m / 128 MiB | Retained worker-local data on 02 |
 
 The laptop serves dashboards and evaluates rules through a worker shutdown.
 Logs have a gap while the worker is asleep. Preserve the opt-in Alloy filter.
@@ -17,7 +17,12 @@ Grafana must tolerate an unavailable Loki datasource without waking the worker.
 The current Alertmanager receiver is local. External notifications and an
 independent check for loss of the laptop would be separate work.
 
-## Capacity gate
+The capacity, transfer and rollback instructions below describe the original
+December 20 laptop migration, when worker-local services were still on worker
+01. For current worker-local recovery use
+[worker 02 data recovery](worker-02-data-migration.md).
+
+## December 20 capacity gate
 
 Use the main kubeconfig on the operator machine. From the repository root run
 `python3 kubernetes/platform/main/monitoring_capacity.py`. This is a read-only

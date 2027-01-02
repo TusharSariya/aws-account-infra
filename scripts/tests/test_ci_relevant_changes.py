@@ -34,7 +34,6 @@ class RelevantChangesTests(unittest.TestCase):
     def test_shell_inputs_select_shell_checks(self):
         for path in [
             "scripts/example.sh",
-            "scripts/git-hooks/pre-push",
             "mocks/localstack/smoke.sh",
             "tests/display-mode.bats",
             ".shellcheckrc",
@@ -87,6 +86,21 @@ class FullDiffTests(unittest.TestCase):
         self.assertEqual(set(changes.selection(None)['applications']), set(changes.APPLICATIONS))
         self.assertEqual(changes.selection(['README.md'])['checks'], [])
         self.assertEqual(changes.selection(['README.md'])['units'], [])
+
+    def test_each_changed_calendar_gets_its_own_job(self):
+        def calendars(*paths):
+            return changes.selection(list(paths))['calendars']
+
+        self.assertEqual(calendars('apps/lambda/python/3.14/iracing-calendar/uv.lock'), ['iracing-calendar'])
+        self.assertEqual(calendars('scripts/zwift-package.py'), ['zwift-calendar'])
+        self.assertEqual(calendars('apps/lambda/python/3.14/court-booker/x.py'), [])
+        self.assertEqual(changes.selection(['scripts/lambda-build.py'])['applications'], list(changes.CALENDARS))
+        workflow = (changes.ROOT / '.github/workflows/lambda-package.yml').read_text()
+        job = workflow[workflow.index('\n  calendar:\n'):]
+        self.assertIn('app: ${{ fromJSON(needs.select.outputs.calendars) }}', job)
+        self.assertIn("if: needs.select.outputs.calendars != '[]' &&", job)
+        self.assertIn('fail-fast: false', job)
+        self.assertIn('calendars: ${{ steps.select.outputs.calendars }}', workflow)
 
     def test_suite_dependencies_always_select_executable_children(self):
         children = {name for name in changes.SCOPES if name.startswith('apps-')}
@@ -197,6 +211,12 @@ class FullDiffTests(unittest.TestCase):
         import textwrap
         program=textwrap.dedent(program)
         for result in ['failure','cancelled','skipped']:
-            needs={'detect':{'result':'success','outputs':{'checks':'["checkov"]'}},'checkov':{'result':result}}
+            needs={'detect':{'result':'success','outputs':{'units':'[]','checks':'["checkov"]'}},'checkov':{'result':result}}
             with patch.dict(os.environ,{'NEEDS_JSON':__import__('json').dumps(needs)}), self.assertRaises(AssertionError):exec(program,{})
         with patch.dict(os.environ,{'NEEDS_JSON':'{"detect":{"result":"failure"}}'}), self.assertRaises(AssertionError):exec(program,{})
+
+    def test_supabase_unit_isolation(self):
+        for app in ('llm-chat', 'backstage'):
+            selected = changes.selection(['live/supabase/' + app + '/main.tf'])
+            self.assertEqual([unit['id'] for unit in selected['units']], ['supabase-' + app])
+            self.assertEqual(selected['aws_units'], [])

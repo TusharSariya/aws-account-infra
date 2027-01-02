@@ -98,7 +98,7 @@ allows the PR application apply before the main-only queue upgrade and also make
 the documented rollback usable. It does not cap dynamic quotas at rollback values.
 
 Roll out using the existing hosted `homelab-ci-admission` management plan and saved
-plan apply, retaining the `prod` environment and existing idle-runner guards. Deploy
+plan apply, retaining the `prod` environment. Deploy
 observation/patch RBAC before starting the new coordinator. Install the coordinator
 package, regenerate its private configuration with `platform/automatic-power/render-config.py`,
 and restart the service (configuration changes already require a restart). Review
@@ -140,8 +140,8 @@ python3 scripts/ci-run-report.py RUN_ID --cache-state warm --output warm-run.jso
 Compare the same source revision and job set. Report queue time, execution time,
 startup phases, total elapsed time and runner-seconds. Use ARC/kubelet event logs
 alongside the timestamps to attribute image-pull versus registration delay. The
-live `kueue-acceptance.py` proof now sizes contention from observed quotas and checks
-that smaller work bypasses larger waiting work on the primary worker. Cancellation
+live `kueue-acceptance.py` proof sizes contention from the selected worker's observed flavor quota and checks
+that smaller work bypasses larger waiting work. It defaults to worker 02. Cancellation
 and completion must release reservations without disrupting other running jobs.
 
 ## Verification status

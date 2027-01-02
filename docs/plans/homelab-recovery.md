@@ -1,10 +1,22 @@
 # Homelab recovery entry point
 
-This guide and the linked desired state preserve the current two-VM build. They
-are reconstruction inputs, not evidence of a completed full disaster recovery
-rehearsal. No Talos VM has been created. OpenSpec tasks 2.7 and 2.8 remain open.
+**A full recovery has never been rehearsed.** This guide lists what you would rebuild from.
+Open recovery work is tracked in [#427](https://github.com/TusharSariya/aws-account-infra/issues/427).
 
-## What is recoverable today
+The cluster today is a control-plane VM on the Ubuntu laptop and a worker VM on each of
+two Proxmox servers. See the [high-level architecture](../high-level-arch.md). The
+bootstrap archive below dates from September 2026, before the control plane moved to the
+laptop and worker 02 joined. For the control plane, start with the newest daily etcd
+backup and the [control-plane runbook](../runbooks/main-control-plane.md).
+
+| To recover | Start with |
+| --- | --- |
+| Control plane | [Daily etcd backup](#daily-unattended-etcd-backups) |
+| Gemini Studio | [Studio backup and recovery](../runbooks/gemini-studio.md#backup-and-recovery) |
+| Local PostgreSQL (`apps-db`) | [Application PostgreSQL](../apps-postgres.md) |
+| AI Chat | Its data is in Supabase and S3. There is no automatic database backup |
+
+## September 2026 bootstrap archive
 
 | Input | Independent location | Verification |
 | --- | --- | --- |
@@ -105,13 +117,13 @@ helpers as separate `bash script.sh` processes, not with `source`.
    expiry recovery and local fallback are still task 2.11.
 5. **Guests and cluster:** validate the
    [Proxmox definitions](../../live/proxmox/homelab/README.md) and restored Talos
-   identity. The [API and state setup](../../live/proxmox/homelab/ACCESS.md) now supplies
-   a scoped identity and separate S3 backend key. Finish remaining readiness
-   checks and review a fresh plan before live provisioning. The default readiness flag remains false and GitHub CI can deploy Proxmox using the reviewed apply-label workflow;
-   see the CI setup guide for identity recovery. Rebuild the control plane, then shared worker, then CNI and
-   sandbox controls using the OpenSpec sequence.
-6. **Persistent state:** once deployed, recover etcd and application-consistent
-   worker backups using the later phase procedures. The current bootstrap
+   identity. The [API and state setup](../../live/proxmox/homelab/ACCESS.md) supplies
+   a scoped identity and separate S3 backend key. Review a fresh plan before creating
+   anything. Rebuild the control plane on the laptop first, then worker 02, then
+   worker 01. [IaC ownership](../runbooks/main-cluster-iac.md) shows which part of
+   the repository builds each one.
+6. **Persistent state:** recover etcd and each app from the backups in the table
+   at the top. The bootstrap
    archive contains neither etcd snapshots nor application data.
 
 ## Acceptance still required
@@ -172,9 +184,9 @@ metadata contains only identifiers, counts, revisions and digests.
 
 ## Daily unattended etcd backups
 
-The main-branch `homelab-etcd-backup` workflow runs daily at **06:17 UTC**, or
-manually from Actions. The Mac may be off; Proxmox, the gateway laptop and the
-Talos control plane must be reachable. GitHub schedules are best effort.
+The main-branch `homelab-etcd-backup` workflow runs daily at **11:30 UTC** (8:00 am NST), or
+manually from Actions. The Mac and both workers may be off. The laptop
+and its control-plane VM must be reachable. GitHub schedules are best effort.
 
 The workflow validates a snapshot, encrypts to the public key in
 config/environments/talos/homelab/backup-recipient.txt and writes a new S3 version

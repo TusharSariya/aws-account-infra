@@ -23,6 +23,17 @@ class ChartTests(unittest.TestCase):
         self.assertFalse(any(x['kind']=='Secret' for x in docs))
         self.assertEqual(next(x for x in docs if x['kind']=='PersistentVolumeClaim')['spec']['resources']['requests']['storage'],'64Gi')
 
+    def test_public_backup_jobs_use_pinned_images_without_registry_credentials(self):
+        jobs = [obj for obj in self.render(True) if obj["kind"] in {"Job", "CronJob"}]
+        self.assertEqual(len(jobs), 3)
+        for job in jobs:
+            spec = job["spec"]
+            if job["kind"] == "CronJob":
+                spec = spec["jobTemplate"]["spec"]
+            pod = spec["template"]["spec"]
+            self.assertNotIn("imagePullSecrets", pod)
+            self.assertEqual(pod["containers"][0]["image"], "example.invalid/backup@sha256:" + "a" * 64)
+
     def test_backup_boundaries(self):
         docs=self.render(True)
         job=next(x for x in docs if x['kind']=='CronJob')['spec']

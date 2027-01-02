@@ -69,12 +69,6 @@ variable "governance_contact_phone" {
   description = "E.164 phone for account alternate contacts. Empty skips creating those contacts."
 }
 
-variable "homelab_ca_certificate_pem" {
-  type        = string
-  description = "PEM of the operator's CA certificate, registered as the Roles Anywhere trust anchor bundle. Operator-supplied via tfvars/CLI; never committed."
-  default     = ""
-}
-
 variable "state_bucket_name" {
   type    = string
   default = "tofu-state-992382747916-us-east-1"

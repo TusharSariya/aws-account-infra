@@ -36,7 +36,6 @@ spec:
           nodeSelector: {kubernetes.io/hostname: {{ .Values.node }}}
           restartPolicy: Never
           automountServiceAccountToken: false
-          imagePullSecrets: [{name: ghcr-read}]
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000
@@ -118,7 +117,6 @@ spec:
           serviceAccountName: apps-db-backup-monitor
           nodeSelector: {kubernetes.io/hostname: {{ .Values.node }}}
           restartPolicy: Never
-          imagePullSecrets: [{name: ghcr-read}]
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000
@@ -163,7 +161,6 @@ spec:
       restartPolicy: Never
       automountServiceAccountToken: false
       nodeSelector: {kubernetes.io/hostname: {{ .Values.node }}}
-      imagePullSecrets: [{name: ghcr-read}]
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000

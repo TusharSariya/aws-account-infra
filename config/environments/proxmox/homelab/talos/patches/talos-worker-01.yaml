@@ -13,7 +13,6 @@ machine:
   nodeLabels:
     workload.security/shared: "true"
     homelab.tfdraw.dev/worker-role: primary
-    homelab.tfdraw.dev/storage: local-primary
     homelab.tfdraw.dev/stateless-compute: "true"
 ---
 apiVersion: v1alpha1

@@ -11,6 +11,8 @@ subnetRouter:
 gatewayCode: ''
 gateways: []
 coordinator:
+  studioPlacement: false
+  queueMetrics: false
   enabled: false
   bootstrapRuntime: false
   image: ''
@@ -38,3 +40,19 @@ coordinator:
       provider: tinytuya
       address: ''
       outlets: []
+geminiDispatcher:
+  enabled: false
+  nativeAging: false
+  image: ''
+  imagePullSecrets: []
+  backlogSecret: gemini-backlog-observer
+  templateUID: ''
+  studioRevision: ''
+  templateSha256: {}
+  maxOutstanding:
+    compression: 2
+    sync: 1
+  potentialProfiles: {}
+# Enable after the gemini-portable-backup Talos user volume is mounted.
+geminiPortableBackupVolume:
+  enabled: false

@@ -125,4 +125,3 @@ references.
 - [Talos Image Factory](https://docs.siderolabs.com/talos/v1.13/learn-more/image-factory)
 - [Talos on Proxmox](https://docs.siderolabs.com/talos/v1.13/platform-specific-installations/virtualized-platforms/proxmox)
 - [Talos Kubernetes rebuild plan](talos-kubernetes-rebuild.md)
-- [Authorized agent NAS plan](authorized-agent-nas.md)

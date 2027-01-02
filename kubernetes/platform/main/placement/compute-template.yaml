@@ -10,4 +10,4 @@ affinity:
           matchExpressions:
             - key: homelab.tfdraw.dev/worker-role
               operator: In
-              values: [primary]
+              values: [secondary]
