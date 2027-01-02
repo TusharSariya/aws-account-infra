@@ -42,7 +42,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2 # saved_plan.py records the `main` commit, the merge commit's first parent.
@@ -60,7 +60,7 @@ jobs:
         env:
           TERRAGRUNT_BIN: ${{ steps.terragrunt.outputs.path }}
         run: python3 -m unittest -v scripts/tests/test_terragrunt.py scripts/tests/test_saved_plan.py scripts/tests/test_plan_storage_check.py scripts/tests/test_unit_planner.py
-      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.TOFU_PLAN_ROLE_ARN }}
           aws-region: us-east-1
