@@ -22,7 +22,7 @@ jobs:
     outputs:
       units: ${{ steps.units.outputs.units }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2 # The merge commit and `main`, which it is compared with.
@@ -48,7 +48,7 @@ jobs:
       matrix:
         unit: ${{ fromJSON(needs.planner.outputs.units) }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2 # saved_plan.py records the `main` commit, the merge commit's first parent.
@@ -61,7 +61,7 @@ jobs:
           tofu_wrapper: false
       - uses: ./.github/actions/setup-terragrunt
         id: terragrunt
-      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.TOFU_PLAN_ROLE_ARN }}
           aws-region: us-east-1
@@ -72,7 +72,7 @@ jobs:
           RECORD: ${{ runner.temp }}/record-${{ strategy.job-index }}.json
         run: python3 scripts/saved_plan.py save --unit "$UNIT" --record "$RECORD"
       # Only the record, which the comment shows anyway. Never the plan file: it can hold secrets.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unit-record-${{ strategy.job-index }}
           path: ${{ runner.temp }}/record-${{ strategy.job-index }}.json
@@ -99,11 +99,11 @@ jobs:
           echo "planner: $PLANNER, plan: $PLAN, units: $UNITS"
           [[ "$PLANNER" == success ]]
           [[ "$PLAN" == success || ( "$PLAN" == skipped && "$UNITS" == '[]' ) ]]
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.plan.result == 'success'
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.plan.result == 'success'
         with:
           pattern: unit-record-*
@@ -114,7 +114,7 @@ jobs:
         run: python3 scripts/saved_plan.py comment "$RUNNER_TEMP"/records/*.json > "$RUNNER_TEMP/comment.md"
       - name: Post the comment
         if: needs.plan.result == 'success'
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const body = require('fs').readFileSync(`${process.env.RUNNER_TEMP}/comment.md`, 'utf8');

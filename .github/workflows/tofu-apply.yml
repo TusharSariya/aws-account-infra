@@ -42,7 +42,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Remove the apply label
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             try {
@@ -65,7 +65,7 @@ jobs:
       storage: ${{ steps.units.outputs.storage }}
       undo: ${{ steps.units.outputs.undo }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: ./.github/actions/talos-runner-setup
@@ -73,7 +73,7 @@ jobs:
           aws: 'true'
       # Reads the apply lock. Without it, the step below stops only a pull
       # request that touches a state.
-      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         continue-on-error: true
         with:
           role-to-assume: ${{ vars.TOFU_PLAN_ROLE_ARN }}
@@ -109,7 +109,7 @@ jobs:
     outputs:
       needs_worker_reboot: ${{ steps.talos.outputs.needs-worker-reboot }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -147,7 +147,7 @@ jobs:
           AI_LIFECYCLE_CREDENTIALS_B64: ${{ secrets.AI_LIFECYCLE_CREDENTIALS_B64 }}
           PLAYGROUND_CREDENTIALS_B64: ${{ secrets.PLAYGROUND_CREDENTIALS_B64 }}
         run: python3 scripts/homelab-apps.py credentials
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.TOFU_APPLY_ROLE_ARN }}
           aws-region: us-east-1
@@ -163,7 +163,7 @@ jobs:
           python3 scripts/apply_lock.py take --pr "$PR_NUMBER" --sha "$HEAD_SHA" --units-json "$UNITS_JSON"
           # A push while the lock was being taken may not have seen it.
           python3 scripts/apply_approval.py check
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
           cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
@@ -174,7 +174,7 @@ jobs:
           tofu_wrapper: false
       - name: Connect to Proxmox tailnet
         if: runner.os != 'macOS' && (contains(fromJSON(needs.detect.outputs.units).*.id, 'proxmox-homelab') || contains(fromJSON(needs.detect.outputs.units).*.id, 'talos-homelab') || contains(fromJSON(needs.detect.outputs.units).*.cloud, 'kubernetes'))
-        uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
           use-cache: false
           oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
@@ -205,7 +205,7 @@ jobs:
               exit 1
             }
           fi
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
           cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
@@ -412,7 +412,7 @@ jobs:
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ${{ fromJSON('{"github-hosted":"ubuntu-latest","talos":"homelab-talos-light"}')[contains(github.event.pull_request.labels.*.name, 'arc-acceptance') && 'talos' || vars.CI_EXECUTOR || 'github-hosted'] }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/talos-runner-setup
       - name: Look for an earlier apply of this commit
         # Adding or removing another label starts a new run without an apply.
@@ -440,7 +440,7 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/talos-runner-setup
         with:
           packages: gh

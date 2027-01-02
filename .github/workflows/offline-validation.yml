@@ -18,7 +18,7 @@ jobs:
     env:
       SELECTED_CHECKS: ${{ inputs.checks }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Installs shellcheck only when the runner image lacks it (hosted images ship it).
       - uses: ./.github/actions/talos-runner-setup
         with:
@@ -29,15 +29,15 @@ jobs:
           toolchain: uv-python-3.14
           scope: offline-validation
           dependencies: ${{ hashFiles('**/uv.lock', '**/pyproject.toml', 'config/ci-python-pins.txt') }}
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
           cache-local-path: ${{ env.UV_CACHE_DIR || format('{0}/uv-cache', runner.temp) }}
-      - uses: azure/setup-kubectl@v4
+      - uses: azure/setup-kubectl@v5
         if: contains(fromJSON(inputs.checks), 'validation-main-platform')
         with:
           version: v1.36.3
-      - uses: azure/setup-helm@v4.3.1
+      - uses: azure/setup-helm@v5.1.0
         if: contains(fromJSON(inputs.checks), 'validation-main-platform')
         with:
           version: v3.19.0
