@@ -37,5 +37,5 @@ variable "schedule_enabled" {
 variable "alert_email" {
   type        = string
   default     = "tushar.97@hotmail.com"
-  description = "SES identity and destination for court-booker CloudWatch alarms. Confirm the AWS verification mail once."
+  description = "SES identity used by the court-booker-api alert mail and the account cost report mail. Confirm the AWS verification mail once."
 }
