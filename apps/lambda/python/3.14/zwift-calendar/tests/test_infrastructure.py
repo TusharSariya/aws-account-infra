@@ -1,4 +1,3 @@
-import json
 import re
 from pathlib import Path
 
@@ -31,15 +30,11 @@ def test_private_parameters_never_enter_state_or_feed_permissions():
     assert 'refresh_timezone         = "UTC"' in config
 
 
-def test_deploy_unit_tracks_release_and_initializes_after_apply():
-    manifest = json.loads((ROOT / "deploy-units.json").read_text())
-    units = manifest["units"]
-    unit = next(u for u in units if u["id"] == "aws-staging-zwift-calendar")
-    assert "config/environments/aws/staging/zwift-calendar.tfvars" in unit["watch"]
-    workflow = (ROOT / ".github/workflows/tofu-apply.yml").read_text()
+def test_deploy_initializes_after_apply():
+    workflow = (ROOT / ".github/workflows/units.yml").read_text()
     assert workflow.index(
         "- name: Initialize Zwift calendar after apply"
-    ) > workflow.index("- name: Apply AWS and Proxmox prerequisites")
+    ) > workflow.index("- name: Apply the saved plan")
     assert (
         "python -m zwift_calendar.cli sync --function zwift-calendar-sync" in workflow
     )

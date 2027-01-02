@@ -38,7 +38,7 @@ file lists what ran. `stable/` zips are not expired.
 There is nothing to build:
 
 ```bash
-./scripts/infra.sh aws-staging-swim-calendar plan
+./scripts/infra.sh live/aws/staging/workloads/lambda/python/swim-calendar plan -lock=false
 ```
 
 The plan fails if the named zip is not in `stable/`.
@@ -54,6 +54,6 @@ The court booker API is packaged with `./scripts/lambda-package.sh python/3.14/c
    `apps/lambda/python/3.14/<name>/` needs nothing else: it gets its own job with pytest and ruff.
 3. For another language, add its own paths to `APPLICATIONS` there, and give the `calendar` job in
    `lambda-package.yml` its toolchain and test command.
-4. Add a deploy unit that takes the zip's key and sets its own runtime and handler.
+4. Add a [Terragrunt unit](../../docs/designs/cicd/ARCH/terragrunt.md) that takes the zip's key and sets its own runtime and handler.
    `modules/aws/swimming-calendar` is Python only.
 5. Merge the app first. Add the unit's zip line once `stable/` holds it.

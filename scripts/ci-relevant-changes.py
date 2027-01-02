@@ -235,6 +235,8 @@ def held_states(event, paths, lock=None):
 def selection(paths, held=()):
     deploy = load_script("deploy-units")
     units = deploy.ordered(deploy.load_units())
+    # units.yml applies these, and its planner reads them from the same lock.
+    held = [state for state in held if not (ROOT / state / "terragrunt.hcl").is_file()]
     unknown = set(held) - {u["id"] for u in units}
     if unknown:
         raise ValueError(

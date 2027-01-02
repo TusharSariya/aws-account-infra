@@ -4,6 +4,8 @@
 save:      plan a unit in a copy with only its declared files, upload the plan file and write its record.
 comment:   print the pull request comment for the records.
 unapprove: remove the `apply` label, because there is a new plan.
+pending:   fail if a record has changes, because they are not applied.
+to-apply:  check the approval, and list the units with changes.
 apply:     check the reviewed plan, then apply the saved file. OpenTofu refuses it if the state changed.
 
 Design: docs/designs/cicd/ADR/00007-pipeline-flow.md. Use: docs/designs/cicd/ARCH/terragrunt.md.
@@ -31,7 +33,7 @@ MARKER = "<!-- saved-plans "
 BOT = "github-actions[bot]"
 # These read nothing, without an error, when a file was not declared.
 HIDES = re.compile(r"\b(?:fileset|fileexists)\(|\btry\(\s*(?:file|templatefile)|\boptional_var_files\b")
-SHOWN = 50  # Changes listed per unit, not counting deletes, replacements and forgets.
+SHOWN = 20  # Changes listed per unit, not counting deletes, replacements and forgets.
 
 
 class PlanError(Exception):
@@ -167,6 +169,11 @@ def destroys(line):
     return any(word in line[0] for word in ("DELETE", "REPLACE", "FORGET"))
 
 
+def changes(record):
+    """Whether there is something to apply. A move, import or forget counts."""
+    return bool(record["lines"])
+
+
 def describe(plan, sha256, _overrides=None):  # runner_apply.py (#658) still passes {}.
     """Everything in a record that comes from the plan file itself."""
     lines = change_lines(plan)
@@ -200,11 +207,15 @@ def render(records):
         raise PlanError("A comment lists one plan for each unit, of one commit and one `main`.")
     data = json.dumps(records, sort_keys=True, separators=(",", ":"))
     data = data.replace("<", "\\u003c").replace(">", "\\u003e")
-    return "\n\n".join([
+    text = "\n\n".join([
         f"{MARKER}{data} -->\n## Saved plans",
         f"Commit {code(records[0]['commit'])} on `main` {code(records[0]['main'])}. "
-        "Nothing applies these files yet (#610).",
+        + ("The `apply` label approves exactly these files." if any(map(changes, records))
+           else "No unit has changes, so there is nothing to apply."),
         *map(section, records)]) + "\n"
+    if len(text) > 65000:  # GitHub refuses a longer comment. Apply reads only one comment.
+        raise PlanError("The plans do not fit in one comment. Split this pull request.")
+    return text
 
 
 def reviewed(pr, approved_at, api):
@@ -240,7 +251,7 @@ def save(root, unit, pr, commit, main_commit, plan_args):
     with initialized(root, unit) as (terragrunt, temporary):
         download, plan = temporary / "download", temporary / "plan.tfplan"
         before = {**snapshot(root), **snapshot(download)}
-        terragrunt("plan", "-input=false", "-lock=false", "-detailed-exitcode", f"-out={plan}",
+        done = terragrunt("plan", "-input=false", "-lock=false", "-detailed-exitcode", f"-out={plan}",
                    *plan_args, ok=(0, 2))  # 2: there are changes.
         built = sorted(path for path, digest in {**snapshot(root), **snapshot(download)}.items()
                        if before.get(path) != digest)
@@ -249,6 +260,8 @@ def save(root, unit, pr, commit, main_commit, plan_args):
                             "Build them before planning: "
                             + ", ".join(code(Path(path).name) for path in built))
         record.update(describe(load(terragrunt, plan), hashlib.sha256(plan.read_bytes()).hexdigest()))
+        if changes(record) != (done.returncode == 2):
+            raise PlanError("OpenTofu and the list of changes disagree on whether there are any.")
         s3("put-object", key, "--body", str(plan), "--if-none-match", "*")
     return record
 
@@ -261,14 +274,29 @@ def unapprove(pr, api):
             raise
 
 
-def apply(root, unit, event, merged_onto, api):
+def approved(event, merged_onto, api):
+    """The reviewed record of each unit."""
     pr = event["pull_request"]
     records = reviewed(pr["number"], pr["updated_at"], api)
-    record = next((r for r in records if r.get("unit") == unit), None)
+    if any((r["pr"], r["commit"], r["main"]) != (pr["number"], pr["head"]["sha"], merged_onto)
+           for r in records):
+        raise PlanError("The plan was made for another commit or an older `main`. Plan again.")
+    return {record["unit"]: record for record in records}
+
+
+def to_apply(units, event, merged_onto, api):
+    """The units with changes, if the reviewed comment covers exactly the selected units."""
+    records = approved(event, merged_onto, api)
+    if records.keys() != {unit["id"] for unit in units}:
+        raise PlanError("The plan comment does not list the units selected now. Plan again.")
+    return [unit for unit in units if changes(records[unit["id"]])]
+
+
+def apply(root, unit, event, merged_onto, api):
+    pr = event["pull_request"]
+    record = approved(event, merged_onto, api).get(unit)
     if record is None:
         raise PlanError(f"The plan comment has no plan for {unit}.")
-    if (record["pr"], record["commit"], record["main"]) != (pr["number"], pr["head"]["sha"], merged_onto):
-        raise PlanError("The plan was made for another commit or an older `main`. Plan again.")
     with initialized(root, unit) as (terragrunt, temporary):
         saved = temporary / "saved.tfplan"
         s3("get-object", key_of(record), str(saved))
@@ -291,12 +319,19 @@ def main(argv=None, root=ROOT, api=apply_approval.api):
         if name == "save":
             command.add_argument("--record", required=True, type=Path, help="where to write it")
             command.add_argument("plan_args", nargs="*", help="after --, passed to plan")
-    commands.add_parser("comment").add_argument("records", nargs="+", type=Path)
+    for name in ("comment", "pending"):
+        commands.add_parser(name).add_argument("records", nargs="+", type=Path)
+    commands.add_parser("to-apply").add_argument("--units-json", required=True, type=json.loads)
     commands.add_parser("unapprove").add_argument("--pr", type=int, required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "comment":
             print(render([json.loads(path.read_text()) for path in args.records]), end="")
+        elif args.command == "pending":
+            records = [json.loads(path.read_text()) for path in args.records]
+            if waiting := sorted(record["unit"] for record in records if changes(record)):
+                raise PlanError("Review the plans, then add the `apply` label. Not applied: "
+                                + ", ".join(waiting))
         elif args.command == "unapprove":
             unapprove(args.pr, api)
         else:
@@ -310,6 +345,8 @@ def main(argv=None, root=ROOT, api=apply_approval.api):
                                   args.plan_args)
                 args.record.write_text(json.dumps(record))
                 print(section(record))
+            elif args.command == "to-apply":
+                print("units=" + json.dumps(to_apply(args.units_json, event, merged_onto, api)))
             else:
                 apply(root, args.unit, event, merged_onto, api)
     except (PlanError, ValueError) as error:

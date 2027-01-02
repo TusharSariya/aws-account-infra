@@ -235,6 +235,28 @@ class SaveAndApply(Fixture):
         self.apply(self.copy(trigger + forgotten, value='two'))
         self.assertEqual(self.inputs(), {'first': 'two'})
 
+    def test_only_reviewed_units_with_changes_are_applied(self):
+        def to_apply(*units):
+            self.output.truncate(self.output.seek(0))
+            self.run_script(root, 'to-apply', '--units-json', json.dumps([{'id': u} for u in units]))
+            return self.output.getvalue().strip()
+
+        self.deploy(data('first'))
+        root = self.copy(data('first').replace('first', 'second')
+                         + 'moved {\n  from = terraform_data.first\n  to = terraform_data.second\n}\n')
+        moved = self.save(root)
+        empty = {**moved, 'unit': 'other', 'lines': []}
+        self.comment(moved, empty)
+        self.assertEqual(to_apply(UNIT, 'other'), f'units=[{{"id": "{UNIT}"}}]')
+        with self.assertRaisesRegex(SystemExit, 'does not list the units selected now'):
+            to_apply(UNIT)
+
+        for record in (moved, empty):
+            (self.tmp / f'{record["unit"]}.json').write_text(json.dumps(record))
+        self.run_script(root, 'pending', str(self.tmp / 'other.json'))
+        with self.assertRaisesRegex(SystemExit, f'Not applied: {UNIT}$'):
+            self.run_script(root, 'pending', str(self.tmp / 'other.json'), str(self.tmp / f'{UNIT}.json'))
+
     def test_an_empty_plan_changes_nothing(self):
         self.deploy(data('first'))
         self.assertEqual(self.review(self.copy(data('first')))['lines'], [])
@@ -309,8 +331,13 @@ class Comment(Fixture):
         loaded = plan(*[change(['create'], address=f'a.r{i:03}') for i in range(80)],
                       change(['delete'], address='z.gone'))
         record = saved_plan.describe(loaded, 'd')
-        self.assertEqual((len(record['lines']), record['hidden']), (51, 30))
+        self.assertEqual((len(record['lines']), record['hidden']), (21, 60))
         self.assertEqual(record['lines'][0][1], 'z.gone')
+
+    def test_a_comment_that_github_would_refuse_is_an_error(self):
+        lines = [['DELETE', 'a' * 100, '']] * 400
+        with self.assertRaisesRegex(saved_plan.PlanError, 'do not fit in one comment'):
+            saved_plan.render([self.record(lines=lines)])
 
     def test_no_value_is_listed(self):
         loaded = plan(change(['update'], 'a.b', after={'SECRET-KEY': 'SECRET'},

@@ -114,7 +114,7 @@ uv run --frozen --directory apps/lambda/python/3.14/zwift-calendar pytest
 ```
 
 Merging code does not deploy it: see [ship a change](../../../README.md#ship-a-change).
-Deploy unit `aws-staging-zwift-calendar` uses the existing PR plan/apply workflow,
+Deploy unit `live/aws/staging/workloads/lambda/python/zwift-calendar` uses the `units` workflow,
 which synchronously initializes the calendar after apply. The initial deployment
 used `schedule_enabled = false`; authenticated sync and both live feeds were
 verified before enabling hourly refresh. The staging configuration now uses

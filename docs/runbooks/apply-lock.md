@@ -13,14 +13,19 @@ The plan role can read the lock but not change it
 
 | When | What happens |
 | --- | --- |
-| `tofu-apply` starts on a pull request | It takes the lock before it changes anything, and records every state it selected |
+| `tofu-apply` or `units` starts an apply on a pull request | It takes the lock before it changes anything, and records every state it selected |
 | The same pull request applies again | It continues. Recorded states are never dropped |
 | Another pull request applies | It stops and names the holder |
 | The holder has merged into `main` | The next apply takes the lock over |
 | The holder is closed without merging | The lock stays held. Reopen and undo, or release it by hand |
 | The apply fails or is cancelled | The lock stays held |
 
-While a pull request holds the lock, `tofu-plan` and `tofu-apply` plan every recorded
+Terragrunt units are recorded by their folder, such as
+`live/aws/staging/workloads/lambda/python/squash-calendar`. The others use their ID in
+`deploy-units.json`. Each workflow plans its own, and refuses to apply while the same pull request
+holds states of the other.
+
+While a pull request holds the lock, `tofu-plan`, `tofu-apply` and `units` plan every recorded
 state, even if it no longer changes it. States are recorded before the first one is applied,
 so a state that never started may be listed too. It then plans with no changes.
 
@@ -37,6 +42,7 @@ open pull request:
 
 ```bash
 APPLY_PR=123 ./scripts/infra.sh aws-staging-account apply
+APPLY_PR=123 ./scripts/infra.sh live/aws/staging/workloads/lambda/python/squash-calendar apply
 ```
 
 - It needs AWS access to the table (`AWS_PROFILE`, `admin` by default). Set `GH_TOKEN` if

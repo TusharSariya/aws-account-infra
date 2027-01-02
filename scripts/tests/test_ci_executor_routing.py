@@ -62,6 +62,9 @@ CIRCULAR = {
     ('portal-databases', 'configure'),
     # Hosted database change with no cluster access, like portal-databases.
     ('gemini-schema', 'schema'),
+    # The planner and the check of every pull request: small, and must work when ARC does not.
+    ('units', 'planner'),
+    ('units', 'units-gate'),
 }
 # Circular or bootstrap jobs that stay hosted and never use CI_OPERATOR.
 HOSTED_ONLY = {
@@ -85,6 +88,9 @@ HOSTED_ONLY = {
     ('portal-databases', 'configure'),
     # Hosted database change with no cluster access, like portal-databases.
     ('gemini-schema', 'schema'),
+    # The planner and the check of every pull request: small, and must work when ARC does not.
+    ('units', 'planner'),
+    ('units', 'units-gate'),
 }
 # Operator jobs whose runs-on also carries a CI_EXECUTOR branch for other units.
 MIXED_OPERATOR = {
