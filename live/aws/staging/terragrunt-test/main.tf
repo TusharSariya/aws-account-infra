@@ -13,3 +13,7 @@ variable "message" {
 }
 
 # No output: this unit is never applied, so its plan must stay empty.
+
+output "temporary" {
+  value = "shows that a plan with changes blocks"
+}
