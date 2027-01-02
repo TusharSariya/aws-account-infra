@@ -29,6 +29,10 @@ Acceptance can also run without the `apply` label.
 One label approves one commit. A push removes the label and never starts an apply. The apply
 also stops if the commit, the label or `main` has changed since the approval.
 
+`main` requires `plan-gate`, `apply-gate`, `units-gate`, `gitleaks` and `dependency-review`
+([`live/github/aws-account-infra`](../../../../live/github/aws-account-infra/main.tf)). If a
+check blocks every merge, [lift it by hand](../../../runbooks/apply-lock.md#lift-a-required-check-by-hand).
+
 ## Parts
 
 | Part | Where |
