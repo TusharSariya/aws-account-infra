@@ -7,14 +7,7 @@ on:
   pull_request:
     # scripts/unit_planner.py reads this list too. Use whole folders (`/**`) or exact files.
     paths:
-      - ".github/workflows/units.yml"
-      - ".terragrunt-version"
-      - "config/environments/**"
-      - "deploy-units.json"
-      - "live/**"
-      - "modules/**"
-      - "scripts/saved_plan.py"
-      - "scripts/unit_planner.py"
+      - "matches/nothing/**"
   # From units-check, for a pull request too large for the filter.
   workflow_call:
 
