@@ -20,7 +20,7 @@ The management release provisions both application LocalQueues in `homelab-servi
 | Gemini compression and sync | homelab-background | homelab-compute | 0 |
 | ARC runners, Argo execution and existing AI batch | ci, argo, ai | homelab-compute | 0 |
 
-1. Apply the Kueue management release through the protected management workflow before enabling application producers. The management preflight requires idle runners. Verify both LocalQueues, the two workload classes, the scheduler class and the matching admission policy bindings. Check Kubernetes admission policy type-checking warnings and the Kueue webhook health. Existing producers using the old standard label may finish and release quota during the transition.
+1. Apply the Kueue management release through the protected management workflow before enabling application producers. Verify both LocalQueues, the two workload classes, the scheduler class and the matching admission policy bindings. Check Kubernetes admission policy type-checking warnings and the Kueue webhook health. Existing producers using the old standard label may finish and release quota during the transition.
 2. Add the queue and workload class labels to the approved Deployment and Pod template, select the dedicated service account for that app and set the scheduler class on the Pod template. Declare positive CPU, memory and ephemeral-storage requests on every container. The queue is assigned at Pod admission. Supported owners are the trusted release and standard Deployment/ReplicaSet controllers. System services, gateways and maintenance retain their existing unqueued paths.
 3. Before moving an existing app, stop its producers through the existing ownership and drain flow. Activate producer changes in the protected app release once the management checks pass. Workloads of equal priority normally keep creation-time ordering. Under StrictFIFO, an eligible head that temporarily cannot fit blocks later work. GitHub's upstream queue continues to decide which jobs it dispatches to ARC. Kueue ordering starts when ARC submits an in-cluster workload.
 4. Leave `strategy: StrictFIFO` active until #463 and #464 pass and the #255 starvation regression has evidence. The chart rejects BestEffortFIFO unless the reviewed configuration also sets `backfillSafeguardsReady: true`. Enable both in the same management release as the safeguard. Check the selected class and value on each live Workload, verify an eligible newer interactive workload wins the next suitable quota before a standard waiter, then verify running CI continues without eviction.
@@ -157,7 +157,11 @@ Do not enable the pool on a 156-GiB worker. `scripts/kueue_capacity.py` checks a
 
 ## Independent bootstrap and recovery
 
-Management state root: `live/kubernetes/homelab-management`; S3 key: `kubernetes/homelab-management/terraform.tfstate`. Nexus remains in `live/kubernetes/homelab-ci` with its original backend. Existing release state was transferred with private backups; source removed blocks use `destroy=false`. `deploy-units.json` marks it outside the general matrix because `.github/workflows/homelab-ci-admission.yml` exclusively owns its hosted plan/apply flow. The workflow uses the existing `prod` environment, OIDC roles, Tailscale enrollment and original Talos identity. Dispatch `mode=apply` with `confirm=homelab-ci` only after review. It applies the exact guarded saved plan and requires a fresh empty post-plan. Plans/credentials remain private; only a non-secret receipt is uploaded. Bootstrap can run with ARC absent.
+Management state root: `live/kubernetes/homelab-management`; S3 key: `kubernetes/homelab-management/terraform.tfstate`. Nexus remains in `live/kubernetes/homelab-ci` with its original backend. Existing release state was transferred with private backups; source removed blocks use `destroy=false`.
+
+`tofu-plan` and `tofu-apply` plan and apply both roots like other units. Each run checks the guards of `scripts/homelab-ci.py` and hides command output. The apply job runs on hosted runners or the operator Mac. If our runners are broken, unset `CI_EXECUTOR` first, so that the rest of `tofu-apply` uses hosted runners too.
+
+For when CI cannot apply: the commands below, or a dispatched `homelab-ci-admission` with `mode=apply` and `confirm=homelab-ci`. It applies `main`, and runs with ARC absent. `plan` changes nothing. `apply` plans, guards and applies.
 
 The Mac remains the recovery path when hosted allowance is exhausted. Keep the existing Mac bootstrap and original secret recovery procedures. Use the pinned repository OpenTofu/kubectl setup (`scripts/local_lifecycle_tools.py`), Helm 3.19.0 and `uv`; connect through the existing tailnet and original cluster identity. With an owned mode-0700 directory containing a mode-0600 `kubeconfig`:
 
@@ -165,14 +169,14 @@ The Mac remains the recovery path when hosted allowance is exhausted. Keep the e
 uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py setup
 tofu -chdir=live/kubernetes/homelab-management init -input=false -lockfile=readonly
 uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py plan --private "$PRIVATE"
-# Review the source/plan/capacity receipt before apply.
+# Review the listed release changes before apply.
 uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py enroll --private "$PRIVATE" --app-json "$APP_JSON"
 uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py apply --private "$PRIVATE"
 ```
 
 `APP_JSON` is an owned private file with exactly three string fields: `github_app_id`, `github_app_installation_id`, `github_app_private_key`. Recover the existing repository-scoped App/key; do not create a replacement App. Hosted enrollment takes the same JSON base64-encoded in protected secret `ARC_GITHUB_APP_JSON_B64`. It is applied directly as Secret `arc-runners/github-app`, never passed to OpenTofu values/state or job environments. Do not put key contents in command-line arguments or Git.
 
-Every plan/apply rechecks AI termination, worker capacity and Pi-hole. Reuse no attempted receipt. Preserve failures before retrying in a new private directory. Applying this root never starts AI or switches routine routing.
+Every plan/apply rechecks AI termination, worker capacity and Pi-hole. Preserve failures before retrying. Applying this root never starts AI or switches routine routing.
 
 ## Status and cancellation
 

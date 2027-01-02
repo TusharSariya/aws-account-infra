@@ -243,7 +243,7 @@ class CommandTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'talos-homelab was applied under this lock'):
             self.run_command('take', '--pr', '5', '--units-json', self.UNITS)
         # CI never applies this one, so a hand apply of it does not stop CI.
-        self.assertEqual(lock.unplanned(['kubernetes-homelab-ci'], []), [])
+        self.assertEqual(lock.unplanned(['proxmox-homelab-secondary'], []), [])
 
 
 class DetectionTests(unittest.TestCase):
@@ -293,7 +293,7 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual(changes.selection([''])['undo'], 'false')
 
     def test_hand_only_states_are_not_selected_and_unknown_ones_stop(self):
-        self.assertEqual(changes.selection([''], ['kubernetes-homelab-ci'])['units'], [])
+        self.assertEqual(changes.selection([''], ['proxmox-homelab-secondary'])['units'], [])
         with self.assertRaisesRegex(ValueError, 'missing from deploy-units.json: gone'):
             changes.selection([''], ['gone'])
 

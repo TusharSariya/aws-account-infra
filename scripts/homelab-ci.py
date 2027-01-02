@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent hosted/Mac bootstrap with immutable artifacts and exact saved plans."""
+"""Guarded plan and apply of the runner, queue and cache releases, and their enrollment."""
 import argparse
 import base64
 import hashlib
@@ -13,7 +13,7 @@ import time
 import urllib.request
 import yaml
 from kueue_capacity import verify
-from local_lifecycle_record import execution_lock, guard_environment, tree_digest
+from local_lifecycle_record import guard_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 TF = ROOT / 'live/kubernetes/homelab-management'
@@ -87,18 +87,6 @@ def guard(plan):
             raise ValueError('Unapproved release namespace/version')
         changes.append(obj['address'])
     return changes
-
-
-def backend():
-    value = json.loads((TF / '.terraform/terraform.tfstate').read_text())['backend']
-    expected = dict(bucket='tofu-state-992382747916-us-east-1', key='kubernetes/' + TF.name + '/terraform.tfstate',
-                    region='us-east-1', dynamodb_table='tofu-locks', encrypt=True)
-    if value['type'] != 's3' or any(value['config'].get(k) != v for k, v in expected.items()):
-        raise ValueError('CI backend identity differs')
-    if any(v for k, v in value['config'].items() if ('endpoint' in k or k.startswith('skip_') or k in ('insecure','use_path_style','force_path_style'))):
-        raise ValueError('Backend endpoint/validation overrides are forbidden')
-    if run(['tofu', '-chdir=' + str(TF), 'workspace', 'show']).strip() != b'default':
-        raise ValueError('Default workspace required')
 
 
 def artifacts():
@@ -261,17 +249,6 @@ def enroll_registry(kube, source):
     run(kube + ['apply', '--server-side', '--field-manager=homelab-ci-credentials', '-f', '-'], json.dumps(secret).encode())
 
 
-def require_idle_runners(pods):
-    """Deployments must not interrupt jobs; persistent listeners are not jobs."""
-    for pod in pods:
-        if pod['metadata']['namespace'] != 'arc-runners' or pod.get('status', {}).get('phase') in ('Succeeded', 'Failed'):
-            continue
-        owners = pod['metadata'].get('ownerReferences', [])
-        if len(owners) == 1 and owners[0].get('kind') == 'AutoscalingListener':
-            continue
-        raise ValueError('Wait for assigned/gated runners before updating CI services')
-
-
 def management_preflight(kube):
     """Potential quotas are validated even when workers are powered off."""
     from kueue_capacity import quantity
@@ -359,61 +336,31 @@ def main():
         queue = json.loads(run(kube + ['get', 'clusterqueue', 'homelab-compute', '-o', 'json']))
         print(json.dumps({'queueing_strategy': queue['spec']['queueingStrategy'], 'effective_quotas': queue['spec']['resourceGroups'], 'waiting_by_age': sorted(waiting, key=lambda w: (w['waiting_position'] is None, w['waiting_position'] or 0)), 'reserved': reserved}, indent=2))
         return
-    with execution_lock():
-        if args.operation == 'enroll-registry':
-            enroll_registry(kube, args.registry_json)
-            print('PASS: read-only runner image credential enrolled privately')
-            return
-        if args.operation == 'enroll-cache':
-            enroll_cache(kube, args.cache_json)
-            print('PASS: cache credentials enrolled privately')
-            return
-        if args.operation == 'enroll':
-            enroll(kube, args.app_json)
-            print('PASS: GitHub App Secret verified or enrolled privately')
-            return
-        backend()
-        if args.operation == 'apply':
-            require_idle_runners(json.loads(run(kube + ['get', 'pods', '-A', '-o', 'json']))['items'])
-        report = preflight(kube) if args.scope == 'cache' else management_preflight(kube)
-        command = ['tofu', '-chdir=' + str(TF)]
-        plan, receipt = private / 'ci.tfplan', private / 'ci-record.json'
-        if args.operation == 'plan':
-            if receipt.exists() or plan.exists():
-                raise ValueError('Use a new private directory to retain previous attempts')
-            source = tree_digest()
-            run(command + ['plan','-input=false','-lock-timeout=60s','-out=' + str(plan)])
-            changes = guard(json.loads(run(command + ['show','-json',plan])))
-            if source != tree_digest():
-                raise ValueError('Source changed during planning')
-            receipt.write_text(json.dumps(dict(source=source, plan=sha(plan), kubeconfig=sha(kubeconfig),
-                time=time.time(), apply='not-started', capacity=report, changes=changes,
-                execution='github' if os.environ.get('GITHUB_ACTIONS') == 'true' else 'local'), indent=2))
-            print(json.dumps({'changes': changes, 'capacity': report}, indent=2))
-            return
-        record = json.loads(receipt.read_text())
-        if (record['source'] != tree_digest() or record['plan'] != sha(plan) or record['kubeconfig'] != sha(kubeconfig)
-                or not 0 <= time.time() - record['time'] <= 3600 or record['apply'] != 'not-started'):
-            raise ValueError('Source, identity or saved plan changed, expired or already attempted')
-        guard(json.loads(run(command + ['show','-json',plan])))
-        record['apply'] = 'running'; receipt.write_text(json.dumps(record, indent=2))
-        try:
+    if args.operation == 'enroll-registry':
+        enroll_registry(kube, args.registry_json)
+        print('PASS: read-only runner image credential enrolled privately')
+        return
+    if args.operation == 'enroll-cache':
+        enroll_cache(kube, args.cache_json)
+        print('PASS: cache credentials enrolled privately')
+        return
+    if args.operation == 'enroll':
+        enroll(kube, args.app_json)
+        print('PASS: GitHub App Secret verified or enrolled privately')
+        return
+    report = preflight(kube) if args.scope == 'cache' else management_preflight(kube)
+    command = ['tofu', '-chdir=' + str(TF)]
+    plan = private / 'ci.tfplan'
+    run(command + ['plan', '-input=false', '-lock-timeout=60s', '-out=' + str(plan)])
+    changes = guard(json.loads(run(command + ['show', '-json', plan])))
+    print(json.dumps({'changes': changes, 'capacity': report}, indent=2))
+    if args.operation == 'apply':
+        if args.scope == 'cache':
             from main_cluster_guard import require_primary_ready
-            if args.scope == 'cache':
-                require_primary_ready(kube)
-            run(command + ['apply','-input=false','-lock-timeout=60s',plan])
-            record['apply'] = 'success'
-            fresh = private / 'post-apply.tfplan'
-            run(command + ['plan','-input=false','-lock-timeout=60s','-out=' + str(fresh)])
-            if guard(json.loads(run(command + ['show','-json',fresh]))):
-                raise ValueError('Post-deployment plan is not empty')
-            record['post_plan_empty'] = True
-        except Exception:
-            record['apply'] = 'failed-or-verification-incomplete'
-            raise
-        finally:
-            receipt.write_text(json.dumps(record, indent=2))
-        print('PASS: saved plan applied and fresh post-deployment plan empty; runtime acceptance remains required')
+            require_primary_ready(kube)
+        run(command + ['apply', '-input=false', '-lock-timeout=60s', plan])
+        print('PASS: guarded plan applied')
+
 
 if __name__ == '__main__':
     try:

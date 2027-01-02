@@ -1,0 +1,66 @@
+name: Runner and queue units
+description: Guarded plan or apply of kubernetes-homelab-management and kubernetes-homelab-ci
+inputs:
+  mode:
+    description: plan or apply
+    required: true
+  units:
+    description: Deploy units selected by detect
+    required: true
+  secrets-b64:
+    description: Existing Talos identity
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+      with:
+        version: v3.19.0
+    - name: Prepare existing cluster identity
+      id: private
+      shell: bash
+      env:
+        TALOS_SECRETS_B64: ${{ inputs.secrets-b64 }}
+      run: |
+        set -euo pipefail
+        umask 077
+        private=$(mktemp -d "$RUNNER_TEMP/homelab-ci.XXXXXXXX")
+        echo "path=$private" >> "$GITHUB_OUTPUT"
+        uv run scripts/talos-ci.py setup --acceptance --checks-only
+        uv run scripts/talos-ci.py prepare --private "$private"
+        uv run scripts/talos-ci.py connect --private "$private"
+        install -m 700 "$HOME/.cache/aws-account-infra/talos/kubectl-v1.36.3" "$private/kubectl"
+    # The cache runs on the service worker. Management needs no worker.
+    - name: Hold the service worker
+      if: contains(fromJSON(inputs.units).*.id, 'kubernetes-homelab-ci')
+      shell: bash
+      env:
+        PRIVATE: ${{ steps.private.outputs.path }}
+      run: PATH="$PRIVATE:$PATH" python3 scripts/homelab-power-hold.py acquire --kubeconfig "$PRIVATE/kubeconfig" --receipt "$PRIVATE/power-hold.json" --hosts services --wait
+    - name: Check and plan each unit, then apply it when asked
+      shell: bash
+      env:
+        PRIVATE: ${{ steps.private.outputs.path }}
+        MODE: ${{ inputs.mode }}
+        UNITS: ${{ join(fromJSON(inputs.units).*.id, ' ') }}
+      run: |
+        set -euo pipefail
+        export PATH="$PRIVATE:$PATH"
+        for scope in management cache; do
+          root=homelab-${scope/cache/ci}
+          [[ " $UNITS " == *" kubernetes-$root "* ]] || continue
+          uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py setup --scope "$scope"
+          tofu -chdir="live/kubernetes/$root" init -input=false -lockfile=readonly
+          echo "kubernetes-$root" | tee -a runner-units-plan.txt
+          uv run --with PyYAML==6.0.3 python scripts/homelab-ci.py "$MODE" --scope "$scope" --private "$PRIVATE" | tee -a runner-units-plan.txt
+        done
+    - name: Release this run's maintenance hold and remove private files
+      if: always() && steps.private.outputs.path != ''
+      shell: bash
+      env:
+        PRIVATE: ${{ steps.private.outputs.path }}
+      run: |
+        if [[ -f "$PRIVATE/power-hold.json" ]]; then
+          PATH="$PRIVATE:$PATH" python3 scripts/homelab-power-hold.py release --kubeconfig "$PRIVATE/kubeconfig" --receipt "$PRIVATE/power-hold.json"
+        fi
+        rm -rf -- "$PRIVATE"
