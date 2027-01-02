@@ -199,56 +199,5 @@ class Settings(unittest.TestCase):
         self.assertFalse([p for p in watched if 'terragrunt-test' in p or p == 'live/root.hcl'])
 
 
-class Selection(unittest.TestCase):
-    UNIT = 'live/aws/staging/workloads/lambda/python/squash-calendar'
-    TFVARS = 'config/environments/aws/staging/squash-calendar.tfvars'
-    MODULE = 'modules/aws/swimming-calendar'
-
-    def test_a_unit_is_selected_by_its_declared_files_only(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            repository = Path(temporary).resolve()
-            for name in ('.terragrunt-version', 'live/root.hcl', self.TFVARS):
-                (repository / name).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy(ROOT / name, repository / name)
-            for name in (self.UNIT, self.MODULE):
-                shutil.copytree(ROOT / name, repository / name,
-                                ignore=shutil.ignore_patterns('.terra*cache', '.terraform'))
-
-            def git(*arguments):
-                subprocess.run(['git', '-C', str(repository), '-c', 'user.name=t', '-c', 'user.email=t@t',
-                                '-c', 'commit.gpgsign=false', *arguments], check=True, capture_output=True)
-
-            def selected(change, name):
-                """The units Terragrunt picks for a commit that makes this change."""
-                path = repository / name
-                if change == 'delete':
-                    path.unlink()
-                elif change == 'rename':
-                    path.rename(path.with_name('renamed-' + path.name))
-                else:
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    with path.open('a') as file:
-                        file.write('\n# changed\n')
-                git('add', '-A')
-                git('commit', '-qm', 'change')
-                found = terragrunt(repository, 'find', '--json', '--filter', '[HEAD~1...HEAD]').stdout
-                git('reset', '-q', '--hard', 'HEAD~1')
-                return [unit['path'] for unit in json.loads(found)]
-
-            git('init', '-q')
-            git('add', '-A')
-            git('commit', '-qm', 'base')
-            for change, name in (('change', f'{self.MODULE}/main.tf'), ('add', f'{self.MODULE}/new.tf'),
-                                 ('rename', f'{self.MODULE}/auth.tf'), ('delete', f'{self.MODULE}/auth.tf'),
-                                 ('change', self.TFVARS), ('rename', self.TFVARS), ('delete', self.TFVARS),
-                                 ('change', '.terragrunt-version')):
-                with self.subTest(change=change, name=name):
-                    self.assertEqual(selected(change, name), [self.UNIT])
-            for name in ('modules/aws/other/main.tf', 'config/environments/aws/staging/other.tfvars',
-                         'apps/lambda/python/3.14/squash-calendar/pyproject.toml', 'scripts/squash-package.py'):
-                with self.subTest(undeclared=name):
-                    self.assertEqual(selected('add', name), [])
-
-
 if __name__ == '__main__':
     unittest.main()

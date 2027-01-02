@@ -49,7 +49,7 @@ Adding the files selects the unit in today's CI, so the pull request needs the `
 When the unit leaves `deploy-units.json` (#610), change the tests that look it up there:
 `scripts/tests/test_deploy_units.py`, `test_lambda_build.py`, `test_apply_lock.py` and
 `test_supabase_unit.py`, and the `tests/test_infrastructure.py` of the squash and zwift
-calendars. `scripts/tests/test_terragrunt.py` tests selection for `squash-calendar` only.
+calendars.
 
 ## Variable files
 
